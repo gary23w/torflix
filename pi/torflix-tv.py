@@ -37,6 +37,8 @@ HOME = os.path.expanduser('~')
 DATA_DIR = os.environ.get('TORFLIX_DATA') or os.path.join(HOME, '.config', 'torflix')
 DOWNLOAD_DIR = os.environ.get('TORFLIX_DOWNLOADS') or os.path.join(HOME, 'Downloads', 'Torflix')
 LOG_FILE = os.path.join(DATA_DIR, 'torflix-tv.log')
+# Past this size the log moves to torflix-tv.log.1 (one older copy is kept): the SD card is small.
+LOG_LIMIT = 2 * 1024 * 1024
 ES_INPUT = '/opt/retropie/configs/all/emulationstation/es_input.cfg'
 FONT_DIR = '/usr/share/fonts/truetype/dejavu'
 VERSION = open(os.path.join(HERE, 'app', 'VERSION')).read().strip() if os.path.isfile(os.path.join(HERE, 'app', 'VERSION')) else '?'
@@ -80,6 +82,11 @@ DIRECTIONS = ('up', 'down', 'left', 'right')
 
 
 def log(message):
+    try:
+        if os.path.getsize(LOG_FILE) > LOG_LIMIT:
+            os.replace(LOG_FILE, LOG_FILE + '.1')
+    except OSError:
+        pass
     try:
         with open(LOG_FILE, 'a') as f:
             f.write(time.strftime('%Y-%m-%d %H:%M:%S ') + message + '\n')
@@ -1368,6 +1375,7 @@ class PlayerScreen(Screen):
         self.position = 0.0
         self.duration = 0.0
         self.started = False
+        self.clock = None
         self.last_report = 0
         self.last_stats = 0
         self.lock = threading.Lock()
@@ -1390,8 +1398,9 @@ class PlayerScreen(Screen):
             self.error = '%s is not a video Torflix can play.' % info.get('fileName')
             return
         start = info.get('resumePositionSecs') or 0
-        # Above this app's own picture, which SDL puts on layer 10000.
-        argv = ['omxplayer', '-b', '--layer', '20000', '-o', 'both', '--timeout', '60', '-s', '-I']
+        # Above this app's own picture, which SDL puts on layer 10000. No blank background (-b):
+        # until the first frame this app's screen (peers, speed) shows through, then it goes black.
+        argv = ['omxplayer', '--layer', '20000', '-o', 'both', '--timeout', '60', '-s', '-I']
         if start > 5:
             start = int(start)
             argv += ['--pos', '%02d:%02d:%02d' % (start // 3600, start // 60 % 60, start % 60)]
@@ -1444,13 +1453,18 @@ class PlayerScreen(Screen):
             buf = parts.pop()
             for part in parts:
                 line = part.decode('utf-8', 'replace')
-                m = re.match(r'M:\s*(\d+)', line)
+                m = re.match(r'M:\s*(-?\d+)', line)
                 if m:
+                    clock = int(m.group(1)) / 1e6
                     with self.lock:
-                        self.position = int(m.group(1)) / 1e6
-                        if not self.started:
+                        # The clock stands still (below zero, or at the resume point) until the
+                        # first frame is on screen.
+                        if not self.started and clock >= 0 and self.clock is not None and clock != self.clock:
                             self.started = True
                             self.app.dirty = True
+                        self.clock = clock
+                        if clock >= 0:
+                            self.position = clock
                     continue
                 m = re.search(r'Duration: (\d+):(\d\d):(\d\d(?:\.\d+)?)', line)
                 if m and not self.duration:
@@ -1510,6 +1524,10 @@ class PlayerScreen(Screen):
 
     def on_action(self, action):
         if self.player:
+            # Until the first frame only Stop goes through: a press while the film is still
+            # starting would pause it before it began, on a screen that shows nothing.
+            if not self.started and action != 'b':
+                return
             key = PLAYER_KEYS.get(action)
             if key:
                 self.send(key)
@@ -1708,8 +1726,6 @@ class App(object):
     def run(self):
         os.makedirs(DATA_DIR, exist_ok=True)
         os.makedirs(DOWNLOAD_DIR, exist_ok=True)
-        if os.path.isfile(LOG_FILE) and os.path.getsize(LOG_FILE) > 1000000:
-            os.remove(LOG_FILE)
         log('Torflix %s starting' % VERSION)
         self.open_display()
         self.controls = Controls()
