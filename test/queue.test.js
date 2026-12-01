@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { enqueue, findItem, groups, makeItem, nextItem, optimize, entryState, moveItem } from '../src/renderer/lib/queue.js';
+import { enqueue, findItem, groups, makeItem, nextItem, optimize, entryState, moveItem, undoQueueChange } from '../src/renderer/lib/queue.js';
 import { applyFilters, holdOrder, DEFAULT_FILTERS } from '../src/renderer/views/search.js';
 
 const empty = () => ({ version: 2, items: [], current: null, order: 'inOrder' });
@@ -50,6 +50,17 @@ test('held order keeps shown rows in place and appends new ones', () => {
   const rows = [{ key: 'c' }, { key: 'a' }, { key: 'd' }, { key: 'b' }];
   assert.deepEqual(holdOrder(['a', 'b', 'gone'], rows).map((r) => r.key), ['a', 'b', 'c', 'd']);
   assert.deepEqual(holdOrder([], rows).map((r) => r.key), ['c', 'a', 'd', 'b']);
+});
+
+test('queue Undo preserves resolved metadata and cannot discard subsequent edits', () => {
+  const before = { ...empty(), items: ['first', 'second'].map((id) => ({ ...item({}), id })) };
+  const after = { ...before, items: [...before.items].reverse() };
+  const resolved = { ...after, items: after.items.map((row) => ({ ...row, title: row.id, fileIndex: 8 })) };
+  assert.deepEqual(undoQueueChange(before, after, resolved).items.map((row) => [row.title, row.fileIndex]), [['first', 8], ['second', 8]]);
+  assert.equal(undoQueueChange(before, after, { ...after, items: [...after.items, item({ id: 'third' })] }), null);
+  assert.equal(undoQueueChange(before, after, { ...after, current: 'second' }), null);
+  const paused = { ...after, items: after.items.map((row) => ({ ...row, paused: true })) };
+  assert.equal(undoQueueChange(before, after, paused), null);
 });
 
 test('filters narrow by resolution, seeders, indexer and kind', () => {

@@ -54,6 +54,16 @@ export function replace(el, ...children) {
   return append(el, children);
 }
 
+/** Reassigning textContent during an unchanged poll would still replace its text node. */
+export function setIfChanged(element, property, value) {
+  if (element[property] !== value) element[property] = value;
+}
+
+const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
+export function prefersReducedMotion() {
+  return reducedMotion?.matches === true;
+}
+
 /** An inline SVG icon from a 24×24 path (stroke icons, like the upstream rail). */
 export function icon(path, { size = 20, cls = '' } = {}) {
   const svg = document.createElementNS(SVG_NS, 'svg');
@@ -75,6 +85,7 @@ export const ICONS = {
   browse: 'M4 5.5h6.5v5.5H4zM13.5 5.5H20v5.5h-6.5zM4 13h6.5v5.5H4zM13.5 13H20v5.5h-6.5z',
   search: 'M10.5 4.5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM15 15l5 5',
   open: 'M3.5 7.5V18a1 1 0 0 0 1 1h15a1 1 0 0 0 1-1V9.5a1 1 0 0 0-1-1h-8l-2-2.5h-5a1 1 0 0 0-1 1z',
+  download: 'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',
   library: 'M5 4.5h11.5A2.5 2.5 0 0 1 19 7v12H7a2 2 0 0 1-2-2V4.5ZM7 19a2 2 0 0 1 2-2h10M9 8h6M9 11.5h5',
   files: 'M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01',
   player: 'M4.5 5h15a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM10 9v6l5-3z',

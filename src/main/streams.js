@@ -7,16 +7,10 @@ import { Buffer } from 'node:buffer';
 import { extensionOf, fileName, fileKind, playTarget, sortFiles } from '../shared/files.js';
 import { episodeFile, episodeTag } from '../shared/episodes.js';
 import { describeSubtitle, parseSubtitles, decodeSubtitleBytes, cuesToSrt, MAX_SUBTITLE_BYTES } from '../shared/subtitles.js';
-import { addFocus, bufferedAfter, downloadedOf, pieceMap, removeFocus, PIECE_MAP_CELLS } from './pieces.js';
+import { addFocus, downloadedOf, isVerifiedFile, pieceMap, playbackBuffer, removeFocus, PIECE_MAP_CELLS } from './pieces.js';
 import { EngineError } from './engine.js';
 import { chooseTrack } from './media-tools.js';
 
-/**
- * Priority of the rest of the file being watched: the same as background downloads, and below
- * the player's own reads (1) and the pieces at the playhead (3). WebTorrent serves equal
- * priorities in turn, so at 1 the whole file shared the connection with the player's reads.
- */
-const WATCH_PRIORITY = 0;
 const SUBTITLE_TIMEOUT_MS = 60_000;
 /** How long a subtitle file asked for by address waits for the video's first frame. */
 const SUBTITLE_AFTER_MS = 8000;
@@ -77,13 +71,17 @@ export class Streams {
    * start (0: the start); unsaid, the saved position is used. Any other stream is closed first:
    * playing something else closes it.
    */
-  async start({ source, bytes = null, fileIndex = null, infoHash = null, pick = null, positionSecs = undefined }) {
+  async start({ source, bytes = null, fileIndex = null, infoHash = null, pick = null, episode = null, positionSecs = undefined, offlineOnly = false, externalPlayer = false }) {
     const seq = ++this.startSeq;
     const t0 = Date.now();
     // Another torrent playing stops now, not once this one's metadata is in: until then it
     // would keep downloading its whole file, slowing this start down.
-    for (const [id, open] of [...this.streams]) if (!infoHash || open.infoHash !== infoHash) this.stop(id, 'replaced');
-    const entry = await this.engine.add(source, { bytes, infoHash, origin: 'user' });
+    if (!offlineOnly) {
+      for (const [id, open] of [...this.streams]) if (!infoHash || open.infoHash !== infoHash) this.stop(id, 'replaced');
+    }
+    let entry = offlineOnly ? this.engine.byInfoHash(infoHash) : null;
+    if (!entry?.ready) entry = await this.engine.add(source, { bytes, infoHash, origin: 'user', offlineOnly });
+    if (offlineOnly && !entry?.ready) throw new EngineError('notDownloaded', 'The offline file is still being checked.');
     // Pressing Play on something else while this one was being found: that one wins.
     if (seq !== this.startSeq) throw new EngineError('superseded', 'Another video was started meanwhile.');
     const files = this.engine.files(entry);
@@ -95,17 +93,20 @@ export class Streams {
     } else target = playTarget(files);
     if (!target) throw new EngineError('noVideo', 'This torrent has no video or audio file to play.');
     if (target.kind !== 'video' && target.kind !== 'audio') throw new EngineError('notPlayable', 'That file is not a video or audio file.');
+    const file = this.engine.file(entry, target.index);
+    if (offlineOnly && !isVerifiedFile(file)) throw new EngineError('notDownloaded', 'This download is not complete yet.');
     if (this.engine.debug) console.log(`[timing] start ${entry.infoHash.slice(0, 8)}: metadata +${Date.now() - t0} ms, file ${target.index}`);
     // Play on what is already playing keeps it: no new stream, no second start.
     for (const open of this.streams.values()) {
-      if (open.entry === entry && open.fileIndex === target.index) return this.#info(open, target);
+      if (open.entry === entry && open.fileIndex === target.index && open.offlineOnly === offlineOnly && positionSecs === undefined) {
+        if (!externalPlayer) open.externalPlayer = false;
+        return this.#info(open, target);
+      }
     }
     for (const id of [...this.streams.keys()]) this.stop(id, 'replaced');
 
     // Quieted after an earlier watch (not sharing): reconnect at once, not on the next tick.
-    entry.wake?.();
-    const file = this.engine.file(entry, target.index);
-    file.select(WATCH_PRIORITY);
+    if (!offlineOnly) entry.wake?.();
     entry.lastUsedAt = Date.now();
     const id = nextStreamId++;
     const title = fileName(target.path);
@@ -122,6 +123,8 @@ export class Streams {
       durationSecs: null,
       positionSecs: 0,
       seeks: 0,
+      offlineOnly,
+      externalPlayer,
       firstFrameMs: null,
       lastSeekMs: null,
       revision: 0,
@@ -135,6 +138,8 @@ export class Streams {
       source: this.engine.magnetOf(entry),
       title,
       torrentName: entry.name,
+      filePath: target.path,
+      episode,
       sizeBytes: target.length,
     });
     if (positionSecs !== undefined) {
@@ -166,6 +171,7 @@ export class Streams {
       streamId: stream.id,
       url: this.server.url(stream.id, stream.title),
       fileName: stream.title,
+      filePath: target.path,
       length: target.length,
       resumePositionSecs: stream.resumeSecs ?? null,
       // The page chose where to start: the player does not ask again.
@@ -192,15 +198,6 @@ export class Streams {
     } catch {
       // the window is gone
     }
-    // The background downloader decides whether the file keeps downloading; here only the
-    // playback priority is dropped. A file nobody queued stops.
-    if (!s.entry.bgSelected.has(s.fileIndex)) {
-      try {
-        s.file.deselect();
-      } catch {
-        // gone already
-      }
-    }
     s.entry.lastUsedAt = Date.now();
   }
 
@@ -214,10 +211,8 @@ export class Streams {
     if (!s) throw new EngineError('noSuchStream', 'That stream is closed.');
     const t = s.entry.torrent;
     const srv = this.server.status(id);
-    const position = srv?.positionBytes ?? 0;
-    const bufferedBytes = bufferedAfter(s.file, position);
+    const { positionBytes, bufferedBytes, bufferedSecs } = playbackBuffer(s, srv);
     const fileLength = s.file.length;
-    const byteRate = s.durationSecs && s.durationSecs > 0 ? fileLength / s.durationSecs : null;
     const downloaded = downloadedOf(s.file);
     const seen = t._peersLength ?? t.numPeers;
     return {
@@ -231,10 +226,10 @@ export class Streams {
       peersSeen: seen,
       fileLength,
       fileDownloaded: downloaded,
-      positionBytes: position,
+      positionBytes,
       bufferedBytes,
-      bufferedSecs: byteRate ? bufferedBytes / byteRate : null,
-      anchors: [{ offset: position, purpose: 'playhead' }],
+      bufferedSecs,
+      anchors: [{ offset: positionBytes, purpose: 'playhead' }],
       pieceMap: pieceMap(s.file, PIECE_MAP_CELLS),
       serverFirstByteMs: srv?.firstByteMs ?? null,
       firstFrameMs: s.firstFrameMs,
@@ -249,7 +244,10 @@ export class Streams {
     const s = this.streams.get(id);
     if (!s) return;
     if (Number.isFinite(durationSecs) && durationSecs > 0) s.durationSecs = durationSecs;
-    if (Number.isFinite(positionSecs) && positionSecs >= 0) s.positionSecs = positionSecs;
+    if (Number.isFinite(positionSecs) && positionSecs >= 0) {
+      s.positionSecs = positionSecs;
+      s.positionRequest = this.server.status(id)?.requests ?? 0;
+    }
     if (seek) s.seeks += 1;
     if (Number.isFinite(firstFrameMs)) {
       s.firstFrameMs = firstFrameMs;
@@ -269,19 +267,37 @@ export class Streams {
     const s = this.streams.get(id);
     if (!s) throw new EngineError('noSuchStream', 'That stream is closed.');
     const tools = this.media ? await this.media.tools() : { ffmpeg: null, ffprobe: null };
-    const base = { ffmpeg: Boolean(tools.ffmpeg), probed: false, tracks: [], chosen: null, needsConversion: false, convert: false, url: null };
+    const base = { ffmpeg: Boolean(tools.ffmpeg), probed: false, tracks: [], embedded: [], chosen: null, needsConversion: false, convert: false, url: null };
     if (!tools.ffprobe) return base;
-    s.audioProbe ??= this.media.probeAudio(this.server.internalUrl(id)).catch((err) => {
-      console.error(`[audio] probe failed: ${err?.message ?? err}`);
+    s.trackProbe ??= this.media.probeTracks(this.server.internalUrl(id)).catch((err) => {
+      console.error(`[media] probe failed: ${err?.message ?? err}`);
       return null;
     });
-    const tracks = await s.audioProbe;
-    if (!this.streams.has(id) || tracks === null) return base;
+    const probe = await s.trackProbe;
+    if (!this.streams.has(id) || probe === null) return base;
+    const { audio: tracks, subtitles: embedded } = probe;
     const chosen = chooseTrack(tracks, languages);
     const track = chosen === null ? null : tracks[chosen];
     const needsConversion = Boolean(track && !track.decodes);
     const convert = needsConversion && Boolean(tools.ffmpeg);
-    return { ...base, probed: true, tracks, chosen, needsConversion, convert, url: convert ? this.server.audioUrl(id) : null };
+    return { ...base, probed: true, tracks, embedded, chosen, needsConversion, convert, url: tools.ffmpeg && tracks.length > 0 ? this.server.audioUrl(id) : null };
+  }
+
+  /** Extracts an embedded text track only after it has been identified by this stream's probe. */
+  async loadSubtitleTrack(id, trackIndex) {
+    const s = this.streams.get(id);
+    if (!s) throw new EngineError('noSuchStream', 'That stream is closed.');
+    const probe = await s.trackProbe;
+    if (this.streams.get(id) !== s) throw new EngineError('noSuchStream', 'That stream is closed.');
+    if (!probe?.subtitles.some((track) => track.index === trackIndex && track.text)) {
+      throw new EngineError('notSubtitle', 'That embedded subtitle is not a supported text track.');
+    }
+    try {
+      const text = await this.media.extractSubtitle(this.server.internalUrl(id), trackIndex);
+      return parseSubtitles(text, 'embedded.srt');
+    } catch {
+      throw new EngineError('subtitleUnavailable', 'Could not read this embedded subtitle. Try again once more of the video is downloaded.');
+    }
   }
 
   /** Subtitle files in the stream's torrent, the video's own first. */
@@ -291,7 +307,8 @@ export class Streams {
     const files = this.engine.files(s.entry);
     const videoCount = files.filter((f) => f.kind === 'video').length;
     const videoPath = files.find((f) => f.index === s.fileIndex)?.path ?? s.title;
-    const list = sortFiles(files.filter((f) => f.kind === 'subtitle' && /\.(srt|vtt|ass|ssa)$/i.test(f.path)))
+    const list = sortFiles(files.filter((f) => f.kind === 'subtitle' && /\.(srt|vtt|ass|ssa)$/i.test(f.path)
+      && (!s.offlineOnly || isVerifiedFile(this.engine.file(s.entry, f.index)))))
       .map((f) => ({ ...describeSubtitle(f, videoPath, videoCount), url: this.server.subtitleUrl?.(id, f.index) ?? null }))
       .sort((a, b) => Number(b.matched) - Number(a.matched) || a.label.localeCompare(b.label));
     return { files: list, embedded: [] };
@@ -328,6 +345,7 @@ export class Streams {
     const s = this.streams.get(id);
     if (!s) throw new EngineError('noSuchStream', 'That stream is closed.');
     const file = this.engine.file(s.entry, fileIndex);
+    if (s.offlineOnly && !isVerifiedFile(file)) throw new EngineError('notDownloaded', 'This subtitle is not available offline.');
     if (fileKind(file.path) !== 'subtitle') throw new EngineError('notSubtitle', 'That file is not a subtitle file.');
     if (file.length > MAX_SUBTITLE_BYTES) throw new EngineError('tooLarge', 'That subtitle file is larger than 5 MiB.');
     const bytes = await withTimeout(file.arrayBuffer(), SUBTITLE_TIMEOUT_MS, 'The subtitle file did not arrive in time.');

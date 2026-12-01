@@ -5,9 +5,11 @@
 // grouped by title) plus what is streaming and airing today; posters and information fill in
 // as they arrive. A card opens the title's own page (title.js).
 
-import { h, icon, ICONS, replace, clear } from '../lib/dom.js';
+import { h, icon, ICONS, replace, clear, prefersReducedMotion } from '../lib/dom.js';
 import { posterCard, fillCard, rankCard } from './poster-card.js';
-import { parseRelease, titleKey } from '../../shared/release.js';
+import { seriesKey, titleKey } from '../../shared/release.js';
+import { watchedRelease } from '../../shared/copies.js';
+import { editionMeta, titleSeriesId, tvmazeIdOf } from '../../shared/meta/tvmaze.js';
 import { formatTime } from '../../shared/format.js';
 
 /** How long Browse is on screen before its hero's best torrent is preloaded. */
@@ -29,23 +31,22 @@ export function continueWatching(items) {
   for (const it of items) {
     if (it.completed || !(it.positionSecs >= CONTINUE_MARGIN_SECS)) continue;
     if (it.durationSecs && it.positionSecs > it.durationSecs - CONTINUE_MARGIN_SECS) continue;
-    const file = parseRelease(it.title);
-    const torrent = parseRelease(it.torrentName);
-    const named = torrent?.kind === 'tv' || file?.kind !== 'tv' ? torrent ?? file : file;
-    const p = named && titleKey(named.title) ? named : null;
-    if (!p) continue;
-    const kind = p.kind === 'tv' || file?.kind === 'tv' ? 'tv' : 'movie';
-    const key = kind === 'tv' ? `tv:${titleKey(p.title)}` : `movie:${titleKey(p.title)}:${p.year ?? ''}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const season = file?.season ?? p.season;
-    const episode = file?.episode ?? p.episode;
+    const p = watchedRelease(it);
+    if (!p || !titleKey(p.title)) continue;
+    const kind = p.kind === 'tv' ? 'tv' : 'movie';
+    const key = kind === 'tv' ? p.seriesKey ?? seriesKey(p.title, p.year) : `movie:${titleKey(p.title)}:${p.year ?? ''}`;
+    const tvmazeId = kind === 'tv' ? tvmazeIdOf(p) : null;
+    const identity = tvmazeId ? `tvmaze:${tvmazeId}` : key;
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    const { season, episode } = p;
     const left = it.durationSecs ? it.durationSecs - it.positionSecs : null;
     out.push({
       key,
       kind,
       title: p.title,
-      year: kind === 'movie' ? p.year : null,
+      year: p.year,
+      ...(tvmazeId ? { tvmazeId } : {}),
       seeders: null,
       meta: null,
       release: it.torrentName ?? it.title,
@@ -58,6 +59,23 @@ export function continueWatching(items) {
 }
 
 const SCROLL_STEP = 0.8;
+const browseYear = (title) => String(title.meta?.year || title.year || '');
+const browseName = (title) => title.meta?.title || title.title;
+
+function setOptions(select, options) {
+  // A refresh may briefly omit a selected year or genre while metadata is loading.
+  const value = select.value;
+  if (value && !options.some(([key]) => key === value)) {
+    const previous = [...select.children].find((option) => option.value === value);
+    if (previous) options.push([value, previous.label || value]);
+  }
+  const signature = JSON.stringify(options);
+  if (select.dataset.options === signature) return;
+  replace(select, options.map(([key, label]) => h('option', { value: key }, label)));
+  select.value = options.some(([key]) => key === value) ? value : options[0][0];
+  select.dataset.options = signature;
+}
+
 
 export class BrowseView {
   constructor(root, { api, onPlay, onOpenTitle, onSearch, onError }) {
@@ -68,9 +86,14 @@ export class BrowseView {
     this.onSearch = onSearch;
     this.onError = onError;
     this.view = null;
+    this.enabled = true;
+    this.visible = false;
+    this.loadRequest = 0;
     this.loading = false;
     this.cards = new Map();
+    this.matchCards = new Map();
     this.titles = new Map();
+    this.filterFrame = null;
     this.render();
   }
 
@@ -79,11 +102,33 @@ export class BrowseView {
     this.rowsEl = h('div.rows');
     this.status = h('p.browse-status', { 'aria-live': 'polite' });
     this.continueEl = h('div.rows.continue-rows');
-    replace(this.root, h('div.browse', null, this.hero, this.status, this.continueEl, this.rowsEl));
+    this.fields = {};
+    const field = (key, label, options) => {
+      const select = h('select', { dataset: { key: 'browse-' + key }, onchange: () => this.filterTitles() });
+      this.fields[key] = select;
+      setOptions(select, options);
+      return h('label', null, label, select);
+    };
+    this.reset = h('button.btn.small', { type: 'button', hidden: true, onclick: () => {
+      for (const select of Object.values(this.fields)) select.value = '';
+      this.fields.kind.focus();
+      this.filterTitles();
+    } }, 'Clear filters');
+    this.filters = h('div.browse-filters', { role: 'group', 'aria-label': 'Filter and sort Browse titles', hidden: true },
+      field('kind', 'Type', [['', 'All titles'], ['movie', 'Films'], ['tv', 'Series']]),
+      field('genre', 'Genre', [['', 'All genres']]),
+      field('year', 'Release year', [['', 'All years']]),
+      field('sort', 'Sort by', [['', 'Featured'], ['year', 'Newest first'], ['rating', 'Highest rated'], ['name', 'Title A–Z']]),
+      this.reset);
+    this.matches = h('ul.browse-grid', { role: 'list', dataset: { row: 'filtered' } });
+    this.matchCount = h('p', { role: 'status' });
+    this.filtered = h('section.browse-matches', { hidden: true, 'aria-label': 'Filtered titles' }, this.matchCount, this.matches);
+    replace(this.root, h('div.browse', null, this.hero, this.status, this.filters, this.filtered, this.continueEl, this.rowsEl));
   }
 
   /** The page is on screen: load it (once) and let the main process fill in information. */
   show() {
+    this.visible = true;
     this.api.browseVisible(true).catch(() => {});
     if (!this.view && !this.loading) this.load();
     this.loadContinue();
@@ -91,52 +136,157 @@ export class BrowseView {
 
   /** The Continue watching row, from the library: what was stopped partway, newest first. */
   async loadContinue() {
+    if (!this.enabled) return;
     const list = continueWatching(await this.api.libraryItems().catch(() => []));
-    const signature = list.map((t) => `${t.key}|${t.note}`).join(',');
+    if (!this.enabled) return;
+    const signature = list.map((t) => `${t.key}|${t.tvmazeId ?? ''}|${t.note}`).join(',');
     // Redrawn only when it changed, and never under the remote's focus.
     if (signature === this.continueSignature || this.continueEl.contains(document.activeElement)) return;
     this.continueSignature = signature;
     if (list.length === 0) return clear(this.continueEl);
     const cards = list.map((t) => {
-      const known = this.titles.get(t.key)?.meta ?? null;
-      const card = posterCard(t, { onOpen: () => this.onOpenTitle(this.titles.get(t.key) ?? t) });
+      const known = this.titles.get(t.key);
+      const card = posterCard(t, { onOpen: () => {
+        const current = this.titles.get(t.key);
+        const id = titleSeriesId(current);
+        this.onOpenTitle(current && (!t.tvmazeId || !id || t.tvmazeId === id)
+          ? { ...current, ...t, meta: editionMeta(t, current.meta) ?? t.meta } : t);
+      } });
+      const progress = t.progress === null ? null : h('span.card-progress', null,
+        h('span', { style: { width: `${Math.round(t.progress * 100)}%` } }));
       const fill = (meta) => {
-        if (meta) t.meta = meta;
+        if (editionMeta(t, meta)) t.meta = meta;
         fillCard(card, t);
         card.querySelector('.card-sub').textContent = t.note;
-        if (t.progress !== null) card.querySelector('.poster').append(h('span.card-progress', null, h('span', { style: { width: `${Math.round(t.progress * 100)}%` } })));
+        const poster = card.querySelector('.poster');
+        if (progress && progress.parentElement !== poster) poster.append(progress);
       };
-      fill(known);
-      if (!known) this.api.lookupRelease(t.release).then((meta) => meta && fill(meta), () => {});
+      fill(known?.meta);
+      if (!t.meta) this.api.lookupRelease(t.release).then((meta) => meta && fill(meta), () => {});
       return card;
     });
     replace(this.continueEl, h('section.browse-row', { 'aria-label': 'Continue watching' }, h('h2', null, 'Continue watching'), h('div.row-scroller', null, h('ul.poster-row', { role: 'list', dataset: { row: 'continue' } }, cards))));
   }
 
   hide() {
+    this.visible = false;
     this.api.browseVisible(false).catch(() => {});
   }
 
+  setEnabled(enabled) {
+    if (this.enabled === enabled) return;
+    this.enabled = enabled;
+    this.loadRequest++;
+    this.loading = false;
+    clearTimeout(this.heroTimer);
+    if (!enabled) {
+      this.continueSignature = null;
+      clear(this.continueEl);
+      this.setRows({ hero: null, rows: [], disabled: true });
+    }
+    else {
+      this.view = null;
+      if (this.visible) this.show();
+    }
+  }
+
   async load({ refresh = false } = {}) {
+    if (!this.enabled) return;
+    const request = ++this.loadRequest;
     this.loading = true;
     if (!this.view || refresh) replace(this.status, h('span.pending', null, h('span.pulse'), 'Reading the swarm for the best-seeded films and series…'));
     try {
       const view = await this.api.browseRows({ refresh });
-      this.setRows(view);
+      if (request === this.loadRequest) this.setRows(view);
     } catch (err) {
+      if (request !== this.loadRequest) return;
       replace(this.status, h('span.error', null, err.message));
       this.onError(err);
     } finally {
-      this.loading = false;
+      if (request === this.loadRequest) this.loading = false;
     }
   }
 
   setRows(view) {
+    if (!this.enabled && !view.disabled) return;
+    if (this.filterFrame !== null) {
+      cancelAnimationFrame(this.filterFrame);
+      this.filterFrame = null;
+    }
     this.view = view;
     this.titles.clear();
-    for (const row of view.rows) for (const t of row.items) this.titles.set(t.key, t);
-    if (view.hero) this.titles.set(view.hero.key, view.hero);
+    for (const row of view.rows) for (const t of row.items) {
+      const previous = this.titles.get(t.key);
+      if (!previous) this.titles.set(t.key, t);
+      else {
+        const torrents = [...(previous.torrents ?? [])];
+        const keys = new Set(torrents.map((copy) => copy.infoHash ?? copy.link));
+        for (const copy of t.torrents ?? []) {
+          const key = copy.infoHash ?? copy.link;
+          if (!keys.has(key)) { keys.add(key); torrents.push(copy); }
+        }
+        this.titles.set(t.key, { ...t, ...previous, meta: previous.meta ?? t.meta, torrents });
+      }
+    }
+    if (view.hero && !this.titles.has(view.hero.key)) this.titles.set(view.hero.key, view.hero);
+    for (const [key, card] of this.matchCards) {
+      const t = this.titles.get(key);
+      if (t) fillCard(card, t);
+    }
     this.renderAll();
+    this.updateFilters();
+  }
+
+  updateFilters() {
+    const titles = this.allTitles();
+    this.filters.hidden = !titles.length || this.view.disabled;
+    const genres = new Map();
+    const years = new Set();
+    for (const t of titles) {
+      for (const genre of t.meta?.genres ?? []) genres.set(genre.toLowerCase(), genre);
+      if (browseYear(t)) years.add(browseYear(t));
+    }
+    const genreOptions = [...genres].sort((a, b) => a[1].localeCompare(b[1]));
+    setOptions(this.fields.genre, [['', 'All genres'], ...genreOptions]);
+    setOptions(this.fields.year, [['', 'All years'], ...[...years].sort((a, b) => b - a).map((y) => [y, y])]);
+    this.filterTitles();
+  }
+
+  filterTitles() {
+    const { kind, genre, year, sort } = this.fields;
+    const active = !this.filters.hidden && Boolean(kind.value || genre.value || year.value || sort.value);
+    this.hero.hidden = this.rowsEl.hidden = this.continueEl.hidden = active;
+    this.filtered.hidden = this.reset.hidden = !active;
+    if (!active) {
+      clear(this.matches);
+      this.matchCards.clear();
+      return;
+    }
+    const byIdentity = new Map();
+    for (const t of this.titles.values()) {
+      const id = t.kind === 'tv' ? titleSeriesId(t) : null;
+      const key = id ? `tvmaze:${id}` : t.key;
+      const previous = byIdentity.get(key);
+      if (!previous || (!previous.torrents?.length && t.torrents?.length)) byIdentity.set(key, t);
+    }
+    const titles = [...byIdentity.values()].filter((t) =>
+      (!kind.value || t.kind === kind.value) && (!year.value || browseYear(t) === year.value) &&
+      (!genre.value || t.meta?.genres?.some((g) => g.toLowerCase() === genre.value)));
+    if (sort.value === 'name') titles.sort((a, b) => browseName(a).localeCompare(browseName(b)));
+    if (sort.value === 'year') titles.sort((a, b) => Number(browseYear(b)) - Number(browseYear(a)));
+    if (sort.value === 'rating') titles.sort((a, b) => (b.meta?.rating ?? -1) - (a.meta?.rating ?? -1));
+    const summary = titles.length ? `${titles.length} matching ${titles.length === 1 ? 'title' : 'titles'}` : 'No titles match these filters.';
+    if (this.matchCount.textContent !== summary) this.matchCount.textContent = summary;
+    const focused = this.matches.contains(document.activeElement) ? document.activeElement : null;
+    const next = new Map();
+    titles.forEach((t, i) => {
+      const card = this.matchCards.get(t.key) ?? posterCard(t, { onOpen: () => this.onOpenTitle(this.titles.get(t.key) ?? t) });
+      next.set(t.key, card);
+      if (this.matches.children[i] !== card) this.matches.insertBefore(card, this.matches.children[i] ?? null);
+    });
+    for (const card of [...this.matches.children]) if (next.get(card.dataset.key) !== card) card.remove();
+    this.matchCards = next;
+    if (focused && document.activeElement !== focused) (focused.isConnected ? focused : this.fields.kind).focus({ preventScroll: true });
   }
 
   /** Information arrived for a title: update its cards and the hero. */
@@ -145,7 +295,16 @@ export class BrowseView {
     if (!t) return;
     t.meta = meta;
     for (const card of this.cards.get(key) ?? []) fillCard(card, t);
+    const match = this.matchCards.get(key);
+    if (match) fillCard(match, t);
     if (this.view?.hero?.key === key) this.renderHero(t);
+    // Several metadata replies can arrive before the next paint. Recompute the shelf once.
+    if (this.filterFrame === null) {
+      this.filterFrame = requestAnimationFrame(() => {
+        this.filterFrame = null;
+        this.updateFilters();
+      });
+    }
   }
 
   /** Every torrent of every title on the page (other copies to switch to). */
@@ -165,9 +324,10 @@ export class BrowseView {
    */
   scheduleHeroPreload(t) {
     clearTimeout(this.heroTimer);
+    if (t.kind === 'tv') return;
     this.heroTimer = setTimeout(() => {
       const best = (this.titles.get(t.key) ?? t).best;
-      if (this.root.offsetParent !== null && this.view?.hero?.key === t.key && best?.link) {
+      if (!this.hero.hidden && this.root.offsetParent !== null && this.view?.hero?.key === t.key && best?.link) {
         this.api.preloadBest({ link: best.link, infoHash: best.infoHash ?? null }).catch(() => {});
       }
     }, HERO_PRELOAD_DELAY_MS);
@@ -208,7 +368,13 @@ export class BrowseView {
   }
 
   renderHero(t) {
+    const series = t.kind === 'tv';
+    const openTitle = () => this.onOpenTitle(this.titles.get(t.key) ?? t);
     const image = t.meta?.backdrop ?? t.meta?.image ?? t.meta?.poster ?? null;
+    const focusedKey = this.hero.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+    const primary = series
+      ? h('button.btn.primary', { type: 'button', dataset: { key: 'hero-episodes', autofocus: '' }, onclick: openTitle }, 'Choose episode')
+      : t.best && h('button.btn.primary', { type: 'button', dataset: { key: 'hero-play', autofocus: '' }, onclick: () => this.onPlay(t.best, t) }, icon(ICONS.play, { size: 16, cls: 'fill' }), 'Play');
     const back = h('div.hero-back');
     if (image) back.style.backgroundImage = `url("${image.replace(/["\\]/g, '')}")`;
     replace(
@@ -225,12 +391,13 @@ export class BrowseView {
         h(
           'div.hero-actions',
           null,
-          t.best ? h('button.btn.primary', { type: 'button', dataset: { key: 'hero-play', autofocus: '' }, onclick: () => this.onPlay(t.best, t) }, icon(ICONS.play, { size: 16, cls: 'fill' }), 'Play') : null,
-          h('button.btn', { type: 'button', dataset: { key: 'hero-info' }, onclick: () => this.onOpenTitle(this.titles.get(t.key) ?? t) }, icon(ICONS.info, { size: 16 }), 'More info'),
+          primary,
+          !series ? h('button.btn', { type: 'button', dataset: { key: 'hero-info' }, onclick: openTitle }, icon(ICONS.info, { size: 16 }), 'More info') : null,
           h('button.btn.secondary', { type: 'button', dataset: { key: 'hero-search' }, onclick: () => this.onSearch(searchQuery(t)) }, 'Search'),
         ),
       ),
     );
+    if (focusedKey) this.hero.querySelector(`[data-key="${focusedKey}"]`)?.focus({ preventScroll: true });
   }
 
   renderRow(row) {
@@ -245,7 +412,7 @@ export class BrowseView {
         return card;
       }),
     );
-    const scroll = (dir) => list.scrollBy({ left: dir * list.clientWidth * SCROLL_STEP, behavior: 'smooth' });
+    const scroll = (dir) => list.scrollBy({ left: dir * list.clientWidth * SCROLL_STEP, behavior: prefersReducedMotion() ? 'instant' : 'smooth' });
     return h(
       'section.browse-row',
       { 'aria-label': row.title },

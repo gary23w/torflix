@@ -2,15 +2,19 @@
 //
 // FFmpeg, if the user has it: Torflix uses it to convert audio the built-in player cannot
 // decode (Dolby Digital, Dolby Digital Plus, Dolby TrueHD, DTS) to AAC while the video plays,
-// so those videos have sound. FFmpeg is optional and never downloaded by Torflix: it is found
-// in the folder chosen in Settings, on PATH, or (Windows) where winget links it.
+// so those videos have sound. It also extracts embedded text subtitles and alternate audio tracks.
+// FFmpeg is optional and never downloaded by Torflix: it is found in the folder chosen in
+// Settings, on PATH, or (Windows) where winget links it.
 
 import { spawn } from 'node:child_process';
+import { Buffer } from 'node:buffer';
 import path from 'node:path';
+import { MAX_SUBTITLE_BYTES } from '../shared/subtitles.js';
 
 /** The probe runs once the video has opened, so its bytes are there; the margin is for the end of a Matroska file. */
 const PROBE_TIMEOUT_MS = 60_000;
 const VERSION_TIMEOUT_MS = 5_000;
+const TEXT_SUBTITLES = new Set(['subrip', 'ass', 'ssa', 'webvtt', 'mov_text', 'text']);
 
 /** Audio codecs Chromium (and so the built-in player) decodes itself. */
 const DECODES = new Set(['aac', 'mp3', 'opus', 'vorbis', 'flac', 'pcm_s16le', 'pcm_s24le', 'pcm_s32le', 'pcm_f32le', 'pcm_u8', 'pcm_mulaw', 'pcm_alaw']);
@@ -37,7 +41,7 @@ export const codecName = (codec) => CODEC_NAMES[codec] ?? (codec ? codec.toUpper
 export const decodes = (codec) => DECODES.has(codec) || /^pcm_/.test(codec ?? '');
 
 /** Runs a command and collects its output, or rejects after `timeout`. */
-function run(cmd, args, timeout) {
+function run(cmd, args, timeout, limit = 1_000_000) {
   return new Promise((resolve, reject) => {
     let child;
     try {
@@ -47,13 +51,22 @@ function run(cmd, args, timeout) {
       return;
     }
     let out = '';
+    let bytes = 0;
     let err = '';
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
       reject(new Error(`${path.basename(cmd)} timed out`));
     }, timeout);
+    child.stdout.setEncoding('utf8');
     child.stdout.on('data', (d) => {
-      if (out.length < 1_000_000) out += d;
+      bytes += Buffer.byteLength(d);
+      if (bytes > limit) {
+        clearTimeout(timer);
+        child.kill('SIGKILL');
+        reject(new Error(`${path.basename(cmd)} output exceeded the size limit`));
+        return;
+      }
+      out += d;
     });
     child.stderr.on('data', (d) => {
       if (err.length < 20_000) err += d;
@@ -96,6 +109,19 @@ export function audioTracks(probe) {
     const title = typeof s.tags?.title === 'string' ? s.tags.title.slice(0, 80) : null;
     const label = [codecName(codec), layout, lang3 ? (LANGUAGES[lang3] ?? lang3) : null].filter(Boolean).join(' · ');
     return { n, codec, codecLabel: codecName(codec), channels, language, title, default: s.disposition?.default === 1, decodes: decodes(codec), label };
+  });
+}
+
+/** Normalizes subtitle tracks using FFmpeg's absolute stream index and codec. */
+export function embeddedSubtitleTracks(streams) {
+  return streams.filter((s) => s.codec_type === 'subtitle' && Number.isInteger(s.index) && s.index >= 0).map((s, i) => {
+    const code = typeof s.tags?.language === 'string' ? s.tags.language.toLowerCase() : '';
+    const language = TAG[code] ?? (code.length === 2 ? code : '');
+    const title = typeof s.tags?.title === 'string' ? s.tags.title.trim().slice(0, 100) : '';
+    const forced = s.disposition?.forced === 1;
+    const label = title || [LANGUAGES[code] ?? (code === 'und' ? '' : code), forced ? 'Forced' : ''].filter(Boolean).join(' · ') || `Subtitle ${i + 1}`;
+    const codec = typeof s.codec_name === 'string' ? s.codec_name : '';
+    return { index: s.index, label, language, forced, codec, text: TEXT_SUBTITLES.has(codec) };
   });
 }
 
@@ -145,16 +171,24 @@ export class MediaTools {
     return { ffmpeg: ffmpeg?.path ?? null, ffprobe: ffprobe?.path ?? null, version: ffmpeg?.version ?? ffprobe?.version ?? null, dir };
   }
 
-  /** The audio tracks of a stream (read through the loopback server), or [] if unknown. */
-  async probeAudio(url) {
+  /** The tracks of a stream (read through the loopback server), or null if unknown. */
+  async probeTracks(url) {
     const { ffprobe } = await this.tools();
     if (!ffprobe) return null;
     const out = await run(
       ffprobe,
-      ['-v', 'error', '-protocol_whitelist', 'http,tcp', '-probesize', '2000000', '-analyzeduration', '1000000', '-select_streams', 'a', '-show_entries', 'stream=index,codec_name,channels:stream_tags=language,title:stream_disposition=default', '-of', 'json', url],
+      ['-v', 'error', '-protocol_whitelist', 'http,tcp', '-probesize', '2000000', '-analyzeduration', '1000000', '-show_entries', 'stream=index,codec_type,codec_name,channels:stream_tags=language,title:stream_disposition=default,forced', '-of', 'json', url],
       PROBE_TIMEOUT_MS,
     );
-    return audioTracks(JSON.parse(out));
+    const { streams = [] } = JSON.parse(out);
+    return { audio: audioTracks({ streams: streams.filter((s) => s.codec_type === 'audio') }), subtitles: embeddedSubtitleTracks(streams) };
+  }
+
+  /** Reads one embedded text track as SubRip, keeping the existing subtitle size bound. */
+  async extractSubtitle(input, streamIndex) {
+    const { ffmpeg } = await this.tools();
+    if (!ffmpeg) throw new Error('FFmpeg is needed to read embedded subtitles.');
+    return run(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-nostdin', '-protocol_whitelist', 'http,tcp', '-i', input, '-map', `0:${streamIndex}`, '-vn', '-an', '-dn', '-c:s', 'srt', '-f', 'srt', 'pipe:1'], PROBE_TIMEOUT_MS, MAX_SUBTITLE_BYTES);
   }
 
   /**
