@@ -9,10 +9,10 @@
 // `tpNative`), which decodes what the built-in one cannot and reports the position itself; this
 // view then keeps the status and a button to go back to the video.
 
-import { h, icon, ICONS, replace, clear, closeOnOutside } from '../lib/dom.js';
+import { h, icon, ICONS, replace, clear } from '../lib/dom.js';
 import { formatRate, formatPercent, formatTime, formatEta, formatMillis, formatBytes } from '../../shared/format.js';
 import { Ewma, bufferHealth, bufferedSeconds, etaSeconds, loadingMessage, Countdown } from '../lib/stats.js';
-import { subtitleOptions, subtitleGroups, initialSubtitle, toggledSubtitle, rememberSubtitle, rememberedSubtitle, addCues, checkSubtitleFile, SUBTITLE_ACCEPT } from '../lib/subtitles.js';
+import { subtitleOptions, subtitleGroups, subtitleStyle, initialSubtitle, toggledSubtitle, rememberSubtitle, rememberedSubtitle, addCues, checkSubtitleFile, SUBTITLE_ACCEPT, SUBTITLE_STYLE_CHOICES } from '../lib/subtitles.js';
 import { AudioSync } from '../lib/audio-sync.js';
 import { sendsNothing } from '../../shared/copies.js';
 
@@ -26,17 +26,20 @@ const HIDE_CONTROLS_MS = 2600;
 const SKIP_SECS = 5;
 const BIG_SKIP_SECS = 10;
 /** Subtitle files handed to the TV's player with a video. */
-const MAX_NATIVE_SUBTITLES = 4;
+const MAX_NATIVE_SUBTITLES = 32;
 
 const rateLabel = (r) => `${r}×`;
 
 export class Player {
-  constructor(stage, { api, settings, onEnded, onNext, onPrev, onToggleQueue, onError, nextItem, onNoData = null, native = null, onLeave = null }) {
+  constructor(stage, { api, settings, onEnded, onNext, onPrev, onError, nextItem, onNoData = null, native = null, onLeave = null }) {
     /** The TV's own player (Android TV), or null for the `<video>` here. */
     this.native = native;
     /** Called when the viewer leaves the TV's player before the end. */
     this.onLeave = onLeave;
     this.nativeOpen = false;
+    this.nativePlayId = null;
+    this.pendingPlayId = null;
+    this.nextResumeId = -1;
     this.nativeEnded = false;
     this.nativePosition = 0;
     this.nativeCenter = null;
@@ -46,7 +49,6 @@ export class Player {
     this.onEnded = onEnded;
     this.onNext = onNext;
     this.onPrev = onPrev;
-    this.onToggleQueue = onToggleQueue;
     this.onError = onError;
     this.nextItem = nextItem;
     /** Called once per stream that sends nothing before its first frame (another copy may). */
@@ -70,16 +72,26 @@ export class Player {
     this.subtitleList = null;
     this.locals = [];
     this.tracks = new Map();
+    this.reusableTracks = [];
     this.subtitle = null;
     this.lastSubtitle = null;
+    this.subtitleRequest = 0;
+    this.subtitleStyle = subtitleStyle();
+    try {
+      this.subtitleStyle = subtitleStyle(JSON.parse(localStorage.getItem('tp.subtitleStyle')));
+    } catch {
+      // Unavailable or invalid preferences use the defaults.
+    }
     this.debugOn = false;
     this.wasPlayingBeforeHide = false;
+    this.viewHidden = false;
     // Volume and mute are the player's own, applied to whichever element makes the sound: the
     // video, or the converted audio when the video's own track cannot be decoded.
     this.volume = Math.min(1, Math.max(0, Number(localStorage.getItem('tp.volume') ?? 1)));
     this.muted = localStorage.getItem('tp.muted') === '1';
     this.audioSync = null;
     this.audioInfo = null;
+    this.audioTrack = null;
     this.silentTimer = null;
     this.countdown = new Countdown(
       (left) => this.renderUpNext(left),
@@ -100,6 +112,7 @@ export class Player {
     v.addEventListener('loadeddata', () => this.onFirstFrame());
     v.addEventListener('playing', () => {
       this.onFirstFrame();
+      this.report();
       this.stalled = false;
       this.renderCenter();
       this.renderControls();
@@ -145,10 +158,14 @@ export class Player {
     this.nowPlaying = h('div.now-playing', { hidden: true });
     // Subtitles are drawn here rather than by the browser, so they can rise above the controls.
     this.subLayer = h('div.subtitle-layer', { 'aria-live': 'off' });
+    Object.assign(this.subLayer.dataset, this.subtitleStyle);
     this.notice = h('div.player-notice', { hidden: true, role: 'status' });
     this.top = h('div.player-top');
     this.center = h('div.player-center');
-    this.controls = h('div.controls', { role: 'group', 'aria-label': 'Playback controls' });
+    this.controls = h('div.controls', {
+      role: 'group', 'aria-label': 'Playback controls',
+      onfocusin: () => this.showControls(true), onfocusout: () => this.scheduleHide(),
+    });
     this.debug = h('div.debug', { hidden: true, 'aria-live': 'off' });
     this.upNext = h('div.overlay-card.upnext', { hidden: true, role: 'dialog', 'aria-label': 'Up next' });
     this.resume = h('div.overlay-card.resume', { hidden: true, role: 'dialog', 'aria-label': 'Resume' });
@@ -180,24 +197,16 @@ export class Player {
       type: 'file',
       accept: SUBTITLE_ACCEPT,
       hidden: true,
-      onchange: async () => {
-        const file = this.subtitleFile.files?.[0];
-        this.subtitleFile.value = '';
-        if (!file) return;
-        const problem = checkSubtitleFile(file);
-        if (problem) return this.onError(new Error(problem));
-        try {
-          const cues = await this.api.parseSubtitles(new Uint8Array(await file.arrayBuffer()), file.name);
-          const id = `local:${this.locals.length + 1}`;
-          this.locals.push({ id, name: file.name, cues });
-          this.chooseSubtitle(id);
-        } catch (err) {
-          this.onError(err);
-        }
-      },
     });
     this.el.append(this.subtitleFile);
     this.controls.append(this.seek.el, (this.controlsRow = h('div.row')));
+    if (!this.native) {
+      // When controls wrap, keep captions above their actual height without measuring each frame.
+      new ResizeObserver(([entry]) => {
+        const height = entry.borderBoxSize[0].blockSize;
+        this.subLayer.style.setProperty('--controls-height', height + 'px');
+      }).observe(this.controls, { box: 'border-box' });
+    }
     this.applyVolume();
     document.addEventListener('fullscreenchange', () => this.renderControls());
   }
@@ -209,32 +218,35 @@ export class Player {
     const tip = h('div.tip');
     const track = h('div.track', null, canvas, played);
     const el = h('div.seekbar', { role: 'slider', 'aria-label': 'Seek', 'aria-valuemin': '0', tabindex: '0' }, track, knob, tip);
-    let dragging = false;
+    let pointerId = null;
     const fractionAt = (x) => {
       const r = el.getBoundingClientRect();
       return Math.min(1, Math.max(0, (x - r.left) / r.width));
     };
     el.addEventListener('pointerdown', (e) => {
-      if (!this.duration) return;
-      dragging = true;
+      if (!this.duration || e.button !== 0 || pointerId !== null) return;
+      pointerId = e.pointerId;
       el.classList.add('dragging');
       el.setPointerCapture(e.pointerId);
       this.scrubTo(fractionAt(e.clientX), false);
     });
     el.addEventListener('pointermove', (e) => {
+      if (pointerId !== null && e.pointerId !== pointerId) return;
       const f = fractionAt(e.clientX);
       tip.textContent = formatTime(f * (this.duration || 0));
       tip.style.left = `${f * 100}%`;
-      if (dragging) this.scrubTo(f, false);
+      if (pointerId !== null) this.scrubTo(f, false);
     });
-    const up = (e) => {
-      if (!dragging) return;
-      dragging = false;
+    const finish = (e) => {
+      if (e.pointerId !== pointerId) return;
+      pointerId = null;
       el.classList.remove('dragging');
-      this.scrubTo(fractionAt(e.clientX), true);
+      if (e.type === 'pointerup') this.scrubTo(fractionAt(e.clientX), true);
+      else this.onTime();
     };
-    el.addEventListener('pointerup', up);
-    el.addEventListener('pointercancel', up);
+    el.addEventListener('pointerup', finish);
+    el.addEventListener('pointercancel', finish);
+    el.addEventListener('lostpointercapture', finish);
     el.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowLeft') (e.preventDefault(), this.skip(-SKIP_SECS));
       if (e.key === 'ArrowRight') (e.preventDefault(), this.skip(SKIP_SECS));
@@ -245,7 +257,7 @@ export class Player {
   // ----- loading -----
 
   /** Opens a stream in the player. */
-  load(info) {
+  load(info, playId = null) {
     this.unload(false);
     this.info = info;
     this.firstFrameSeen = false;
@@ -265,22 +277,24 @@ export class Player {
     this.downEwma = new Ewma(3);
     this.upEwma = new Ewma(3);
     this.el.classList.toggle('audio', info.kind === 'audio');
+    this.el.classList.remove('fill-picture');
     this.nowPlaying.hidden = info.kind !== 'audio';
     if (info.kind === 'audio') {
       replace(this.nowPlaying, h('div.disc', null, h('div.art', null, icon(ICONS.music, { size: 48 })), h('h2', null, info.fileName), h('p', null, info.torrentName)));
     }
     replace(this.top, h('span.title', { title: info.fileName }, info.fileName), info.torrentName && info.torrentName !== info.fileName ? h('span.torrent-name', null, '· ', info.torrentName) : null, h('span.spacer'));
-    if (this.native) return this.loadNative(info);
-    this.video.playbackRate = this.settings().playback.defaultSpeed;
+    this.statsTimer = setInterval(() => this.pollStats(), STATS_MS);
+    this.pollStats();
+    if (this.native) return this.loadNative(info, playId);
+    this.video.defaultPlaybackRate = this.settings().playback.defaultSpeed;
     this.video.src = info.url;
     this.video.load();
     const resume = info.resumePositionSecs;
     // Chosen on the title page (Resume, or Play from start): not asked again.
     if (resume !== null && resume > 0 && !info.resumeChosen) this.showResume(resume);
     else this.resumeFrom(resume ?? 0);
-    this.statsTimer = setInterval(() => this.pollStats(), STATS_MS);
     this.reportTimer = setInterval(() => this.report(), REPORT_MS);
-    this.pollStats();
+    this.initialSubtitleRequest = this.subtitleRequest;
     this.loadSubtitleList();
     // The audio check reads the file too. Once the video has opened, the bytes it reads are on
     // disk: it neither waits on the swarm nor competes with the start for the connection.
@@ -294,13 +308,11 @@ export class Player {
 
   // ----- the TV's own player (Android TV) -----
 
-  loadNative(info) {
+  loadNative(info, playId) {
     this.el.classList.add('native');
     this.nativeEnded = false;
     this.nativePosition = info.resumePositionSecs ?? 0;
-    this.statsTimer = setInterval(() => this.pollStats(), STATS_MS);
-    this.pollStats();
-    this.playNative(info, this.nativePosition);
+    if (!this.playNative(info, this.nativePosition, playId)) this.renderCenter();
   }
 
   /**
@@ -311,39 +323,48 @@ export class Player {
   prepareNative(playId, title) {
     if (!this.native?.prepare) return;
     this.pendingPlayId = playId;
-    this.openingDismissed = false;
     this.native.prepare(JSON.stringify({ playId, title }));
   }
 
   /** That press came to nothing (the start failed): its waiting player closes. */
   cancelNative(playId) {
-    if (!this.native?.cancel || this.pendingPlayId !== playId) return;
+    if (this.pendingPlayId !== playId) return;
     this.pendingPlayId = null;
-    this.native.cancel(playId);
+    this.nativePlayId = null;
+    this.nativeOpen = false;
+    this.native?.cancel?.(playId);
   }
 
   /** Opens (or reopens) the stream in the TV's player at `positionSecs`. */
-  playNative(info, positionSecs) {
-    // The viewer pressed Back while it was still opening: it is not brought back unasked.
-    if (this.openingDismissed) {
-      this.openingDismissed = false;
-      this.nativeOpen = false;
-      this.renderCenter();
-      return;
+  playNative(info, positionSecs, playId = null, resumeCurrent = false) {
+    // Preparing, going Back and receiving the stream are independent. Only the outstanding
+    // press can fill its waiting activity. The Resume button opens a fresh visit of its own.
+    if (playId != null && this.native.prepare && playId !== this.pendingPlayId) return false;
+    if (this.viewHidden) {
+      if (playId != null) this.cancelNative(playId);
+      return false;
     }
+    const sessionId = playId ?? this.nextResumeId--;
+    this.pendingPlayId = null;
+    this.nativePlayId = sessionId;
+    this.nativePosition = positionSecs;
+    this.nativeEnded = false;
+    this.mediaError = null;
     this.nativeOpen = true;
     this.renderCenter();
-    const playId = this.pendingPlayId ?? -1;
-    this.pendingPlayId = null;
-    this.native.play(JSON.stringify({ playId, streamId: info.streamId, url: info.url, title: info.fileName, resumePositionSecs: positionSecs, subtitles: this.nativeSubtitles(info) }));
+    const { defaultSpeed, subtitlesByDefault } = this.settings().playback;
+    this.native.play(JSON.stringify({
+      playId: sessionId, streamId: info.streamId, url: info.url, title: info.fileName, resumePositionSecs: positionSecs, resumeCurrent,
+      defaultSpeed, subtitlesByDefault, subtitleLanguages: navigator.languages, subtitles: this.nativeSubtitles(info),
+    }));
+    return true;
   }
 
   /** Back to the video after leaving the TV's player, where it was left. */
-  resumeNative() {
-    if (!this.native || !this.info || this.nativeOpen) return;
-    this.mediaError = null;
-    this.nativeEnded = false;
-    this.playNative(this.info, this.nativePosition);
+  resumeNative(playId = null) {
+    if (!this.native || !this.info || (playId == null && (this.nativeOpen || this.pendingPlayId != null))) return false;
+    const resumeCurrent = !this.nativeEnded;
+    return this.playNative(this.info, resumeCurrent ? this.nativePosition : 0, playId, resumeCurrent);
   }
 
   /**
@@ -354,24 +375,31 @@ export class Player {
   nativeSubtitles(info) {
     if (!Array.isArray(info.subtitles)) return [];
     this.subtitleList = { files: info.subtitles, embedded: [] };
-    const urls = new Map(info.subtitles.map((f) => [`file:${f.index}`, f.url]));
+    const urls = new Map(info.subtitles.map((f) => [`file:${f.fileIndex}`, f.url]));
     const options = this.options().filter((o) => o.enabled && o.id.startsWith('file:') && urls.get(o.id));
     const first = initialSubtitle(options, rememberedSubtitle(), this.settings().playback.subtitlesByDefault, navigator.languages);
-    const picked = [...options.filter((o) => o.id === first), ...options.filter((o) => o.id !== first && o.group === 'video')].slice(0, MAX_NATIVE_SUBTITLES);
-    return picked.map((o) => ({ label: o.label, language: o.language, selected: o.id === first, url: urls.get(o.id) }));
+    const picked = [
+      ...options.filter((o) => o.id === first),
+      ...options.filter((o) => o.id !== first && o.group === 'video'),
+      ...options.filter((o) => o.id !== first && o.group !== 'video'),
+    ].slice(0, MAX_NATIVE_SUBTITLES);
+    return picked.map((o) => ({ label: o.label, language: o.language, selected: o.id === first, forced: Boolean(o.forced && o.group === 'video'), url: urls.get(o.id) }));
   }
 
   /** What the TV's player reports: `{ type, streamId, positionSecs, durationSecs, message? }`. */
   handleNative(ev) {
     // Back pressed on the player while it was still opening: the viewer left this Play.
-    if (ev?.type === 'closed' && ev.playId !== undefined && ev.playId !== -1 && ev.playId === this.pendingPlayId) {
+    if (ev?.type === 'closed' && ev.playId != null && ev.playId === this.pendingPlayId) {
       this.pendingPlayId = null;
-      this.openingDismissed = true;
+      this.nativeOpen = false;
+      this.nativePlayId = null;
       this.onLeave?.();
       return;
     }
     const info = this.info;
-    if (!info || !ev || ev.streamId !== info.streamId) return;
+    if (!info || !ev || !this.nativeOpen || ev.streamId !== info.streamId) return;
+    if (this.nativePlayId != null && ev.playId != null && ev.playId !== this.nativePlayId) return;
+    if (this.pendingPlayId != null && ev.type !== 'closed') return;
     if (Number.isFinite(ev.durationSecs) && ev.durationSecs > 0) this.duration = ev.durationSecs;
     if (Number.isFinite(ev.positionSecs)) this.nativePosition = ev.positionSecs;
     if (ev.type === 'firstFrame') this.onFirstFrame();
@@ -379,9 +407,7 @@ export class Player {
       this.nativeEnded = true;
       this.onEnded();
     } else if (ev.type === 'nodata') {
-      // The TV's player gave up on a copy that sent nothing (the desktop's rule, which this page
-      // cannot run while the TV's player covers it): another copy of the title may have peers.
-      this.nativeOpen = false;
+      // The native player is still waiting. It will close if the app selects another copy.
       if (!this.noDataReported) {
         this.noDataReported = true;
         this.onNoData?.(info, { peers: this.stats?.peersLive ?? 0, receivedBytes: 0 });
@@ -396,7 +422,7 @@ export class Player {
       const left = this.nativeOpen && !this.nativeEnded;
       this.nativeOpen = false;
       this.renderCenter();
-      if (left) this.onLeave?.();
+      if (left && this.pendingPlayId == null) this.onLeave?.();
       return;
     }
     this.renderCenter();
@@ -409,7 +435,7 @@ export class Player {
     if (this.mediaError) {
       key = `error:${this.mediaError}`;
       content = h('div.loading', { role: 'alert' }, this.mediaError);
-    } else if (!this.firstFrameSeen) {
+    } else if (this.nativeOpen && !this.firstFrameSeen) {
       const s = this.stats;
       const msg = loadingMessage({ firstFrameSeen: false, stalled: true, hasData: (s?.fileDownloaded ?? 0) > 0, bufferedSecs: this.bufferedSecs(), peers: s?.peersLive ?? 0 });
       key = `loading:${msg}`;
@@ -443,6 +469,7 @@ export class Player {
    * why there is no sound.
    */
   async setupAudio(info) {
+    const subtitleRequest = this.subtitleRequest;
     let a;
     try {
       a = await this.api.streamAudio(info.streamId, navigator.languages);
@@ -451,20 +478,57 @@ export class Player {
     }
     if (this.info !== info) return;
     this.audioInfo = a;
-    const track = a.chosen === null ? null : a.tracks[a.chosen];
-    if (a.convert && a.url) {
-      this.audioSync = new AudioSync(this.video, (t) => `${a.url}?t=${t.toFixed(3)}&track=${a.chosen}`);
-      this.audioSync.start();
-      this.applyVolume();
-      this.top.querySelector('.audio-note')?.remove();
-      this.top.querySelector('.spacer')?.before(h('span.audio-note', { title: `${track.label}: converted to AAC by FFmpeg as it plays` }, `· ${track.codecLabel} audio, converted`));
-    } else if (a.needsConversion) {
-      this.showNotice(`No sound: this video's audio is ${track.codecLabel}, which the built-in player cannot decode. Install FFmpeg (for example: winget install Gyan.FFmpeg), restart Torflix, and it converts the audio as it plays.`);
+    if (this.subtitle === null && this.subtitleRequest === subtitleRequest && subtitleRequest === this.initialSubtitleRequest) {
+      const initial = initialSubtitle(this.options(), rememberedSubtitle(), this.settings().playback.subtitlesByDefault, navigator.languages);
+      if (initial) this.chooseSubtitle(initial, false);
+    }
+    const preferred = a.chosen === null ? null : a.tracks[a.chosen];
+    const fallback = this.defaultAudioTrack();
+    if (preferred && this.canPlayAudioTrack(preferred)) this.chooseAudioTrack(preferred.n);
+    else if (fallback && this.canPlayAudioTrack(fallback)) this.chooseAudioTrack(fallback.n);
+    else if (fallback) {
+      this.audioTrack = fallback.n;
+      this.showNotice(`No sound: this video's audio is ${fallback.codecLabel}, which the built-in player cannot decode. Install FFmpeg (for example: winget install Gyan.FFmpeg), restart Torflix, and it converts the audio as it plays.`);
     } else if (!a.probed && !a.ffmpeg) {
-      // Without ffprobe the format is unknown: notice silence instead.
       clearTimeout(this.silentTimer);
       this.silentTimer = setTimeout(() => this.checkSilent(info), 1000);
     }
+    this.renderControls();
+  }
+
+  defaultAudioTrack() {
+    const tracks = this.audioInfo?.tracks ?? [];
+    return tracks.find((t) => t.default) ?? tracks[0];
+  }
+
+  canPlayAudioTrack(track) {
+    return (track === this.defaultAudioTrack() && track.decodes) || Boolean(this.audioInfo.url && track.n <= 64);
+  }
+
+  chooseAudioTrack(n) {
+    const audio = this.audioInfo;
+    const track = audio?.tracks[n];
+    if (!track || n === this.audioTrack || !this.canPlayAudioTrack(track)) return;
+    this.audioSync?.stop();
+    this.audioSync = null;
+    this.audioTrack = n;
+    this.notice.hidden = true;
+    this.top.querySelector('.audio-note')?.remove();
+    if (track !== this.defaultAudioTrack() || !track.decodes) {
+      this.audioSync = new AudioSync(this.video, (t) => `${audio.url}?t=${t.toFixed(3)}&track=${n}`, () => {
+        this.audioSync = null;
+        const fallback = this.defaultAudioTrack();
+        this.audioTrack = fallback?.decodes ? fallback.n : null;
+        this.top.querySelector('.audio-note')?.remove();
+        this.applyVolume();
+        this.renderControls();
+        this.showNotice(fallback?.decodes ? 'Audio conversion stopped. Playing the default audio track.' : 'Audio conversion stopped. Choose an audio track to retry.');
+      });
+      this.audioSync.start();
+      this.top.querySelector('.spacer')?.before(h('span.audio-note', { title: `${track.label}: converted to AAC by FFmpeg as it plays` }, `· ${track.codecLabel} audio, converted`));
+    }
+    this.applyVolume();
+    this.renderControls();
   }
 
   checkSilent(info) {
@@ -499,7 +563,12 @@ export class Player {
     } catch {
       // storage unavailable
     }
-    this.renderControls();
+    const silent = this.muted || this.volume === 0;
+    if (this.volumeSlider) this.volumeSlider.value = String(this.muted ? 0 : this.volume);
+    if (this.muteButton) {
+      this.muteButton.setAttribute('aria-label', silent ? 'Unmute' : 'Mute');
+      replace(this.muteButton, icon(silent ? ICONS.muted : ICONS.volume));
+    }
   }
 
   /** Closes the player's view of the stream (the stream itself is the shell's to stop). */
@@ -507,6 +576,7 @@ export class Player {
     // Only this stream's player: a newer one may already be opening for the next video.
     if (this.nativeOpen) (this.native.stopStream ? this.native.stopStream(this.info?.streamId ?? -1) : this.native.stop());
     this.nativeOpen = false;
+    this.nativePlayId = null;
     this.nativeEnded = false;
     this.nativeCenter = null;
     this.el.classList.remove('native');
@@ -517,10 +587,14 @@ export class Player {
     this.countdown.cancel();
     this.hideUpNext();
     this.resume.hidden = true;
-    if (this.info) this.report();
+    this.report();
+    this.positionReady = false;
+    this.pendingStart = null;
+    this.pendingStats = null;
     this.audioSync?.stop();
     this.audioSync = null;
     this.audioInfo = null;
+    this.audioTrack = null;
     clearTimeout(this.silentTimer);
     this.notice.hidden = true;
     this.top.querySelector('.audio-note')?.remove();
@@ -529,10 +603,14 @@ export class Player {
     this.video.load();
     this.applyVolume();
     for (const t of this.tracks.values()) {
+      t.mode = 'hidden';
+      while (t.cues?.length) t.removeCue(t.cues[0]);
       t.mode = 'disabled';
       t.oncuechange = null;
+      this.reusableTracks.push(t);
     }
     this.tracks.clear();
+    this.subtitleRequest += 1;
     clear(this.subLayer);
     this.stats = null;
     if (clearInfo) {
@@ -549,7 +627,9 @@ export class Player {
 
   /** Leaving the Playing view: pause, remember whether it played. */
   hide() {
-    this.wasPlayingBeforeHide = this.active && !this.video.paused && !this.video.ended;
+    this.closeMediaMenu?.();
+    this.viewHidden = true;
+    this.wasPlayingBeforeHide = this.active && !this.video.ended && (!this.video.paused || this.pendingStart != null);
     if (this.active) this.video.pause();
     this.countdown.cancel();
     this.hideUpNext();
@@ -557,16 +637,58 @@ export class Player {
 
   /** Back to the Playing view: pick up where it was. */
   reveal() {
+    this.viewHidden = false;
     // On a TV, the remote lands on Resume.
     if (this.native) return this.center.querySelector('.native-resume')?.focus();
-    if (this.active && this.wasPlayingBeforeHide) this.video.play().catch(() => {});
+    if (this.active && this.wasPlayingBeforeHide && this.pendingStart == null && this.resume.hidden) this.video.play().catch(() => {});
     this.showControls();
   }
 
   // ----- playback -----
 
+  async phoneCommand({ command, streamId, seconds, volume }) {
+    if (!this.active || this.info?.streamId !== streamId) return false;
+    if (this.native) {
+      // The native activity handles its own controls while open. Here the TV is
+      // on the catalogue or the resume screen with an existing stream.
+      if (command === 'play' || command === 'playPause') return !this.nativeOpen && this.resumeNative();
+      return command === 'pause' && !this.nativeOpen;
+    }
+    if (command === 'play' || command === 'playPause') {
+      if (this.viewHidden) return false;
+      if (!this.resume.hidden) this.resumeFrom(this.pendingResume);
+      else if (this.video.paused || this.video.ended) await this.video.play();
+      else if (command === 'playPause') this.video.pause();
+    } else if (command === 'pause') {
+      this.wasPlayingBeforeHide = false;
+      this.video.pause();
+    } else if (command === 'setVolume') {
+      this.setVolume(volume);
+    } else if (command === 'volumeUp' || command === 'volumeDown') {
+      this.setVolume((this.muted ? 0 : this.volume) + (command === 'volumeUp' ? 0.1 : -0.1));
+    } else if (command === 'audioTracks' || command === 'subtitles') {
+      if (this.viewHidden) return false;
+      const control = command === 'audioTracks' ? 'Audio tracks' : 'Subtitles';
+      const trigger = this.controlsRow.querySelector(`[data-player-control="${control}"]`);
+      if (!trigger) return false;
+      this.showControls(true);
+      if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+    } else {
+      if (!this.duration) return false;
+      if (command === 'seek') this.scrubTo(Math.min(1, seconds / this.duration), true);
+      else if (command === 'rewind10' || command === 'forward10') this.skip(command === 'rewind10' ? -10 : 10);
+      else return false;
+    }
+    this.report();
+    return true;
+  }
+
   togglePlay() {
     if (!this.active) return;
+    if (this.viewHidden) {
+      this.wasPlayingBeforeHide = true;
+      return;
+    }
     if (!this.resume.hidden) return this.resumeFrom(this.pendingResume);
     if (this.video.paused || this.video.ended) this.video.play().catch(() => {});
     else this.video.pause();
@@ -594,7 +716,10 @@ export class Player {
   }
 
   toggleMute() {
-    this.muted = !this.muted;
+    if (this.volume === 0) {
+      this.volume = 0.5;
+      this.muted = false;
+    } else this.muted = !this.muted;
     this.applyVolume();
   }
 
@@ -618,8 +743,10 @@ export class Player {
 
   /** Keyboard shortcuts; returns true when handled. */
   handleKey(e) {
-    if (!this.active && e.key !== 'q' && e.key !== 'Q') return false;
+    if (!this.active) return false;
     const k = e.key;
+    if (e.target?.closest?.('.media-options')) return false;
+    if (k === ' ' && e.target?.closest?.('.controls button')) return false;
     if (k === ' ' || k === 'k' || k === 'K') this.togglePlay();
     else if (k === 'ArrowLeft') this.skip(-SKIP_SECS);
     else if (k === 'ArrowRight') this.skip(SKIP_SECS);
@@ -650,6 +777,7 @@ export class Player {
   onMeta() {
     this.duration = Number.isFinite(this.video.duration) ? this.video.duration : 0;
     this.seek.el.setAttribute('aria-valuemax', String(Math.floor(this.duration)));
+    if (this.pendingStart !== null) this.resumeFrom(this.pendingStart);
     this.report();
     this.renderControls();
   }
@@ -699,14 +827,18 @@ export class Player {
   }
 
   async pollStats() {
-    if (!this.info) return;
+    if (!this.info || this.pendingStats) return;
+    const request = this.api.streamStats(this.info.streamId);
+    this.pendingStats = request;
     let s;
     try {
-      s = await this.api.streamStats(this.info.streamId);
+      s = await request;
+      if (this.pendingStats !== request) return;
     } catch {
       return;
+    } finally {
+      if (this.pendingStats === request) this.pendingStats = null;
     }
-    if (!this.info) return;
     this.stats = s;
     this.checkNoData(s);
     this.downRate = this.downEwma.next(s.downloadBps);
@@ -719,7 +851,7 @@ export class Player {
 
   /** Tells the app when this copy has sent nothing since it opened (no frame, almost no bytes). */
   checkNoData(s) {
-    if (this.noDataReported || this.firstFrameSeen || !this.onNoData) return;
+    if (this.viewHidden || this.noDataReported || this.firstFrameSeen || !this.onNoData) return;
     this.receivedAtLoad ??= s.receivedBytes ?? 0;
     const receivedBytes = (s.receivedBytes ?? 0) - this.receivedAtLoad;
     if (!sendsNothing({ elapsedMs: performance.now() - this.loadedAt, firstFrame: this.firstFrameSeen, receivedBytes })) return;
@@ -729,12 +861,15 @@ export class Player {
 
   report(extra = {}) {
     // The TV's player reports its own position.
-    if (!this.info || this.native) return;
+    if (!this.info || this.native || !this.positionReady || this.video.seeking) return;
     this.api
       .reportPlayback(this.info.streamId, {
         positionSecs: this.video.currentTime,
         durationSecs: this.duration,
         ended: extra.ended === true,
+        paused: this.video.paused || this.video.ended,
+        hasAudioTracks: Boolean(this.audioInfo?.tracks?.length),
+        volume: this.muted ? 0 : this.volume,
         seek: extra.seek === true,
         firstFrameMs: this.firstFrameMs ?? undefined,
         lastSeekMs: this.lastSeekMs ?? undefined,
@@ -745,17 +880,49 @@ export class Player {
   // ----- subtitles -----
 
   options() {
-    return subtitleOptions(this.subtitleList, this.locals);
+    return subtitleOptions(this.subtitleList, this.locals, this.audioInfo?.embedded, this.audioInfo?.ffmpeg);
+  }
+
+  pickSubtitleFile() {
+    const info = this.info;
+    if (!info) return;
+    const input = this.subtitleFile;
+    input.onchange = () => {
+      const file = input.files?.[0];
+      input.value = '';
+      input.onchange = null;
+      if (file && this.info === info) this.importSubtitle(file);
+    };
+    input.click();
+  }
+
+  async importSubtitle(file) {
+    const info = this.info;
+    if (!info) return;
+    const request = ++this.subtitleRequest;
+    const problem = checkSubtitleFile(file);
+    if (problem) return this.onError(new Error(problem));
+    try {
+      const cues = await this.api.parseSubtitles(new Uint8Array(await file.arrayBuffer()), file.name);
+      if (this.info !== info || this.subtitleRequest !== request) return;
+      if (!cues.cues.length) throw new Error('This subtitle file did not contain any readable cues.');
+      const id = `local:${this.locals.length + 1}`;
+      this.locals.push({ id, name: file.name, cues });
+      await this.chooseSubtitle(id);
+    } catch (err) {
+      if (this.info === info && this.subtitleRequest === request) this.onError(err);
+    }
   }
 
   async loadSubtitleList() {
     const info = this.info;
+    const request = this.subtitleRequest;
     try {
       const list = await this.api.streamSubtitles(info.streamId);
       if (this.info !== info) return;
       this.subtitleList = list;
       const initial = initialSubtitle(this.options(), rememberedSubtitle(), this.settings().playback.subtitlesByDefault, navigator.languages);
-      if (initial) this.chooseSubtitle(initial, false);
+      if (initial && this.subtitleRequest === request) this.chooseSubtitle(initial, false);
       this.renderControls();
     } catch {
       // no subtitles
@@ -763,36 +930,52 @@ export class Player {
   }
 
   async chooseSubtitle(id, remember = true) {
+    const info = this.info;
+    const option = this.options().find((o) => o.id === id);
+    if (!info || (id !== null && !option?.enabled)) return;
+    const request = ++this.subtitleRequest;
     for (const t of this.tracks.values()) t.mode = 'disabled';
     this.subtitle = id;
-    if (remember) rememberSubtitle(id === null ? null : this.options().find((o) => o.id === id) ?? null);
+    if (remember && id === null) rememberSubtitle(null);
     this.renderControls();
     this.renderCues();
     if (id === null) return;
-    this.lastSubtitle = id;
     let track = this.tracks.get(id);
     if (!track) {
-      const option = this.options().find((o) => o.id === id);
-      if (!option) return;
       let cues;
       try {
-        if (id.startsWith('file:')) cues = await this.api.loadSubtitles(this.info.streamId, Number(id.slice(5)));
+        if (id.startsWith('file:')) cues = await this.api.loadSubtitles(info.streamId, Number(id.slice(5)));
+        else if (id.startsWith('embedded:')) cues = await this.api.loadSubtitleTrack(info.streamId, Number(id.slice(9)));
         else cues = this.locals.find((l) => l.id === id)?.cues;
+        if (!cues?.cues.length) throw new Error('This subtitle track did not contain any readable cues.');
       } catch (err) {
-        this.onError(err);
+        if (this.info !== info || this.subtitleRequest !== request) return;
         this.subtitle = null;
         this.renderControls();
+        this.onError(err);
         return;
       }
-      if (!cues || this.subtitle !== id) return;
-      track = this.video.addTextTrack('subtitles', option.label, option.language || undefined);
+      if (this.info !== info || this.subtitleRequest !== request) return;
+      track = this.reusableTracks.pop() ?? this.video.addTextTrack('subtitles', option.label, option.language || undefined);
       addCues(track, cues.cues);
       track.oncuechange = () => this.renderCues();
       this.tracks.set(id, track);
     }
     // Hidden: the browser keeps time and reports the active cues; the player draws them.
     track.mode = 'hidden';
+    this.lastSubtitle = id;
+    if (remember) rememberSubtitle(option);
     this.renderCues();
+  }
+
+  setSubtitleStyle(key, value) {
+    this.subtitleStyle = subtitleStyle({ ...this.subtitleStyle, [key]: value });
+    Object.assign(this.subLayer.dataset, this.subtitleStyle);
+    try {
+      localStorage.setItem('tp.subtitleStyle', JSON.stringify(this.subtitleStyle));
+    } catch {
+      // Apply the preference for this session even when storage is unavailable.
+    }
   }
 
   /** Draws the active subtitle lines (as plain text) in the player's subtitle layer. */
@@ -824,12 +1007,16 @@ export class Player {
 
   resumeFrom(secs) {
     this.resume.hidden = true;
-    const start = () => {
-      if (secs > 0) this.video.currentTime = secs;
-      this.video.play().catch(() => {});
-    };
-    if (this.video.readyState >= 1) start();
-    else this.video.addEventListener('loadedmetadata', start, { once: true });
+    // Apply the chosen position on this stream's metadata, before recording progress.
+    if (this.video.readyState < 1) {
+      this.pendingStart = secs;
+      return;
+    }
+    this.pendingStart = null;
+    if (this.video.currentTime !== secs) this.video.currentTime = secs;
+    this.positionReady = true;
+    if (this.viewHidden) this.wasPlayingBeforeHide = true;
+    else this.video.play().catch(() => {});
   }
 
   /** Shows the "Up next" card and starts the countdown. */
@@ -1001,92 +1188,192 @@ export class Player {
     const a = this.audioInfo;
     if (!a) return '–';
     if (!a.probed) return a.ffmpeg ? 'not probed' : 'unknown (no FFmpeg)';
-    const track = a.chosen === null ? null : a.tracks[a.chosen];
+    const track = this.audioTrack === null ? null : a.tracks[this.audioTrack];
     if (!track) return 'no audio track';
     if (!this.audioSync) return `${track.label}${track.decodes ? '' : ' · not decodable'}`;
     const drift = this.audioSync.driftMs();
     return `${track.label} → AAC (FFmpeg)${drift === null ? '' : ` · drift ${drift} ms`}`;
   }
 
+  /** A keyboard-accessible popup anchored to a playback control. */
+  mediaMenu(label, trigger, entries, popupClass = 'right') {
+    const menu = h('div.menu', null, trigger);
+    trigger.dataset.playerControl = label;
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.addEventListener('click', () => {
+      if (trigger.getAttribute('aria-expanded') === 'true') return this.closeMediaMenu?.();
+      this.closeMediaMenu?.();
+      const popup = h('ul.popup.up.media-options', { class: popupClass, 'aria-label': label }, entries());
+      menu.append(popup);
+      trigger.setAttribute('aria-expanded', 'true');
+      this.menuOpen = true;
+      const options = [...popup.querySelectorAll('button:not(:disabled), select:not(:disabled)')];
+      (popup.querySelector('button.selected:not(:disabled)') ?? options[0])?.focus();
+      popup.addEventListener('keydown', (event) => {
+        if (event.target.tagName === 'SELECT') return;
+        const index = options.indexOf(event.target);
+        if (index < 0) return;
+        let next;
+        if (event.key === 'ArrowDown') next = (index + 1) % options.length;
+        else if (event.key === 'ArrowUp') next = (index + options.length - 1) % options.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = options.length - 1;
+        else return;
+        event.preventDefault();
+        options[next].focus();
+      });
+      const onOutside = (event) => {
+        if (!menu.contains(event.target)) this.closeMediaMenu?.();
+      };
+      const onEscape = (event) => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeMediaMenu?.(true);
+      };
+      document.addEventListener('pointerdown', onOutside, true);
+      document.addEventListener('keydown', onEscape, true);
+      document.addEventListener('focusin', onOutside);
+      this.closeMediaMenu = (restoreFocus = false) => {
+        document.removeEventListener('focusin', onOutside);
+        document.removeEventListener('pointerdown', onOutside, true);
+        document.removeEventListener('keydown', onEscape, true);
+        popup.remove();
+        trigger.setAttribute('aria-expanded', 'false');
+        this.closeMediaMenu = null;
+        this.menuOpen = false;
+        if (restoreFocus) trigger.focus();
+        this.scheduleHide();
+      };
+    });
+    return menu;
+  }
+
+  subtitleMenu(ctl) {
+    const options = this.options();
+    const active = this.subtitle !== null;
+    const choose = (id) => {
+      this.closeMediaMenu?.(true);
+      this.chooseSubtitle(id);
+    };
+    const captionOption = (label, id, detail, enabled = true) => h('li', null, h('button', {
+      type: 'button', disabled: !enabled, class: id === this.subtitle ? 'selected' : '',
+      'aria-pressed': String(id === this.subtitle), onclick: () => choose(id),
+    }, h('span.label', null, label), detail ? h('span.detail', null, detail) : null));
+    const styleField = (key, label) => h('li', null, h('label.subtitle-style-field', null, label,
+      h('select', { onchange: (e) => this.setSubtitleStyle(key, e.target.value) },
+        Object.entries(SUBTITLE_STYLE_CHOICES[key]).map(([value, text]) =>
+          h('option', { value, selected: this.subtitleStyle[key] === value }, text))),
+    ));
+    return this.mediaMenu('Subtitles', ctl(ICONS.cc, active ? 'Subtitles (on)' : 'Subtitles (off)', null, { on: active, title: 'Subtitles (C)' }), () => [
+      h('li.heading', null, 'Subtitles'),
+      captionOption('Off', null, null),
+      subtitleGroups(options).map((group) => [
+        h('li.heading', null, group.title),
+        group.options.map((o) => captionOption(o.label, o.id, o.detail, o.enabled)),
+      ]),
+      h('li', null, h('button', {
+        type: 'button', onclick: () => {
+          this.closeMediaMenu?.(true);
+          this.pickSubtitleFile();
+        },
+      }, 'Load subtitle file…')),
+      this.audioInfo && !this.audioInfo.probed ? h('li.heading', null, 'Embedded tracks unavailable') : null,
+      h('li.divider', { role: 'presentation' }),
+      h('li.heading', null, 'Appearance'),
+      styleField('font', 'Font'),
+      styleField('size', 'Size'),
+      styleField('background', 'Background'),
+    ]);
+  }
+
+  audioMenu() {
+    const tracks = this.audioInfo?.tracks ?? [];
+    if (!tracks.length) return null;
+    const button = h('button.text-btn', { type: 'button', title: 'Select audio track' }, 'Audio');
+    return this.mediaMenu('Audio tracks', button, () => [
+      h('li.heading', null, 'Audio tracks'),
+      tracks.map((track) => {
+        const playable = this.canPlayAudioTrack(track);
+        const active = track.n === this.audioTrack;
+        const detail = playable ? (track.title ? track.label : null) : (track.n <= 64 ? 'Requires FFmpeg' : 'Track unavailable');
+        return h('li', null, h('button', {
+          type: 'button', disabled: !playable, 'aria-pressed': String(active), class: active ? 'selected' : '',
+          onclick: () => { this.closeMediaMenu?.(true); this.chooseAudioTrack(track.n); },
+        }, h('span.label', null, track.title ?? track.label), detail ? h('span.detail', null, detail) : null));
+      }),
+    ]);
+  }
+
   renderControls() {
     if (!this.controlsRow) return;
+    const focused = document.activeElement;
+    const previousControl = this.controlsRow.contains(focused)
+      ? (focused.closest('.menu')?.querySelector('[data-player-control]') ?? focused).dataset.playerControl
+      : null;
+    this.closeMediaMenu?.();
     const v = this.video;
     const paused = v.paused || v.ended;
     const fs = Boolean(document.fullscreenElement);
-    const options = this.options();
-    const ctl = (ic, label, onclick, { on = false, fill = false, title = label } = {}) =>
-      h('button.ctl', { type: 'button', class: `${on ? 'on' : ''} ${fill ? 'fill' : ''}`, 'aria-label': label, title, onclick }, icon(ic));
+    const ctl = (ic, label, onclick, { on = false, fill = false, title = label, key = label } = {}) =>
+      h('button.ctl', { type: 'button', dataset: { playerControl: key }, class: `${on ? 'on' : ''} ${fill ? 'fill' : ''}`, 'aria-label': label, title, onclick }, icon(ic));
+    const skipButton = (seconds, label, key) => h('button.text-btn.seek-step', {
+      type: 'button', disabled: !this.duration, dataset: { playerControl: label },
+      'aria-label': label, 'aria-keyshortcuts': key, title: `${label} (${key})`, onclick: () => this.skip(seconds),
+    }, `${seconds < 0 ? '−' : '+'}${Math.abs(seconds)} s`);
     this.timeEl = h('span.time', null, `${formatTime(v.currentTime)} / ${formatTime(this.duration)}`);
     this.statusEl = h('div.status');
-    const rateMenu = h('div.menu');
-    const renderRate = (open) => {
-      replace(
-        rateMenu,
-        h('button.text-btn', { type: 'button', 'aria-haspopup': 'listbox', 'aria-expanded': open ? 'true' : 'false', 'aria-label': 'Playback speed', title: 'Playback speed (< >)', onclick: () => renderRate(!open) }, rateLabel(v.playbackRate)),
-        open
-          ? h(
-              'ul.popup.up',
-              { role: 'listbox', 'aria-label': 'Playback speed' },
-              RATES.map((r) => h('li', null, h('button', { type: 'button', role: 'option', 'aria-selected': r === v.playbackRate ? 'true' : 'false', class: r === v.playbackRate ? 'selected' : '', onclick: () => (this.setRate(r), renderRate(false)) }, rateLabel(r)))),
-            )
-          : null,
-      );
-      this.menuOpen = open;
-      if (open) closeOnOutside(rateMenu, () => renderRate(false));
-    };
-    renderRate(false);
-    const ccMenu = h('div.menu');
-    const renderCc = (open) => {
-      const groups = subtitleGroups(options);
-      replace(
-        ccMenu,
-        ctl(ICONS.cc, this.subtitle === null ? 'Subtitles (off)' : 'Subtitles (on)', () => renderCc(!open), { on: this.subtitle !== null, title: 'Subtitles (C)' }),
-        open
-          ? h(
-              'ul.popup.up.right',
-              { role: 'listbox', 'aria-label': 'Subtitles' },
-              options.length === 0 ? h('li.heading', { role: 'presentation' }, 'No subtitles in this torrent') : null,
-              options.length > 0 ? h('li', null, h('button', { type: 'button', role: 'option', class: this.subtitle === null ? 'selected' : '', onclick: () => (this.chooseSubtitle(null), renderCc(false)) }, 'Off')) : null,
-              groups.map((g) => [
-                g.title ? h('li.heading', { role: 'presentation' }, g.title) : null,
-                g.options.map((o) =>
-                  h(
-                    'li',
-                    null,
-                    h(
-                      'button',
-                      { type: 'button', role: 'option', disabled: !o.enabled, class: o.id === this.subtitle ? 'selected' : '', onclick: () => (this.chooseSubtitle(o.id), renderCc(false)) },
-                      h('span.label', null, o.label),
-                      o.detail ? h('span.detail', null, o.detail) : null,
-                    ),
-                  ),
-                ),
-              ]),
-              h('li.divider', { role: 'presentation' }),
-              h('li', null, h('button', { type: 'button', onclick: () => (renderCc(false), this.subtitleFile.click()) }, 'Load subtitle file…')),
-            )
-          : null,
-      );
-      this.menuOpen = open;
-      if (open) closeOnOutside(ccMenu, () => renderCc(false));
-    };
-    renderCc(false);
+    const speedButton = h('button.text-btn', {
+      type: 'button', 'aria-label': 'Playback speed', title: 'Playback speed (< >)',
+    }, rateLabel(v.playbackRate));
+    const rates = [...new Set([...RATES, v.playbackRate])].sort((a, b) => a - b);
+    const rateMenu = this.mediaMenu('Playback speed', speedButton, () => rates.map((rate) =>
+      h('li', null, h('button', {
+        type: 'button', 'aria-pressed': String(rate === v.playbackRate), class: rate === v.playbackRate ? 'selected' : '',
+        onclick: () => { this.closeMediaMenu?.(true); this.setRate(rate); },
+      }, rateLabel(rate)))), 'speed-options');
     const next = this.nextItem();
+    this.muteButton = ctl(this.muted || this.volume === 0 ? ICONS.muted : ICONS.volume, this.muted || this.volume === 0 ? 'Unmute' : 'Mute', () => this.toggleMute(), { title: 'Mute (M)', key: 'mute' });
+    this.volumeSlider = h('input.volume', { type: 'range', dataset: { playerControl: 'volume' }, min: '0', max: '1', step: '0.05', value: String(this.muted ? 0 : this.volume), 'aria-label': 'Volume', oninput: (e) => this.setVolume(Number(e.target.value)) });
     replace(
       this.controlsRow,
-      ctl(paused ? ICONS.play : ICONS.pause, paused ? 'Play' : 'Pause', () => this.togglePlay(), { fill: true, title: paused ? 'Play (Space)' : 'Pause (Space)' }),
+      skipButton(-BIG_SKIP_SECS, 'Back 10 seconds', 'J'),
+      ctl(paused ? ICONS.play : ICONS.pause, paused ? 'Play' : 'Pause', () => this.togglePlay(), { fill: true, key: 'play', title: paused ? 'Play (Space)' : 'Pause (Space)' }),
+      skipButton(BIG_SKIP_SECS, 'Forward 10 seconds', 'L'),
       ctl(ICONS.next, 'Next', () => this.onNext(), { fill: true, title: next ? `Next: ${next.title} (Shift+N)` : 'Next (Shift+N)' }),
       this.timeEl,
       rateMenu,
-      ctl(this.muted || this.volume === 0 ? ICONS.muted : ICONS.volume, this.muted || this.volume === 0 ? 'Unmute' : 'Mute', () => this.toggleMute(), { title: 'Mute (M)' }),
-      h('input.volume', { type: 'range', min: '0', max: '1', step: '0.05', value: String(this.muted ? 0 : this.volume), 'aria-label': 'Volume', oninput: (e) => this.setVolume(Number(e.target.value)) }),
+      this.muteButton,
+      this.volumeSlider,
       h('span.spacer'),
       this.statusEl,
       h('span.spacer'),
-      ccMenu,
+      this.audioMenu(),
+      this.info?.kind === 'video' ? this.subtitleMenu(ctl) : null,
+      this.info?.kind === 'video' ? this.pictureMenu() : null,
       this.settings().advanced.debugOverlay ? ctl(ICONS.debug, 'Debug overlay', () => this.toggleDebug(), { on: this.debugOn, title: 'Debug overlay (D)' }) : null,
-      ctl(fs ? ICONS.exitFullscreen : ICONS.fullscreen, fs ? 'Exit fullscreen' : 'Fullscreen', () => this.toggleFullscreen(), { title: 'Fullscreen (F)' }),
+      ctl(fs ? ICONS.exitFullscreen : ICONS.fullscreen, fs ? 'Exit fullscreen' : 'Fullscreen', () => this.toggleFullscreen(), { key: 'fullscreen', title: 'Fullscreen (F)' }),
     );
+    if (previousControl) {
+      [...this.controlsRow.querySelectorAll('[data-player-control]')]
+        .find((element) => element.dataset.playerControl === previousControl)?.focus({ preventScroll: true });
+    }
     this.renderStatus();
+  }
+
+  pictureMenu() {
+    const fill = this.el.classList.contains('fill-picture');
+    const button = h('button.text-btn', { type: 'button', 'aria-label': 'Picture size', title: 'Picture size' }, fill ? 'Fill' : 'Fit');
+    return this.mediaMenu('Picture size', button, () => [false, true].map((crop) => {
+      const selected = crop === this.el.classList.contains('fill-picture');
+      return h('li', null, h('button', {
+        type: 'button', 'aria-pressed': String(selected), class: selected ? 'selected' : '',
+        onclick: () => {
+          this.el.classList.toggle('fill-picture', crop);
+          button.textContent = crop ? 'Fill' : 'Fit';
+          this.closeMediaMenu?.(true);
+        },
+      }, crop ? 'Fill screen (crop edges)' : 'Fit entire picture'));
+    }));
   }
 }

@@ -1,18 +1,26 @@
+---
+lang: en-GB
+---
+
 # Torflix privacy information
 
-Last updated: October 26, 2026
+Last updated 1 December 2026
 
 Torflix does not require a Torflix account and does not include advertising or telemetry. Its network features still send information to the services and peers described below.
 
 Torflix stores settings, playback history and resume positions, title caches, torrent metadata, and downloaded torrent data on your device. Storage and sharing behavior can be controlled in Settings. The Android application disables Android's automatic app backup.
 
-When you search or browse, Torflix sends search queries directly from your device to public torrent indexes: Knaben (`api.knaben.org`) and The Pirate Bay (`apibay.org`). They are external services, and their operators may receive your IP address and request information.
+When you search or browse, Torflix sends search queries directly from your device to Knaben (`api.knaben.org`) and The Pirate Bay (`apibay.org`). Settings → Search can also enable The RarBg (`therarbg.com`) and KickassTorrents (`kickasstorrents.xyz`). The optional 1337x provider uses Knaben’s 1337x RSS search (`rss.knaben.org`). These external services may receive your IP address and request information.
 
-For title information and artwork, Torflix sends a title's kind, name, and year to `torflix-meta.vercel.app`. The metadata service queries Wikipedia, Wikidata, and TVmaze. Its source is included in this repository under `meta/`. The service does not maintain its own database of users or requests; its hosting platform may retain its usual request logs. If this service is disabled or unavailable, the app may contact those information sources directly. Artwork is loaded from TVmaze and Wikimedia image hosts. These services receive ordinary network request information, including your IP address.
+For title information and artwork, Torflix sends a title's kind, name, and year to `torflix-meta.vercel.app`. The metadata service queries Wikipedia, Wikidata, and TVmaze. Its source is included in this repository under `meta/`. The service does not maintain its own database of users or requests. Its hosting platform may retain its usual request logs. If the service is disabled, unavailable or returns a different edition, Torflix may contact the information source directly. If the service cannot find a series and Torflix knows its TVmaze ID, it can request that ID directly from TVmaze. Artwork is loaded from TVmaze and Wikimedia image hosts. These services receive ordinary network request information, including your IP address.
 
 BitTorrent connects directly to trackers and peers to find and exchange pieces of the content you select. Those participants can see your IP address and information identifying the torrent. Opening a title page can prepare its first torrent for playback; optional search preloading, preview fetching, full-video downloading, and continued sharing can create additional torrent traffic. These features have controls in Settings. Torflix does not conceal your IP address.
 
 On Android TV, Torflix contacts GitHub at startup to check for a newer release. If an update proceeds, the APK is downloaded from GitHub and installation is handled by Android. GitHub receives ordinary request information.
+
+The optional phone remote serves a local HTTP page from your TV or computer. A single-use code shown on the player pairs a browser or remote app. Paired remotes can see the current title, artwork, watch progress and library titles. They can navigate the app and control playback. When a cover comes into view, the player uses a local thumbnail if available. If **Posters and information** is enabled, it can also fetch a poster already identified in its metadata from TVmaze or Wikimedia. These image hosts receive the player's request. The phone gets the image from the player.
+
+The host stores a hash of each pairing key. The phone browser saves its own key on the device. HTTP traffic is unencrypted, so enable this feature on trusted Wi-Fi. Turning it off closes the listener. “Forget all remotes” invalidates the saved keys.
 
 Video playback, subtitle processing, and FFmpeg audio decoding run on your device. Torflix does not upload your playback history or local files to a Torflix account service. BitTorrent sharing is separate from this and follows your torrent and sharing settings.
 

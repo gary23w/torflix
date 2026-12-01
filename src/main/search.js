@@ -7,9 +7,10 @@
 // are asked gently.
 
 import { EventEmitter } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import { kindOfCategoryIds, parseQuality, rank, reason, watchScore } from '../shared/quality.js';
 import { userAgent as torflixUserAgent } from '../shared/meta/util.js';
-import { SOURCES } from './indexers.js';
+import { magnetHash, SOURCES } from './indexers.js';
 
 const PROGRESS_INTERVAL_MS = 150;
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -52,8 +53,8 @@ function candidate(raw, indexerName) {
   if (!title) return null;
   const ids = categoryIds(raw.categories);
   const infoHash = strOrNull(raw.infohash, 40);
-  const hash = infoHash && HASH_RE.test(infoHash) ? infoHash.toLowerCase() : null;
   const magnet = strOrNull(raw.magnet, 8192);
+  const hash = infoHash && HASH_RE.test(infoHash) ? infoHash.toLowerCase() : magnetHash(magnet);
   const magnetOk = magnet && /^magnet:\?/i.test(magnet) ? magnet : hash ? `magnet:?xt=urn:btih:${hash}&dn=${encodeURIComponent(title)}` : null;
   const download = httpsOnly(raw.download);
   if (!magnetOk && !download) return null;
@@ -64,7 +65,7 @@ function candidate(raw, indexerName) {
     sizeBytes: numOrNull(raw.size),
     seeders,
     peers: numOrNull(raw.peers),
-    key: hash ?? `download:${download}`,
+    key: hash ?? (download ? `download:${download}` : magnetOk),
     link: magnetOk ?? download,
     magnet: magnetOk,
     infoHash: hash,
@@ -161,7 +162,7 @@ class Search extends EventEmitter {
       };
       return r;
     });
-    const ranked = rank(results, this.query);
+    const ranked = rank(results, this.query).slice(0, this.limit);
     for (const r of ranked) delete r.watchScore;
     return { results: ranked, indexers: [...this.indexers], excludedAdult: this.excludedAdult };
   }
@@ -189,6 +190,10 @@ class Search extends EventEmitter {
     } else if (!this.timer) {
       this.timer = setTimeout(() => this.notify(true), wait);
     }
+  }
+
+  get cacheable() {
+    return this.done && !this.controller.signal.aborted && this.error === null && this.indexers.every((source) => !source.error);
   }
 
   finish(error = null) {
@@ -248,7 +253,9 @@ export class SearchService {
     const cats = [...new Set(categories.filter((c) => Number.isInteger(c) && c > 0 && c < 200_000))].sort();
     this.cancel();
     const s = this.settings?.settings.search ?? { hideAdult: true, resultsPerSearch: 100 };
-    const cacheKey = JSON.stringify([text.toLowerCase(), cats, s.hideAdult, Boolean(this.audioConverts)]);
+    const sources = this.sources.filter((source) => !source.option || s[source.option] === true);
+    const limit = s.resultsPerSearch;
+    const cacheKey = JSON.stringify([text.toLowerCase(), cats, limit, s.hideAdult, Boolean(this.audioConverts), sources.map((source) => source.id)]);
     this.#evict();
     const hit = this.cache.get(cacheKey);
     const id = nextSearchId++;
@@ -257,13 +264,13 @@ export class SearchService {
       queueMicrotask(() => this.sink?.(id, { ...search.progress(), cached: true }));
       return id;
     }
-    const search = new Search({ id, query: text, categories: cats, hideAdult: s.hideAdult, limit: s.resultsPerSearch, audioConverts: this.audioConverts });
+    const search = new Search({ id, query: text, categories: cats, hideAdult: s.hideAdult, limit, audioConverts: this.audioConverts });
     search.on('progress', (p) => this.sink?.(id, p));
     search.on('done', () => {
-      if (search.error === null || search.found.size > 0) this.cache.set(cacheKey, { at: Date.now(), search });
+      if (search.cacheable) this.cache.set(cacheKey, { at: Date.now(), search });
     });
     this.current = search;
-    this.#run(search).catch((err) => {
+    this.#run(search, sources).catch((err) => {
       if (!search.done) search.finish(describeError(err));
     });
     return id;
@@ -274,24 +281,33 @@ export class SearchService {
    * sources, never shown as progress, cached like any search. The user's running search is left
    * alone. Rejects (with a SearchError) only when no source answered.
    */
-  quick(query, { categories = [] } = {}) {
+  quick(query, { categories = [], signal } = {}) {
+    if (signal?.aborted) return Promise.reject(signal.reason);
     const text = String(query ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_QUERY_LENGTH);
     if (!text) return Promise.reject(new Error('Empty search.'));
     const cats = [...new Set(categories.filter((c) => Number.isInteger(c) && c > 0 && c < 200_000))].sort();
     const s = this.settings?.settings.search ?? { hideAdult: true, resultsPerSearch: 100 };
-    const cacheKey = JSON.stringify([text.toLowerCase(), cats, s.hideAdult, Boolean(this.audioConverts)]);
+    const sources = this.sources.filter((source) => !source.option || s[source.option] === true);
+    const limit = Math.max(100, s.resultsPerSearch);
+    const cacheKey = JSON.stringify([text.toLowerCase(), cats, limit, s.hideAdult, Boolean(this.audioConverts), sources.map((source) => source.id)]);
     this.#evict();
     const hit = this.cache.get(cacheKey);
     if (hit) return Promise.resolve(hit.search.response());
-    if (this.quickPending.has(cacheKey)) return this.quickPending.get(cacheKey);
-    const search = new Search({ id: 0, query: text, categories: cats, hideAdult: s.hideAdult, limit: Math.max(100, s.resultsPerSearch), audioConverts: this.audioConverts });
+    // A cancellable Browse request must not cancel an independent title-page lookup.
+    if (!signal && this.quickPending.has(cacheKey)) return this.quickPending.get(cacheKey);
+    const search = new Search({ id: 0, query: text, categories: cats, hideAdult: s.hideAdult, limit, audioConverts: this.audioConverts });
+    const abort = () => search.cancel();
+    signal?.addEventListener('abort', abort, { once: true });
     const p = (async () => {
-      await this.#run(search);
+      await this.#run(search, sources);
       if (search.error !== null && search.found.size === 0) throw new SearchError(search.error);
-      this.cache.set(cacheKey, { at: Date.now(), search });
+      if (search.cacheable) this.cache.set(cacheKey, { at: Date.now(), search });
       return search.response();
-    })().finally(() => this.quickPending.delete(cacheKey));
-    this.quickPending.set(cacheKey, p);
+    })().finally(() => {
+      signal?.removeEventListener('abort', abort);
+      if (!signal) this.quickPending.delete(cacheKey);
+    });
+    if (!signal) this.quickPending.set(cacheKey, p);
     return p;
   }
 
@@ -301,30 +317,34 @@ export class SearchService {
   }
 
   /** Runs `fn` once a request to `host` may start: starts are spaced, requests may overlap. */
-  #paced(host, fn) {
+  #paced({ host, gapMs = HOST_GAP_MS }, fn, signal) {
     const turn = (this.turns.get(host) ?? Promise.resolve()).then(async () => {
-      const wait = HOST_GAP_MS - (Date.now() - (this.lastRequest.get(host) ?? 0));
-      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-      this.lastRequest.set(host, Date.now());
+      if (signal.aborted) return;
+      const wait = gapMs - (Date.now() - (this.lastRequest.get(host) ?? 0));
+      if (wait > 0) await delay(wait, undefined, { signal }).catch(() => {});
+      if (!signal.aborted) this.lastRequest.set(host, Date.now());
     });
     this.turns.set(host, turn);
-    return turn.then(fn);
+    return turn.then(() => {
+      signal.throwIfAborted();
+      return fn();
+    });
   }
 
   /**
    * Asks every source at once; each one's results are merged as it answers. Finishes the search
    * when all have answered or failed: with no error if any answered, else with what went wrong.
    */
-  async #run(search) {
-    search.total = this.sources.length;
+  async #run(search, sources) {
+    search.total = sources.length;
     search.notify();
     const errors = [];
     await Promise.all(
-      this.sources.map(async (source) => {
+      sources.map(async (source) => {
         let results = [];
         let error = null;
         try {
-          results = await this.#paced(source.host, () =>
+          results = await this.#paced(source, () =>
             source.search({
               query: search.query,
               categories: search.categories,
@@ -333,7 +353,7 @@ export class SearchService {
               userAgent: this.userAgent,
               signal: search.controller.signal,
               fetchImpl: this.fetchImpl,
-            }),
+            }), search.controller.signal,
           );
         } catch (err) {
           if (search.controller.signal.aborted) return;
@@ -349,7 +369,7 @@ export class SearchService {
     );
     if (search.done) return;
     const answered = search.indexers.some((i) => i.error === null);
-    search.finish(answered || search.found.size > 0 ? null : errors[0] ?? 'No index answered.');
+    search.finish((answered && errors.length === 0) || search.found.size > 0 ? null : errors[0] ?? 'No index answered.');
   }
 }
 

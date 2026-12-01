@@ -5,6 +5,7 @@
 package io.torflix.app
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -21,6 +22,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -62,6 +64,7 @@ class PlayerActivity : Activity() {
         private const val SKIP_MS = 10_000L
         private const val STATUS_MS = 1_500L
         private const val NOTICE_MS = 10_000L
+        private const val CHOOSE_SUBTITLE_FILE = 3001
         /** The desktop's rule (shared/copies.js): a copy that sends this little in this long is given up. */
         private const val NO_DATA_MS = 20_000L
         private const val NO_DATA_BYTES = 2L * 1024 * 1024
@@ -70,6 +73,20 @@ class PlayerActivity : Activity() {
         private const val PENDING_MS = 90_000L
 
         private var current: WeakReference<PlayerActivity>? = null
+
+        fun isInFront() = current?.get()?.resumed == true
+
+        fun phoneCommand(request: JSONObject): Boolean? {
+            val activity = current?.get()?.takeIf { it.resumed && !it.isFinishing } ?: return null
+            return activity.handlePhone(request)
+        }
+        private var latestPreparation: Int? = null
+        private var preparationCancelled = false
+
+        fun expectPreparation(playId: Int) {
+            latestPreparation = playId
+            preparationCancelled = false
+        }
 
         /**
          * The page stopped a stream (another video, or the torrent went away): its player closes,
@@ -82,13 +99,66 @@ class PlayerActivity : Activity() {
 
         /** The Play press it was opened for came to nothing (the stream could not start). */
         fun cancelPending(playId: Int) {
+            if (playId != latestPreparation) return
+            preparationCancelled = true
             val p = current?.get() ?: return
             if (p.streamId < 0 && p.playId == playId) p.finish()
         }
     }
 
     private val main = Handler(Looper.getMainLooper())
+    private var resumed = false
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+    }
+
+    override fun onPause() {
+        resumed = false
+        super.onPause()
+    }
+
+    private fun handlePhone(request: JSONObject): Boolean {
+        val action = request.optString("command")
+        val key = when (action) {
+            "up" -> KeyEvent.KEYCODE_DPAD_UP
+            "down" -> KeyEvent.KEYCODE_DPAD_DOWN
+            "left" -> KeyEvent.KEYCODE_DPAD_LEFT
+            "right" -> KeyEvent.KEYCODE_DPAD_RIGHT
+            "select" -> KeyEvent.KEYCODE_DPAD_CENTER
+            "back" -> KeyEvent.KEYCODE_BACK
+            else -> null
+        }
+        if (key != null) {
+            if (trackControls.sendRemoteKey(key)) return true
+            if (key == KeyEvent.KEYCODE_BACK) { finish(); return true }
+            val down = dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
+            return dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key)) || down
+        }
+        val p = player ?: return false
+        if (request.optInt("streamId", -1) != streamId) return false
+        when (action) {
+            "play" -> p.play()
+            "pause" -> p.pause()
+            "playPause" -> if (p.playWhenReady) p.pause() else p.play()
+            "rewind10" -> p.seekBack()
+            "forward10" -> p.seekForward()
+            "seek" -> p.seekTo((request.getDouble("seconds") * 1000).toLong())
+            "volumeUp" -> p.volume = (p.volume + 0.1f).coerceAtMost(1f)
+            "setVolume" -> p.volume = request.getDouble("volume").toFloat().coerceIn(0f, 1f)
+            "volumeDown" -> p.volume = (p.volume - 0.1f).coerceAtLeast(0f)
+            "audioTracks" -> trackControls.showAudio()
+            "subtitles" -> trackControls.showSubtitles()
+            else -> return false
+        }
+        report()
+        return true
+    }
     private lateinit var view: PlayerView
+    private lateinit var trackControls: PlaybackTrackControls
+    private var subtitlePickerStream: Int? = null
+    private var subtitlePickerWasPlaying = false
     /** What the swarm is doing while the video starts or buffers: the page that says so is hidden. */
     private lateinit var status: TextView
     /** Something the viewer should know while the video plays, such as sound the TV cannot play. */
@@ -96,6 +166,8 @@ class PlayerActivity : Activity() {
     private val hideNoticeLater = Runnable { hideNotice() }
     private var player: ExoPlayer? = null
     private var streamId = -1
+    private var previousStreamId = -1
+    private var previousPositionMs = 0L
     /** The Play press this player is for, and when it was pressed (for the timing in the log). */
     private var playId = -1
     private var pressedAt = 0L
@@ -106,9 +178,9 @@ class PlayerActivity : Activity() {
     private var lastSeekMs: Long? = null
     private var ended = false
     private var closedSent = false
-    /** Bytes the torrent had when this video opened, and whether it was given up for sending nothing. */
+    /** Bytes received when this video opened, and whether the renderer was told it might be stuck. */
     private var receivedAtOpen: Long? = null
-    private var gaveUp = false
+    private var noDataReported = false
     private val tick = object : Runnable {
         override fun run() {
             report()
@@ -129,11 +201,12 @@ class PlayerActivity : Activity() {
         view = PlayerView(this).apply {
             keepScreenOn = true
             controllerShowTimeoutMs = 3_500
-            setShowSubtitleButton(true)
+            setShowSubtitleButton(false)
             setShowNextButton(false)
             setShowPreviousButton(false)
             setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
         }
+        trackControls = PlaybackTrackControls(this, view, ::chooseSubtitleFile)
         status = TextView(this).apply {
             setTextColor(Color.WHITE)
             textSize = 18f
@@ -160,12 +233,6 @@ class PlayerActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        // Another video in the same window: the one playing is left first (a player still
-        // waiting for its stream simply gets it).
-        if (streamId >= 0) {
-            report()
-            sendClosed()
-        }
         open(intent)
     }
 
@@ -176,11 +243,30 @@ class PlayerActivity : Activity() {
             Log.w(TAG, "bad request: ${e.message}")
             return finish()
         }
-        if (spec.optBoolean("pending")) {
-            // Opened at the Play press: ready (player built, decoders warm) when the stream is.
-            playId = spec.optInt("playId", -1)
+        val pending = spec.optBoolean("pending")
+        val press = spec.optInt("playId", -1)
+        // A fast failure can reach MainActivity before Android delivers its Opening intent.
+        if (pending && press != latestPreparation) {
+            if (latestPreparation == null) finish()
+            return
+        }
+        if (press == latestPreparation && preparationCancelled) return finish()
+        if (streamId >= 0) {
+            previousStreamId = streamId
+            previousPositionMs = if (ended) 0L else player?.currentPosition ?: 0L
+            report()
+            sendClosed()
+        }
+        trackControls.clearControls()
+        if (pending) {
+            // The previous stream is checkpointed. Keep the player ready for
+            // this press, without decoding or loading the previous item behind Opening.
+            player?.pause()
+            playId = press
             pressedAt = spec.optLong("pressedAt", SystemClock.elapsedRealtime())
             streamId = -1
+            player?.clearMediaItems()
+            hideNotice()
             closedSent = false
             firstFrameMs = null
             ended = false
@@ -194,7 +280,6 @@ class PlayerActivity : Activity() {
             return
         }
         main.removeCallbacks(pendingTimeout)
-        val press = spec.optInt("playId", -1)
         if (press < 0 || press != playId) pressedAt = SystemClock.elapsedRealtime()
         playId = press
         streamId = spec.optInt("streamId", -1)
@@ -206,17 +291,32 @@ class PlayerActivity : Activity() {
         ended = false
         closedSent = false
         receivedAtOpen = null
-        gaveUp = false
+        noDataReported = false
         showStatus("Opening…")
         main.removeCallbacks(statusTick)
         main.post(statusTick)
         val item = MediaItem.Builder()
             .setUri(spec.getString("url"))
             .setMediaMetadata(MediaMetadata.Builder().setTitle(spec.optString("title")).build())
-            .setSubtitleConfigurations(subtitles(spec.optJSONArray("subtitles")))
             .build()
         val p = player ?: build().also { player = it }
-        p.setMediaItem(item, (spec.optDouble("resumePositionSecs", 0.0) * 1000).toLong().coerceAtLeast(0))
+        val requestedLanguages = spec.optJSONArray("subtitleLanguages")
+        val languages = (0 until (requestedLanguages?.length() ?: 0)).mapNotNull { index ->
+            requestedLanguages?.optString(index)?.takeIf { it.isNotBlank() }
+        }.ifEmpty { listOf(Locale.getDefault().toLanguageTag()) }
+        val media = trackControls.prepareItem(p, item, subtitles(spec.optJSONArray("subtitles")),
+            spec.optBoolean("subtitlesByDefault"), languages)
+        val speed = spec.optDouble("defaultSpeed", 1.0)
+        p.setPlaybackSpeed(if (speed in 0.5..3.0) speed.toFloat() else 1f)
+        // A second Play on this stream can reach the renderer before the old close event.
+        // The activity has the exact prior position even in that ordering.
+        val startMs = if (spec.optBoolean("resumeCurrent") && streamId == previousStreamId) {
+            previousPositionMs
+        } else {
+            (spec.optDouble("resumePositionSecs", 0.0) * 1000).toLong().coerceAtLeast(0)
+        }
+        previousStreamId = -1
+        p.setMediaItem(media, startMs)
         p.prepare()
         p.playWhenReady = true
         main.removeCallbacks(tick)
@@ -232,13 +332,45 @@ class PlayerActivity : Activity() {
             val uri = s.optString("url").takeIf { it.startsWith("http://127.0.0.1:") }?.let { Uri.parse(it) }
                 ?: File(s.optString("file")).takeIf { it.isFile }?.let { Uri.fromFile(it) }
                 ?: return@mapNotNull null
+            var flags = if (s.optBoolean("selected")) C.SELECTION_FLAG_DEFAULT else 0
+            if (s.optBoolean("forced")) flags = flags or C.SELECTION_FLAG_FORCED
             MediaItem.SubtitleConfiguration.Builder(uri)
+                .setId("torrent:$i")
                 .setMimeType(MimeTypes.APPLICATION_SUBRIP)
                 .setLabel(s.optString("label").ifEmpty { null })
                 .setLanguage(s.optString("language").ifEmpty { null })
-                .setSelectionFlags(if (s.optBoolean("selected")) C.SELECTION_FLAG_DEFAULT else 0)
+                .setSelectionFlags(flags)
                 .build()
         }
+    }
+
+    private fun chooseSubtitleFile() {
+        val p = player ?: return
+        if (streamId < 0) return
+        val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            // File providers do not consistently recognise .srt or .ass MIME types.
+            type = "*/*"
+        }
+        try {
+            subtitlePickerStream = streamId
+            subtitlePickerWasPlaying = p.playWhenReady
+            startActivityForResult(picker, CHOOSE_SUBTITLE_FILE)
+        } catch (_: ActivityNotFoundException) {
+            subtitlePickerStream = null
+            Toast.makeText(this, R.string.player_subtitle_picker_unavailable, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    @Deprecated("The Android document picker delivers its result through Activity")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != CHOOSE_SUBTITLE_FILE) return
+        val currentStream = subtitlePickerStream
+        subtitlePickerStream = null
+        if (currentStream != streamId || isFinishing) return
+        player?.playWhenReady = subtitlePickerWasPlaying
+        if (resultCode == RESULT_OK) data?.data?.let(trackControls::importSubtitle)
     }
 
     private fun build(): ExoPlayer {
@@ -277,6 +409,7 @@ class PlayerActivity : Activity() {
         override fun onRenderedFirstFrame() = firstFrame()
 
         override fun onTracksChanged(tracks: Tracks) {
+            trackControls.onTracksChanged(tracks)
             // A video with sound none of the decoders can play would otherwise play silent, unexplained.
             val audio = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
             if (audio.isEmpty() || tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)) return hideNotice()
@@ -287,6 +420,7 @@ class PlayerActivity : Activity() {
 
         override fun onPlaybackStateChanged(state: Int) {
             val p = player ?: return
+            if (streamId < 0) return
             Log.i(TAG, "stream $streamId: ${stateName(state)} at ${p.currentPosition / 1000} s, buffered to ${p.bufferedPosition / 1000} s")
             if (state == Player.STATE_READY) {
                 // Audio alone has no frame to render: ready to play is its first frame.
@@ -305,7 +439,7 @@ class PlayerActivity : Activity() {
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (!isPlaying) report()
+            report()
         }
 
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
@@ -313,6 +447,7 @@ class PlayerActivity : Activity() {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            if (streamId < 0) return
             Log.w(TAG, "playback failed", error)
             emit("error", "The TV could not play this file (${error.errorCodeName}).")
             finish()
@@ -340,12 +475,11 @@ class PlayerActivity : Activity() {
                     else -> "Buffering… · ↓ $rate · $peersText"
                 },
             )
-            // A copy that sends nothing: the page tries another copy of the same title.
-            if (firstFrameMs == null && !gaveUp && SystemClock.elapsedRealtime() - openedAt >= NO_DATA_MS && since < NO_DATA_BYTES) {
-                gaveUp = true
+            // Let the page choose whether to switch. Keep buffering if there is no replacement.
+            if (firstFrameMs == null && !noDataReported && SystemClock.elapsedRealtime() - openedAt >= NO_DATA_MS && since < NO_DATA_BYTES) {
+                noDataReported = true
                 Log.i(TAG, "stream $streamId: nothing arrived in ${NO_DATA_MS / 1000} s ($since bytes, $peers peers)")
                 emit("nodata", "Nothing arrived in ${NO_DATA_MS / 1000} seconds.")
-                finish()
             }
         }
     }
@@ -391,7 +525,7 @@ class PlayerActivity : Activity() {
     }
 
     private fun firstFrame() {
-        if (firstFrameMs != null) return
+        if (streamId < 0 || firstFrameMs != null) return
         firstFrameMs = SystemClock.elapsedRealtime() - openedAt
         Log.i(TAG, "stream $streamId: first frame after $firstFrameMs ms")
         Log.i(TAG, "[timing] play $playId: first frame +${SystemClock.elapsedRealtime() - pressedAt} ms from Play (stream ready +${openedAt - pressedAt} ms)")
@@ -407,6 +541,9 @@ class PlayerActivity : Activity() {
         val r = JSONObject()
             .put("positionSecs", p.currentPosition / 1000.0)
             .put("durationSecs", durationSecs(p))
+            .put("paused", !p.playWhenReady || p.playbackState == Player.STATE_ENDED)
+            .put("hasAudioTracks", p.currentTracks.groups.any { it.type == C.TRACK_TYPE_AUDIO })
+            .put("volume", p.volume.toDouble())
             .put("ended", ended)
             .put("seek", seek)
         firstFrameMs?.let { r.put("firstFrameMs", it) }
@@ -435,6 +572,16 @@ class PlayerActivity : Activity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_CAPTIONS -> {
+                if (event.action == KeyEvent.ACTION_UP) trackControls.showSubtitles()
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK -> {
+                if (event.action == KeyEvent.ACTION_UP) trackControls.showAudio()
+                return true
+            }
+        }
         // With the controls hidden, left and right skip back and ahead, as on most TV players.
         val p = player
         if (p != null && !view.isControllerFullyVisible && event.action == KeyEvent.ACTION_DOWN) {
@@ -453,6 +600,8 @@ class PlayerActivity : Activity() {
     }
 
     override fun finish() {
+        if (streamId < 0 && playId == latestPreparation) preparationCancelled = true
+        player?.pause()
         report()
         sendClosed()
         super.finish()
@@ -474,6 +623,7 @@ class PlayerActivity : Activity() {
         sendClosed()
         view.player = null
         player?.release()
+        trackControls.release()
         player = null
         if (current?.get() === this) current = null
         super.onDestroy()

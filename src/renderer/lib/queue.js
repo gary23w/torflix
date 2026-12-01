@@ -10,6 +10,11 @@ export function groupKey(item) {
   return item.infoHash ?? item.source;
 }
 
+/** A copy as what plays: the torrent's main video (or, with `pick`, an episode in it). */
+export function torrentSpec(tor) {
+  return { source: tor.link, infoHash: tor.infoHash ?? null, fileIndex: null, title: tor.title, torrentName: tor.title, sizeBytes: tor.sizeBytes ?? null };
+}
+
 export function makeItem({ source, infoHash = null, fileIndex = null, title, torrentName = null, sizeBytes = null }) {
   return { id: uid(), source, infoHash, fileIndex, title, torrentName, sizeBytes, paused: false, skipped: false, played: false };
 }
@@ -108,6 +113,21 @@ export function clearPlayed(queue) {
 
 export function clearAll(queue) {
   return { ...queue, items: [], current: null };
+}
+
+// A playback acknowledgement can fill in a file's metadata without changing the user's edits.
+export function sameQueueEdits(a, b) {
+  return a.current === b.current && a.order === b.order && a.items.length === b.items.length &&
+    a.items.every((item, i) => {
+      const other = b.items[i];
+      return item.id === other.id && item.paused === other.paused && item.skipped === other.skipped && item.played === other.played;
+    });
+}
+
+export function undoQueueChange(before, after, current) {
+  if (!sameQueueEdits(after, current)) return null;
+  const latest = new Map(current.items.map((item) => [item.id, item]));
+  return { ...before, items: before.items.map((item) => latest.get(item.id) ?? item) };
 }
 
 /** Moves an item up (-1) or down (+1) within its torrent's group. */

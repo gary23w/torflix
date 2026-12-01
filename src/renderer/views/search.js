@@ -117,16 +117,20 @@ export function preloadLabel(status, infoHash) {
 }
 
 export class SearchView {
-  constructor(root, { api, settings, onPlay, onAdd, onOpenTitle, onLink, queuedState, onSearchStarted, isBusy, onError }) {
+  constructor(root, { api, settings, onPlay, onAdd, onDownload, onOpenTitle, onLink, queuedState, onSearchStarted, getVisit = () => 0, isBusy, onError }) {
     this.root = root;
     this.api = api;
     this.settings = settings;
     this.onPlay = onPlay;
     this.onAdd = onAdd;
+    this.onDownload = onDownload;
     this.onOpenTitle = onOpenTitle;
     this.onLink = onLink;
     this.queuedState = queuedState;
     this.onSearchStarted = onSearchStarted;
+    this.getVisit = getVisit;
+    this.searchRequest = 0;
+    this.visible = false;
     this.isBusy = isBusy;
     this.onError = onError;
     /** @type {Map<number, {id:number, query:string, categories:number[], progress:any, filters:any, expanded:Set<string>, error:string|null}>} */
@@ -212,6 +216,7 @@ export class SearchView {
 
   /** Shows a search from the cache (or the empty page for null). */
   show(searchId) {
+    this.visible = true;
     if (searchId !== this.currentId) {
       this.rowCache.clear();
       this.lastKeys = [];
@@ -229,16 +234,25 @@ export class SearchView {
     this.schedulePrefetch();
   }
 
+  hide() {
+    this.visible = false;
+    clearTimeout(this.settle);
+    clearTimeout(this.prefetchTimer);
+    this.settleKey = null;
+    this.requestedPreload = null;
+  }
+
   /** Asks for the metadata and pictures of the results on screen, a moment after they settle. */
   schedulePrefetch() {
     clearTimeout(this.prefetchTimer);
     const s = this.current;
-    if (!s?.progress) return;
+    if (!this.visible || !s?.progress) return;
     this.prefetchTimer = setTimeout(async () => {
-      if (this.current !== s) return;
+      if (!this.visible || this.current !== s) return;
       const rows = applyFilters(s.progress.response.results, s.filters).slice(0, PREFETCH_COUNT);
       try {
         const snap = await this.api.prefetchResults(rows.map((r) => ({ key: r.key, link: r.link, infoHash: r.infoHash })));
+        if (!this.visible || this.current !== s) return;
         let changed = false;
         for (const [key, image] of Object.entries(snap.thumbnails)) if (!this.thumbnails.has(key)) (this.thumbnails.set(key, image), (changed = true));
         for (const key of snap.prefetched) if (!this.prefetched.has(key)) (this.prefetched.add(key), (changed = true));
@@ -249,7 +263,7 @@ export class SearchView {
       // Posters from the release names, for rows without a picture of their own.
       if (this.settings().browse?.fetchInfo) {
         for (const r of rows) {
-          if (this.current !== s) break;
+          if (!this.visible || this.current !== s) break;
           if (this.posters.has(r.key) || this.thumbnails.has(r.key)) continue;
           this.posters.set(r.key, null);
           try {
@@ -281,38 +295,45 @@ export class SearchView {
   async search(text) {
     const query = text.trim();
     if (!query) return;
+    const request = ++this.searchRequest;
+    const visit = this.getVisit();
+    const stillCurrent = () => request === this.searchRequest && visit === this.getVisit();
     if (looksLikeLink(query)) {
-      this.input.value = '';
-      this.onLink(query);
+      try {
+        if (await this.onLink(query) && request === this.searchRequest && this.input.value.trim() === query) this.input.value = '';
+      } catch (err) {
+        if (stillCurrent()) this.onError(err);
+      }
       return;
     }
     const categories = CATEGORIES[Number(this.category.value)]?.ids ?? [];
+    rememberSearch(query);
+    this.renderRecent();
     let id;
     try {
       id = await this.api.searchTorrents(query, { categories });
     } catch (err) {
-      this.onError(err);
+      if (stillCurrent()) this.onError(err);
       return;
     }
     this.searches.set(id, { id, query, categories, progress: null, filters: { ...DEFAULT_FILTERS }, expanded: new Set(), error: null });
     this.evict();
-    rememberSearch(query);
-    this.renderRecent();
+    const early = this.early.get(id);
+    this.early.delete(id);
+    if (early) this.handleProgress(id, early);
+    if (!stillCurrent()) return;
     this.indexersOpen = false;
     // A new search starts the prefetch over; pictures of earlier searches are forgotten with it.
     this.thumbnails.clear();
     this.prefetched.clear();
     this.onSearchStarted(id);
-    this.show(id);
-    const early = this.early.get(id);
-    this.early.clear();
-    if (early) this.handleProgress(id, early);
+    if (this.currentId !== id) this.show(id);
   }
 
   evict() {
     const ids = [...this.searches.keys()];
     if (ids.length <= MAX_CACHED) return;
-    const drop = ids.slice(0, ids.length - MAX_CACHED);
+    const drop = ids.filter((id) => id !== this.currentId).slice(0, ids.length - MAX_CACHED);
     for (const id of drop) this.searches.delete(id);
     this.onForget?.(drop);
   }
@@ -320,14 +341,13 @@ export class SearchView {
   handleProgress(searchId, progress) {
     const s = this.searches.get(searchId);
     if (!s) {
-      // Its id is on the way; one search runs at a time, so the latest is all that is kept.
-      this.early.clear();
       this.early.set(searchId, progress);
+      if (this.early.size > MAX_CACHED) this.early.delete(this.early.keys().next().value);
       return;
     }
     s.progress = progress;
     if (progress.error && progress.response.results.length === 0) s.error = progress.error;
-    if (searchId === this.currentId) {
+    if (this.visible && searchId === this.currentId) {
       this.renderResults(true);
       this.schedulePreload();
       this.schedulePrefetch();
@@ -356,12 +376,12 @@ export class SearchView {
   schedulePreload() {
     clearTimeout(this.settle);
     const s = this.current;
-    if (!s?.progress || !this.settings().search.preloadTopResult) return;
+    if (!this.visible || !s?.progress || !this.settings().search.preloadTopResult) return;
     const best = s.progress.response.results.find((r) => r.bestPick);
     if (!best || !best.magnet) return;
     const key = `${s.id}:${best.key}`;
     const start = () => {
-      if (this.current !== s) return;
+      if (!this.visible || this.current !== s) return;
       if (this.preload && this.preload.infoHash === best.infoHash && this.preload.phase !== 'failed') return;
       if (this.requestedPreload === key) return;
       this.requestedPreload = key;
@@ -410,6 +430,9 @@ export class SearchView {
     if (!s) return clear(this.results);
     const p = s.progress;
     if (!p) return replace(this.results, h('p.counts', null, h('span.pending', null, h('span.pulse'), `Searching for “${s.query}”…`)));
+    const focused = this.results.contains(document.activeElement) ? document.activeElement : null;
+    const action = focused?.dataset.resultAction;
+    const resultKey = focused?.closest('.result')?.dataset.resultKey;
     const all = p.response.results;
     let rows = applyFilters(all, s.filters);
     if (this.held) rows = holdOrder(this.lastKeys, rows);
@@ -449,7 +472,7 @@ export class SearchView {
                   this.held = true;
                 },
                 onfocusout: (e) => {
-                  if (!e.currentTarget.contains(e.relatedTarget) && !e.currentTarget.matches(':hover')) this.release();
+                   if (!this.rendering && !e.currentTarget.contains(e.relatedTarget) && !e.currentTarget.matches(':hover')) this.release();
                 },
               },
               rows.map((r) => this.renderResult(r, s)),
@@ -459,9 +482,14 @@ export class SearchView {
     for (const key of [...this.rowCache.keys()]) if (!shown.has(key)) this.rowCache.delete(key);
     // Rows are reused, but moving them into the new list takes focus from the one that had it
     // (a keyboard or TV remote would be left on nothing as results stream in): it goes back.
-    const focused = this.results.contains(document.activeElement) ? document.activeElement : null;
-    replace(this.results, counts, all.length > 0 ? this.renderFilters(s, bestHidden) : null, list);
-    if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
+    const filters = all.length ? this.renderFilters(s, bestHidden) : null;
+    if (filters && filters.parentElement === this.results) {
+      for (const child of [...this.results.children]) if (child !== filters) child.remove();
+      this.results.insertBefore(counts, filters);
+      if (list) this.results.append(list);
+    } else replace(this.results, counts, filters, list);
+    const target = focused?.isConnected ? focused : action && this.rowCache.get(resultKey)?.el.querySelector(`[data-result-action="${action}"]`);
+    if (target && document.activeElement !== target) target.focus({ preventScroll: true });
     if (!soft) this.results.scrollTop = 0;
   }
 
@@ -510,28 +538,46 @@ export class SearchView {
     };
     const indexerNames = [...new Set(s.progress.response.results.flatMap((r) => r.indexers))].sort((a, b) => a.localeCompare(b));
     const hasAudio = s.progress.response.results.some((r) => r.quality.kind === 'audio');
-    const chip = (label, on, onclick) => h('button.chip', { type: 'button', class: on ? 'on' : '', 'aria-pressed': on ? 'true' : 'false', onclick }, label);
-    const select = (label, value, options, onchange) =>
-      h(
-        'select',
-        { 'aria-label': label, value, onchange: (e) => onchange(e.target.value) },
-        options.map(([v, text]) => h('option', { value: v, selected: v === value }, text)),
-      );
-    return h(
-      'div.filters',
-      { role: 'group', 'aria-label': 'Filters' },
-      ['any', '2160p', '1080p', '720p', '480p'].map((r) => chip(r === 'any' ? 'Any quality' : r, f.resolution === r, () => set({ resolution: r }))),
-      h('span.sep'),
-      chip('Plays in built-in player', f.playableOnly, () => set({ playableOnly: !f.playableOnly })),
-      h('span.sep'),
-      select('Minimum seeders', String(f.minSeeders), [['0', 'Any seeders'], ['1', '1+ seeders'], ['10', '10+ seeders'], ['50', '50+ seeders']], (v) => set({ minSeeders: Number(v) })),
-      hasAudio ? select('Kind', f.kind, [['any', 'Video and audio'], ['video', 'Video only'], ['audio', 'Audio only']], (v) => set({ kind: v })) : null,
-      indexerNames.length > 1 ? select('Indexer', f.indexer, [['', 'All indexers'], ...indexerNames.map((n) => [n, n])], (v) => set({ indexer: v })) : null,
-      select('Sort', f.sort, [['rank', 'Best first'], ['seeders', 'Most seeders'], ['size', 'Largest'], ['resolution', 'Highest resolution'], ['newest', 'Newest']], (v) => set({ sort: v })),
-      h('input', { type: 'search', class: 'chip', placeholder: 'Filter titles', value: f.text, 'aria-label': 'Filter titles', oninput: (e) => set({ text: e.target.value }) }),
-      JSON.stringify(f) !== JSON.stringify(DEFAULT_FILTERS) ? h('button.chip.ghost', { type: 'button', onclick: () => set({ ...DEFAULT_FILTERS }) }, 'Reset') : null,
-      bestHidden ? h('span.note', null, 'The best pick is hidden by the filters.') : null,
-    );
+    if (this.filterControls?.search !== s) {
+      const options = (pairs) => pairs.map(([value, text]) => h('option', { value }, text));
+      const select = (label, pairs, onchange) => h('select', { 'aria-label': label, onchange: (e) => onchange(e.target.value) }, options(pairs));
+      const chip = (label, onclick) => h('button.chip', { type: 'button', onclick }, label);
+      const resolutions = ['any', '2160p', '1080p', '720p', '480p'];
+      const quality = resolutions.map((r) => chip(r === 'any' ? 'Any quality' : r, () => set({ resolution: r })));
+      const playable = chip('Plays in built-in player', () => set({ playableOnly: !f.playableOnly }));
+      const minimum = select('Minimum seeders', [['0', 'Any seeders'], ['1', '1+ seeders'], ['10', '10+ seeders'], ['50', '50+ seeders']], (v) => set({ minSeeders: Number(v) }));
+      const kind = select('Kind', [['any', 'Video and audio'], ['video', 'Video only'], ['audio', 'Audio only']], (v) => set({ kind: v }));
+      const indexer = select('Indexer', [], (v) => set({ indexer: v }));
+      const sort = select('Sort', [['rank', 'Best first'], ['seeders', 'Most seeders'], ['size', 'Largest'], ['resolution', 'Highest resolution'], ['newest', 'Newest']], (v) => set({ sort: v }));
+      const text = h('input.chip', { type: 'search', placeholder: 'Filter titles', 'aria-label': 'Filter titles', oninput: (e) => set({ text: e.target.value }) });
+      const reset = h('button.chip.ghost', { type: 'button', onclick: () => set({ ...DEFAULT_FILTERS }) }, 'Reset');
+      const note = h('span.note', null, 'The best pick is hidden by the filters.');
+      const group = h('div.filters', { role: 'group', 'aria-label': 'Filters' },
+        quality, h('span.sep'), playable, h('span.sep'), minimum, kind, indexer, sort, text, reset, note);
+      this.filterControls = { search: s, group, resolutions, quality, playable, minimum, kind, indexer, sort, text, reset, note };
+    }
+    const controls = this.filterControls;
+    const toggle = (button, on) => {
+      button.classList.toggle('on', on);
+      button.setAttribute('aria-pressed', String(on));
+    };
+    controls.quality.forEach((button, i) => toggle(button, controls.resolutions[i] === f.resolution));
+    toggle(controls.playable, f.playableOnly);
+    controls.minimum.value = String(f.minSeeders);
+    controls.kind.hidden = !hasAudio;
+    controls.kind.value = f.kind;
+    const sources = JSON.stringify(indexerNames);
+    if (controls.sources !== sources) {
+      controls.sources = sources;
+      replace(controls.indexer, h('option', { value: '' }, 'All indexers'), indexerNames.map((name) => h('option', { value: name }, name)));
+    }
+    controls.indexer.hidden = indexerNames.length < 2;
+    controls.indexer.value = f.indexer;
+    controls.sort.value = f.sort;
+    if (controls.text.value !== f.text) controls.text.value = f.text;
+    controls.reset.hidden = JSON.stringify(f) === JSON.stringify(DEFAULT_FILTERS);
+    controls.note.hidden = !bestHidden;
+    return controls.group;
   }
 
   renderResult(r, s) {
@@ -543,7 +589,7 @@ export class SearchView {
     const frameUrl = r.bestPick && this.frame && this.frame.infoHash === r.infoHash && this.frameFailed !== this.frame.url && framePossible(r.quality) ? this.frame.url : null;
     const ready = !preloaded && this.prefetched.has(r.key);
     // Everything the row is built from; an unchanged row is reused, so pictures and the frame never reload.
-    const signature = JSON.stringify([r.title, r.seeders, r.peers, r.sizeBytes, r.indexers, r.health, r.reason, r.bestPick, r.suspicious, r.published, open, queued, busy, preloaded, picture !== null, frameUrl, ready]);
+    const signature = JSON.stringify([r.title, r.link, r.infoHash, r.seeders, r.peers, r.sizeBytes, r.indexers, r.health, r.reason, r.bestPick, r.suspicious, r.published, open, queued, busy, preloaded, picture !== null, frameUrl, ready]);
     const cached = this.rowCache.get(r.key);
     if (cached && cached.signature === signature) return cached.el;
     const el = this.buildResult(r, s, { open, queued, busy, preloaded, picture, frameUrl, ready });
@@ -593,7 +639,7 @@ export class SearchView {
     }
     const li = h(
       'li.result',
-      { class: r.bestPick ? 'best' : '' },
+      { class: r.bestPick ? 'best' : '', dataset: { resultKey: r.key } },
       h(
         'div.row',
         null,
@@ -604,6 +650,7 @@ export class SearchView {
             role: 'button',
             tabindex: '-1',
             'aria-expanded': open ? 'true' : 'false',
+            dataset: { resultAction: 'summary' },
             onclick: toggle,
           },
           h(
@@ -626,10 +673,15 @@ export class SearchView {
         h(
           'div.actions',
           null,
-          h('button.btn.secondary', { type: 'button', 'aria-expanded': open ? 'true' : 'false', title: open ? 'Hide the details' : 'Show everything known about it', onclick: toggle }, `Details ${open ? '▴' : '▾'}`),
-          h('button.btn.primary', { type: 'button', disabled: busy, title: 'Add it and play the video now', onclick: () => this.onPlay(r) }, busy ? 'Loading…' : 'Play'),
-          h('button.btn.secondary', { type: 'button', disabled: busy, title: 'Add it and choose a file', onclick: () => this.onAdd(r) }, 'Add'),
-          h('button.btn.secondary', { type: 'button', title: 'The film or series: information, every copy, episodes', onclick: () => this.onOpenTitle(r) }, 'Title'),
+          h('button.btn.secondary', { type: 'button', dataset: { resultAction: 'details' }, 'aria-expanded': open ? 'true' : 'false', title: open ? 'Hide the details' : 'Show everything known about it', onclick: toggle }, `Details ${open ? '▴' : '▾'}`),
+          h('button.btn.primary', { type: 'button', dataset: { resultAction: 'play' }, disabled: busy, title: 'Add it and play the video now', onclick: () => this.onPlay(r) }, busy ? 'Loading…' : 'Play'),
+          this.onDownload ? h('button.btn.secondary', {
+            type: 'button', dataset: { resultAction: 'download' }, 'aria-disabled': String(busy), 'aria-label': `Download ${r.title}`,
+            title: 'Download offline. For packs, choose a file first.',
+            onclick: () => { if (!this.isBusy(r.link, r.infoHash)) this.onDownload(r); },
+          }, 'Download') : null,
+          h('button.btn.secondary', { type: 'button', dataset: { resultAction: 'add' }, disabled: busy, title: 'Add it and choose a file', onclick: () => this.onAdd(r) }, 'Add'),
+          h('button.btn.secondary', { type: 'button', dataset: { resultAction: 'title' }, title: 'The film or series: information, every copy, episodes', onclick: () => this.onOpenTitle(r) }, 'Title'),
         ),
       ),
       open ? this.renderDetails(r) : null,
