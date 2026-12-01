@@ -220,7 +220,7 @@ const isLoopback = (remote) => /^127\./.test(plainAddress(remote)) || remote ===
  * The networks to share on. Android 11 and later refuse the interface list to apps, so then
  * the address the system would send to the SSDP group from stands in, as a /16.
  */
-async function currentNetworks() {
+export async function currentNetworks() {
   try {
     const list = lanNetworks(os.networkInterfaces());
     if (list.length > 0) return list;
@@ -832,7 +832,7 @@ export class ShareServer extends EventEmitter {
     const target = await this.#target(id);
     if (!target) throw Object.assign(new Error('No such video.'), { kind: 'notFound' });
     // From the start: a TV's player keeps its own place.
-    const info = await this.streams.start({ ...target, bytes: null, positionSecs: 0 });
+    const info = await this.streams.start({ ...target, bytes: null, positionSecs: 0, externalPlayer: true });
     this.current = { id, streamId: info.streamId, url: info.url, name: info.fileName };
     console.log(`[share] playing ${info.fileName} for a player on the network`);
     return this.current;

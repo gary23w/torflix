@@ -77,7 +77,7 @@ export class Streams {
    * start (0: the start); unsaid, the saved position is used. Any other stream is closed first:
    * playing something else closes it.
    */
-  async start({ source, bytes = null, fileIndex = null, infoHash = null, pick = null, positionSecs = undefined }) {
+  async start({ source, bytes = null, fileIndex = null, infoHash = null, pick = null, episode = null, positionSecs = undefined }) {
     const seq = ++this.startSeq;
     const t0 = Date.now();
     // Another torrent playing stops now, not once this one's metadata is in: until then it
@@ -135,6 +135,8 @@ export class Streams {
       source: this.engine.magnetOf(entry),
       title,
       torrentName: entry.name,
+      filePath: target.path,
+      episode,
       sizeBytes: target.length,
     });
     if (positionSecs !== undefined) {
@@ -166,6 +168,7 @@ export class Streams {
       streamId: stream.id,
       url: this.server.url(stream.id, stream.title),
       fileName: stream.title,
+      filePath: target.path,
       length: target.length,
       resumePositionSecs: stream.resumeSecs ?? null,
       // The page chose where to start: the player does not ask again.

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // File kinds, natural ordering, and which file of a torrent to play. Pure functions.
 
+export const MAX_TORRENT_LINK_LENGTH = 16 * 1024;
+
 const VIDEO = new Set(['mp4', 'm4v', 'mkv', 'webm', 'mov', 'avi', 'wmv', 'flv', 'ts', 'm2ts', 'mts', 'mpg', 'mpeg', 'ogv', '3gp']);
 const AUDIO = new Set(['mp3', 'flac', 'aac', 'm4a', 'm4b', 'ogg', 'oga', 'opus', 'wav', 'wma', 'ape', 'aif', 'aiff', 'mka', 'alac']);
 const SUBTITLE = new Set(['srt', 'vtt', 'ass', 'ssa', 'sub', 'idx', 'sup']);

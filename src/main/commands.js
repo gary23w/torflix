@@ -7,10 +7,10 @@
 // opening a folder or a link, and the version come in as `platform`.
 
 import { Buffer } from 'node:buffer';
-import { fileKind, isImage } from '../shared/files.js';
+import { fileKind, isImage, MAX_TORRENT_LINK_LENGTH } from '../shared/files.js';
+import { tvmazeIdOf } from '../shared/meta/tvmaze.js';
 import { EngineError } from './engine.js';
 
-const MAX_LINK = 16 * 1024;
 const MAX_TORRENT_FILE = 10 * 1024 * 1024;
 const MAX_IMAGE_PREVIEW = 5 * 1024 * 1024;
 const MAX_TEXT_PREVIEW = 64 * 1024;
@@ -60,7 +60,7 @@ export function createCommands(ctx, platform) {
   };
 
   const requireLink = (link) => {
-    if (typeof link !== 'string' || link.length === 0 || link.length > MAX_LINK) throw fail('invalidLink', 'Enter a magnet link or a link to a .torrent file.');
+    if (typeof link !== 'string' || link.length === 0 || link.length > MAX_TORRENT_LINK_LENGTH) throw fail('invalidLink', 'Enter a magnet link or a link to a .torrent file.');
     return link.trim();
   };
   const requireBytes = (bytes, max, what) => {
@@ -79,7 +79,8 @@ export function createCommands(ctx, platform) {
     const title = typeof req?.title === 'string' ? req.title.trim().slice(0, 300) : '';
     if (!key || !title) throw fail('invalid', 'Bad title.');
     const year = Number.isInteger(req.year) && req.year >= 1870 && req.year <= 2100 ? req.year : null;
-    return { key, kind: req.kind === 'tv' ? 'tv' : 'movie', title, year };
+    const tvmazeId = req.kind === 'tv' ? tvmazeIdOf(req) : null;
+    return { key, kind: req.kind === 'tv' ? 'tv' : 'movie', title, year, ...(tvmazeId ? { tvmazeId } : {}) };
   };
   /** An episode to pick in a season pack: `{ season, episode }`, or null. */
   const optionalPick = (pick) => (pick && isInt(pick.season) && isInt(pick.episode) && pick.season < 200 && pick.episode < 5000 ? { season: pick.season, episode: pick.episode } : null);
@@ -194,7 +195,7 @@ export function createCommands(ctx, platform) {
     if (!Array.isArray(list)) throw fail('invalid', 'Bad request.');
     const clean = list
       .slice(0, 20)
-      .filter((r) => r && typeof r.key === 'string' && r.key.length <= 4096 && typeof r.link === 'string' && r.link.length <= MAX_LINK)
+      .filter((r) => r && typeof r.key === 'string' && r.key.length <= 4096 && typeof r.link === 'string' && r.link.length <= MAX_TORRENT_LINK_LENGTH)
       .map((r) => ({ key: r.key, link: r.link, infoHash: isHash(r.infoHash) ? r.infoHash.toLowerCase() : null }));
     // Off by default: it joins the swarms of the results on screen.
     if (!settings.settings.search.prefetchResults) return prefetch.snapshot(clean.map((r) => r.key));
@@ -203,10 +204,7 @@ export function createCommands(ctx, platform) {
   handle('previewFrame', () => preloader.frame());
 
   // ----- browse -----
-  handle('browseRows', (opts) => {
-    if (!settings.settings.browse.enabled) return { fetchedAt: 0, error: null, hero: null, rows: [], disabled: true };
-    return browse.rows({ refresh: opts?.refresh === true });
-  });
+  handle('browseRows', (opts) => browse.rows({ refresh: opts?.refresh === true }));
   handle('titlePage', (req) => titles.page(requireTitle(req)));
   handle('titleInfo', (req) => titles.info(requireTitle(req)));
   handle('titleById', (qid) => {
