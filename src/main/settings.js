@@ -39,6 +39,7 @@ export function defaultSettings() {
       downloadDir: null,
       cacheLimitGb: null,
       cleanupAfterDays: null,
+      offlineRetention: 'temporary',
     },
     bandwidth: {
       downloadLimitKib: 0,
@@ -89,7 +90,7 @@ const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const isInt = (v) => Number.isInteger(v);
 const inRange = (v, [lo, hi]) => isNum(v) && v >= lo && v <= hi;
 
-function checkFolder(dir) {
+export function checkFolder(dir) {
   if (typeof dir !== 'string' || dir.length === 0 || dir.length > MAX_TEXT || /[\p{Cc}]/u.test(dir)) {
     return 'Enter a folder path.';
   }
@@ -139,6 +140,9 @@ export function problems(s) {
   if (!isBool(s.search.preloadTopResult)) push('search.preloadTopResult', 'On or off.');
   if (!isBool(s.search.prefetchResults)) push('search.prefetchResults', 'On or off.');
   if (!(isInt(s.search.resultsPerSearch) && inRange(s.search.resultsPerSearch, RESULTS_RANGE))) push('search.resultsPerSearch', 'Choose between 10 and 500 results.');
+  if (!['temporary', 'permanent'].includes(s.storage.offlineRetention)) {
+    push('storage.offlineRetention', 'Choose Temporary or Permanent.');
+  }
   const ip = s.network.incomingPeers;
   if (!isBool(ip.enabled)) push('network.incomingPeers.enabled', 'On or off.');
   if (!isBool(ip.upnp)) push('network.incomingPeers.upnp', 'On or off.');
@@ -204,22 +208,25 @@ export class SettingsStore extends EventEmitter {
   /**
    * @param {string} dataDir the app's data folder
    * @param {string} defaultDownloadDir used when none is chosen
+   * @param {object} [options] Android volume management can require the native-selected root
    */
-  constructor(dataDir, defaultDownloadDir) {
+  constructor(dataDir, defaultDownloadDir, { managedVolume = false } = {}) {
     super();
     this.store = new JsonStore(path.join(dataDir, 'settings.json'), defaultSettings);
     this.defaultDownloadDir = defaultDownloadDir;
     this.settings = normalize(this.store.loadSync());
     this.loadProblems = [...this.store.problems, ...sanitize(this.settings)];
     this.restartRequired = new Set();
+    this.revision = 0;
     // The folder used this run; a change applies after a restart.
-    this.activeDownloadDir = this.settings.storage.downloadDir ?? defaultDownloadDir;
-    if (this.loadProblems.length > 0) this.store.save(this.settings);
+    this.activeDownloadDir = managedVolume ? defaultDownloadDir : this.settings.storage.downloadDir ?? defaultDownloadDir;
+    // Preserve the original settings file until an explicit update succeeds.
   }
 
   /** The settings and what the Settings page needs to explain them. */
   view() {
     return {
+      revision: this.revision,
       settings: structuredClone(this.settings),
       warnings: [...this.loadProblems, ...this.warnings()],
       restartRequired: [...this.restartRequired],
@@ -252,10 +259,11 @@ export class SettingsStore extends EventEmitter {
       throw err;
     }
     const previous = this.settings;
+    this.store.saveSync(next);
     this.settings = next;
+    this.revision++;
     for (const field of changed) if (RESTART_REQUIRED.has(field)) this.restartRequired.add(field);
     this.loadProblems = [];
-    this.store.save(this.settings);
     if (changed.length > 0) this.emit('change', this.settings, previous, changed);
     return this.view();
   }

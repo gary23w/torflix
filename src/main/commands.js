@@ -8,6 +8,7 @@
 
 import { Buffer } from 'node:buffer';
 import { fileKind, isImage, MAX_TORRENT_LINK_LENGTH } from '../shared/files.js';
+import { episodeDetails } from './offline-downloads.js';
 import { tvmazeIdOf } from '../shared/meta/tvmaze.js';
 import { EngineError } from './engine.js';
 
@@ -53,7 +54,7 @@ export async function invokeCommand(commands, name, args) {
  * @param {(url: string) => Promise<void>} platform.openExternal opens an http(s) link
  */
 export function createCommands(ctx, platform) {
-  const { engine, streams, search, preloader, prefetch, library, downloads, settings, cache, downloadDir, browse, titles, metadata } = ctx;
+  const { engine, streams, search, preloader, prefetch, library, downloads, settings, cache, downloadDir, browse, titles, metadata, offline } = ctx;
   const commands = {};
   const handle = (name, fn) => {
     commands[name] = fn;
@@ -140,7 +141,12 @@ export function createCommands(ctx, platform) {
     const preloading = preloader.status()?.infoHash ?? null;
     if (preloading && infoHash && preloading !== infoHash) preloader.cancel().catch(() => {});
     if (infoHash) preloader.claim(infoHash);
-    const info = await streams.start({ source, bytes, fileIndex, infoHash, pick, positionSecs });
+    const offlineOnly = req.offlineOnly === true;
+    if (offlineOnly && !offline?.items.some((item) => item.infoHash === infoHash && item.fileIndex === fileIndex && !offline.isExpired(item))) {
+      throw fail('notDownloaded', 'This file is no longer in Downloads.');
+    }
+    const episode = episodeDetails(req.episode);
+    const info = await streams.start({ source, bytes, fileIndex, infoHash, pick, episode, positionSecs, offlineOnly });
     if (preloader.status()?.infoHash && preloader.status().infoHash !== info.infoHash) preloader.cancel().catch(() => {});
     preloader.claim(info.infoHash);
     return info;
@@ -270,8 +276,42 @@ export function createCommands(ctx, platform) {
   });
   handle('loadQueue', () => library.loadQueue());
   handle('saveQueue', (q) => library.saveQueue(q));
-  handle('queueDownloads', () => downloads.current());
+  handle('queueDownloads', (options) => {
+    const snapshot = downloads.current();
+    return options?.includeItems === false ? { link: snapshot.link } : snapshot;
+  });
   handle('queueReadiness', (ids) => downloads.readiness(Array.isArray(ids) ? ids.filter((i) => typeof i === 'string') : []));
+
+  if (offline) {
+    handle('downloadOffline', async (req) => {
+      if (!req || typeof req !== 'object') throw fail('invalid', 'Bad download request.');
+      const retention = settings.settings.storage.offlineRetention;
+      if (req.seasonRequest) {
+        const { series: raw, season, episodes } = req.seasonRequest;
+        const series = requireTitle(raw);
+        if (series.kind !== 'tv' || !optionalPick({ season, episode: 0 }) ||
+            !Array.isArray(episodes) || !episodes.length || episodes.length > 5000 ||
+            episodes.some((ep) => !optionalPick({ season, episode: ep?.number })) ||
+            new Set(episodes.map((ep) => ep.number)).size !== episodes.length) throw fail('invalid', 'Invalid season download.');
+        const { torrents } = await titles.findCopies(series, { season }).catch(() => titles.page(series));
+        const copies = torrents.filter((t) => t.episode === null && (t.season === season || t.season === null) && t.link)
+          .sort((a, b) => Number(b.season === season) - Number(a.season === season))
+          .slice(0, 3).map((t) => ({ source: t.link, infoHash: t.infoHash ?? null }));
+        return offline.addSeason({ series: series.title, seriesKey: series.key, year: series.year, tvmazeId: series.tvmazeId, season, copies, retention,
+          episodes: episodes.map((ep) => ({ number: ep.number, name: typeof ep.name === 'string' ? ep.name.slice(0, 1024) : '' })),
+          resolveEpisode: (number) => titles.episodeDownloadCopies(series, season, number) });
+      }
+      const source = requireLink(req.source);
+      const infoHash = isHash(req.infoHash) ? req.infoHash.toLowerCase() : null;
+      const fileIndex = isInt(req.fileIndex) ? req.fileIndex : null;
+      const pick = fileIndex === null ? optionalPick(req.pick) : null;
+      const title = typeof req.title === 'string' ? req.title.trim().slice(0, 1024) : '';
+      const episode = episodeDetails(req.episode);
+      return offline.add({ source, infoHash, fileIndex, pick, title, episode, individualEpisode: Boolean(episode && !pick), retention });
+    });
+    handle('offlineItems', () => downloads.offlineItems());
+    handle('removeOffline', (id) => offline.remove(id));
+  }
 
   // ----- settings and storage -----
   handle('getSettings', () => settings.view());
@@ -283,7 +323,7 @@ export function createCommands(ctx, platform) {
   handle('cacheUsage', () => cache.usage());
   handle('shareStatus', () => ctx.share.status());
   handle('clearCache', () => cache.clear());
-  handle('openDownloadDir', () => platform.openPath(downloadDir));
+  handle('openDownloadDir', (which) => platform.openPath(which === 'cache' ? cache.downloadDir : downloadDir));
   handle('openLink', async (url) => {
     if (typeof url !== 'string' || !/^https?:\/\/[^\s]+$/i.test(url) || url.length > 4096) throw fail('invalid', 'Only http(s) links can be opened.');
     await platform.openExternal(url);

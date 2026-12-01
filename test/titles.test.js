@@ -18,6 +18,7 @@ import { SearchService } from '../src/main/search.js';
 import { makeItem, torrentSpec } from '../src/renderer/lib/queue.js';
 import { Streams } from '../src/main/streams.js';
 import { createCommands } from '../src/main/commands.js';
+import { OfflineDownloads } from '../src/main/offline-downloads.js';
 import { titleActions, nextEpisode } from '../src/renderer/lib/title-actions.js';
 import { same } from '../src/renderer/lib/nav.js';
 import { continueWatching } from '../src/renderer/views/browse.js';
@@ -32,6 +33,31 @@ test('a multi-season root uses the nearest explicit season and never infers seas
   assert.equal(episodeOf('Show S01-S03/01 - Ambiguous.mkv'), null);
   assert.equal(episodeOf('Show Season 1-3/01.mkv'), null);
   assert.deepEqual(episodeOf('Show S01-S03/Season 2/Show S03E04.mkv'), { season: 3, episode: 4 });
+});
+
+test('season and episode download commands select the correct numbered files inside a multi-season root', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'torflix-pack-folders-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const hash = 'c'.repeat(40), source = 'magnet:?xt=urn:btih:' + hash;
+  const files = [video(0, 'Fixture S01-S03/Season 1/01 - One.mkv', 100),
+    video(1, 'Fixture S01-S03/Season 2/01 - Two.mkv', 300), video(2, 'Fixture S01-S03/Season 2/02 - Three.mkv', 200)];
+  const pack = { infoHash: hash, torrent: { name: 'Fixture S01-S03' } };
+  const engine = { add: async () => pack, byInfoHash: () => null, files: () => files, magnetOf: () => source };
+  const offline = new OfflineDownloads({ dataDir: dir, downloadDir: dir, engine, preloader: { claim() {} }, freeBytes: () => 1e9 });
+  const series = { key: 'tv:fixture:2022', title: 'Fixture', kind: 'tv', year: 2022, tvmazeId: 22 };
+  const commands = createCommands({ settings: { settings: { storage: { offlineRetention: 'permanent' } } }, offline,
+    titles: { findCopies: async () => ({ torrents: [{ link: source, infoHash: hash, season: null, episode: null }] }) } }, {});
+  for (const season of [1, 2]) {
+    assert.deepEqual(await commands.downloadOffline({ seasonRequest: { series, season, episodes: [{ number: 1 }] } }), { added: 1, missing: [] });
+  }
+  const pick = { season: 2, episode: 2 };
+  await commands.downloadOffline({ source, infoHash: hash, pick, episode: { ...pick, series: series.title, seriesKey: series.key, year: 2022, tvmazeId: 22 } });
+  assert.deepEqual(offline.items.map((it) => [it.episode.season, it.episode.episode, it.fileIndex]), [[1, 1, 0], [2, 1, 1], [2, 2, 2]]);
+  assert.deepEqual(offline.items.map((it) => [it.episode.year, it.episode.tvmazeId]), [[2022, 22], [2022, 22], [2022, 22]]);
+  const reloaded = new OfflineDownloads({ dataDir: dir, downloadDir: dir, engine });
+  assert.ok(reloaded.items.every((row) => row.episode.tvmazeId === 22 && row.episode.year === 2022));
+  assert.deepEqual(await commands.downloadOffline({ seasonRequest: { series: { ...series, key: 'tvmaze:22' }, season: 1, episodes: [{ number: 1 }] } }),
+    { added: 0, missing: [] }, 'the same episode is already saved under its ranked card key');
 });
 
 test('dated TV remakes keep their own copies, watch records and fallback candidates', async () => {
@@ -116,6 +142,15 @@ test('a long magnet accepted by Search keeps its trackers when the queue reopens
   assert.ok(magnet.length > 2048);
   library.saveQueue({ ...emptyQueue(), items: [item] });
   assert.equal(new Library(dir).loadQueue().items[0].source, magnet);
+  const options = {
+    dataDir: dir, downloadDir: dir, preloader: { claim() {} }, freeBytes: () => 2e9,
+    engine: {
+      add: async () => ({ infoHash: hash, torrent: { name: 'Fixture Film' } }),
+      byInfoHash: () => null, files: () => [video(0, 'Fixture Film.mp4', 40)], magnetOf: () => magnet,
+    },
+  };
+  await new OfflineDownloads(options).add(item);
+  assert.equal(new OfflineDownloads(options).items[0].source, magnet);
 });
 
 test('an episode is found in a pack however its files are named', () => {
