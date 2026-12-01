@@ -18,6 +18,10 @@ BitTorrent connects directly to trackers and peers to find and exchange pieces o
 
 On Android TV, Torflix contacts GitHub at startup to check for a newer release. If an update proceeds, the APK is downloaded from GitHub and installation is handled by Android. GitHub receives ordinary request information.
 
+The optional phone remote serves a local HTTP page from your TV or computer. A single-use code shown on the player pairs a browser or remote app. Paired remotes can see the current title, artwork, watch progress and library titles. They can navigate the app and control playback. When a cover comes into view, the player uses a local thumbnail if available. If **Posters and information** is enabled, it can also fetch a poster already identified in its metadata from TVmaze or Wikimedia. These image hosts receive the player's request. The phone gets the image from the player.
+
+The host stores a hash of each pairing key. The phone browser saves its own key on the device. HTTP traffic is unencrypted, so enable this feature on trusted Wi-Fi. Turning it off closes the listener. “Forget all remotes” invalidates the saved keys.
+
 Video playback, subtitle processing, and FFmpeg audio decoding run on your device. Torflix does not upload your playback history or local files to a Torflix account service. BitTorrent sharing is separate from this and follows your torrent and sharing settings.
 
 The operators of external services control their own logging and privacy practices. Torflix cannot make guarantees about their retention or use of request information.

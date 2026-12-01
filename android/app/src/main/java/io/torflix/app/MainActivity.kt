@@ -32,6 +32,7 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
+import org.json.JSONArray
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.lang.ref.WeakReference
@@ -52,6 +53,22 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
 
         private var current: WeakReference<MainActivity>? = null
 
+        fun phoneCommand(request: JSONObject) {
+            val activity = current?.get() ?: return
+            val command = request.optString("command")
+            if ((command == "playItem" || command == "browse") && PlayerActivity.isInFront()) {
+                activity.afterPlayer = request
+                PlayerActivity.closeFromApp(null)
+                return
+            }
+            val handled = PlayerActivity.phoneCommand(request)
+            if (handled != null || !activity.hasWindowFocus() || Updater.state !is Updater.State.Idle) {
+                Rpc.post("phoneRemoteAck", JSONArray().put(request.optString("id")).put(handled == true))
+            } else {
+                activity.emitToPage("phone-command", request)
+            }
+        }
+
         /** Delivers an event to the page, from anywhere in the app. */
         fun emit(name: String, payload: JSONObject?) {
             Handler(Looper.getMainLooper()).post { current?.get()?.emitToPage(name, payload) }
@@ -59,6 +76,7 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
     }
 
     private val main = Handler(Looper.getMainLooper())
+    private var afterPlayer: JSONObject? = null
     private lateinit var web: WebView
     private lateinit var status: TextView
     private lateinit var update: UpdateScreen
@@ -195,6 +213,8 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
     override fun onResume() {
         super.onResume()
         web.onResume()
+        afterPlayer?.let { if (it.optLong("expires") > System.currentTimeMillis()) emitToPage("phone-command", it) }
+        afterPlayer = null
         Updater.attach(this, this)
     }
 

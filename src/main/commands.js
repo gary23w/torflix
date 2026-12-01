@@ -165,6 +165,9 @@ export function createCommands(ctx, platform) {
       positionSecs: Number(report.positionSecs),
       durationSecs: Number(report.durationSecs),
       ended: report.ended === true,
+      paused: report.paused,
+      hasAudioTracks: report.hasAudioTracks,
+      volume: report.volume,
       seek: report.seek === true,
       firstFrameMs: typeof report.firstFrameMs === 'number' ? report.firstFrameMs : undefined,
       lastSeekMs: typeof report.lastSeekMs === 'number' ? report.lastSeekMs : undefined,
@@ -326,6 +329,10 @@ export function createCommands(ctx, platform) {
   handle('chooseDownloadDir', () => platform.chooseFolder({ title: 'Choose the download folder', create: true }));
   handle('cacheUsage', () => cache.usage());
   handle('shareStatus', () => ctx.share.status());
+  handle('phoneRemoteStatus', () => ctx.phoneRemote.status());
+  handle('phoneRemotePair', () => ctx.phoneRemote.pair());
+  handle('phoneRemoteForget', () => ctx.phoneRemote.forget());
+  handle('phoneRemoteAck', (id, handled) => ctx.phoneRemote.ack(id, handled));
   handle('clearCache', () => cache.clear());
   handle('openDownloadDir', (which) => platform.openPath(which === 'cache' ? cache.downloadDir : downloadDir));
   handle('openLink', async (url) => {

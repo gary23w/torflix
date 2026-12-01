@@ -753,6 +753,34 @@ api.on('open-torrent', (req) => {
 // Android TV: what the TV's player reports, and the remote.
 if (native) api.on('native-player', (ev) => player.handleNative(ev));
 const tv = isTv(api) ? startTv({ api, nav, exit: () => window.tpNative?.exit() }) : null;
+let phoneNavigation = tv;
+api.on('phone-remote-status', (status) => settingsView.setPhoneRemote(status));
+api.on('phone-command', async (request) => {
+  if (!request || request.expires <= Date.now()) return;
+  const { command } = request;
+  let handled = false;
+  try {
+    if (command === 'playItem') {
+      playSource(request.item, { offlineOnly: request.offline, fromStart: !!request.item.completed }).catch(onError);
+      handled = true;
+    } else if (command === 'browse') {
+      nav.go({ view: settings().browse.enabled ? 'browse' : 'search' });
+      handled = true;
+    } else if (request.streamId !== undefined) {
+      if (currentView !== 'player' && (command === 'play' || command === 'playPause') && state.playing?.info.streamId === request.streamId) {
+        nav.go({ view: 'player' });
+        handled = await player.phoneCommand({ ...request, command: 'play' });
+      } else handled = await player.phoneCommand(request);
+    } else {
+      phoneNavigation ??= startTv({ api, nav, phoneOnly: true });
+      handled = phoneNavigation.command(command);
+    }
+  } catch (error) {
+    onError(error);
+  } finally {
+    api.phoneRemoteAck(request.id, handled).catch(() => {});
+  }
+});
 
 // ----- keyboard, mouse, drag and drop -----
 

@@ -67,6 +67,11 @@ async function main() {
    */
   let waiting = [];
   const send = (name, payload) => {
+    if (name === 'phone-command') {
+      // The WebView is paused while the native player is in front.
+      console.log('TORFLIX_REMOTE ' + JSON.stringify(payload));
+      return;
+    }
     const message = `data: ${JSON.stringify(toWire({ name, payload }))}\n\n`;
     if (clients.size === 0) {
       waiting.push(message);
@@ -82,6 +87,7 @@ async function main() {
     send,
     version: process.env.TORFLIX_VERSION ?? '0.0.0',
     platform: 'android-tv',
+    phoneAssets: path.join(SERVED.renderer, 'phone'),
     share: {
       // The box's name as its owner set it (NodeBackend), else its model.
       deviceName: process.env.TORFLIX_DEVICE_NAME || 'Android TV',

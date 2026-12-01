@@ -64,6 +64,12 @@ export class SettingsView {
     this.render();
   }
 
+  setPhoneRemote(status) {
+    if (!status || status.revision < (this.phoneRemote?.revision ?? 0)) return;
+    this.phoneRemote = status;
+    this.render();
+  }
+
   async refresh() {
     const request = ++this.refreshRequest;
     const before = this.view;
@@ -71,6 +77,7 @@ export class SettingsView {
       const [view, info] = await Promise.all([this.api.getSettings(), this.info ?? this.api.appInfo()]);
       if (request !== this.refreshRequest) return;
       this.info = info;
+      this.api.phoneRemoteStatus?.().then((status) => this.setPhoneRemote(status)).catch(this.onError);
       const currentRead = view.revision === undefined ? this.view === before : view.revision >= (this.view?.revision ?? -1);
       if (currentRead) this.view = view;
       this.render();
@@ -362,6 +369,21 @@ export class SettingsView {
           toggle('search.preloadTopResult', 'Preload the best pick', 'Fetch the start of the best search result, and of the title opened on Browse, so Play starts at once. Uses your connection for videos you may not watch; never uploaded, deleted if unused.', s.search.preloadTopResult, (v) => this.update({ search: { preloadTopResult: v } })),
           toggle('search.prefetchResults', 'Fetch details and pictures from results', 'Joins the swarms of the results on screen for their file lists and a picture from inside each torrent. Posters from TVmaze and Wikipedia show either way.', s.search.prefetchResults, (v) => this.update({ search: { prefetchResults: v } })),
           number('search.resultsPerSearch', 'Results per search', null, s.search.resultsPerSearch, { min: 10, max: 500, onchange: (v) => this.update({ search: { resultsPerSearch: v } }) }),
+        ),
+        this.api.phoneRemotePair && section('Phone remote',
+          toggle('network.phoneRemote', 'Allow a paired phone to control Torflix',
+            'Open the remote in a phone browser on the same trusted Wi-Fi. The connection uses local HTTP.',
+            s.network.phoneRemote, (v) => this.update({ network: { phoneRemote: v } })),
+          s.network.phoneRemote && this.phoneRemote?.error ? h('p.notice', null, this.phoneRemote.error) : null,
+          s.network.phoneRemote && this.phoneRemote?.running ? [
+            h('p.settings-help', null, this.phoneRemote.urls.length ? 'Open this address on your phone' : 'Connect this player to Wi-Fi to pair a phone.'),
+            this.phoneRemote.urls.map((url) => h('p.settings-help', null, h('code', null, url))),
+            h('div.path-row', null,
+              h('button.btn.secondary.small', { type: 'button', id: 'phone-pair', onclick: () => this.api.phoneRemotePair().then((s) => this.setPhoneRemote(s)).catch(this.onError) }, 'Get pairing code'),
+              this.phoneRemote.pairing ? h('strong', { role: 'status' }, this.phoneRemote.pairing.code + ' · valid for five minutes') : null),
+            h('p.settings-help', null, `${this.phoneRemote.count} paired ${this.phoneRemote.count === 1 ? 'remote' : 'remotes'}`),
+            this.phoneRemote.count ? h('button.btn.secondary.small', { type: 'button', id: 'phone-forget', onclick: () => this.api.phoneRemoteForget().then((s) => this.setPhoneRemote(s)).catch(this.onError) }, 'Forget all remotes') : null,
+          ] : null,
         ),
         section(
           'Share to TVs',

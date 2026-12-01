@@ -646,6 +646,43 @@ export class Player {
 
   // ----- playback -----
 
+  async phoneCommand({ command, streamId, seconds, volume }) {
+    if (!this.active || this.info?.streamId !== streamId) return false;
+    if (this.native) {
+      // The native activity handles its own controls while open. Here the TV is
+      // on the catalogue or the resume screen with an existing stream.
+      if (command === 'play' || command === 'playPause') return !this.nativeOpen && this.resumeNative();
+      return command === 'pause' && !this.nativeOpen;
+    }
+    if (command === 'play' || command === 'playPause') {
+      if (this.viewHidden) return false;
+      if (!this.resume.hidden) this.resumeFrom(this.pendingResume);
+      else if (this.video.paused || this.video.ended) await this.video.play();
+      else if (command === 'playPause') this.video.pause();
+    } else if (command === 'pause') {
+      this.wasPlayingBeforeHide = false;
+      this.video.pause();
+    } else if (command === 'setVolume') {
+      this.setVolume(volume);
+    } else if (command === 'volumeUp' || command === 'volumeDown') {
+      this.setVolume((this.muted ? 0 : this.volume) + (command === 'volumeUp' ? 0.1 : -0.1));
+    } else if (command === 'audioTracks' || command === 'subtitles') {
+      if (this.viewHidden) return false;
+      const control = command === 'audioTracks' ? 'Audio tracks' : 'Subtitles';
+      const trigger = this.controlsRow.querySelector(`[data-player-control="${control}"]`);
+      if (!trigger) return false;
+      this.showControls(true);
+      if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+    } else {
+      if (!this.duration) return false;
+      if (command === 'seek') this.scrubTo(Math.min(1, seconds / this.duration), true);
+      else if (command === 'rewind10' || command === 'forward10') this.skip(command === 'rewind10' ? -10 : 10);
+      else return false;
+    }
+    this.report();
+    return true;
+  }
+
   togglePlay() {
     if (!this.active) return;
     if (this.viewHidden) {
@@ -830,6 +867,9 @@ export class Player {
         positionSecs: this.video.currentTime,
         durationSecs: this.duration,
         ended: extra.ended === true,
+        paused: this.video.paused || this.video.ended,
+        hasAudioTracks: Boolean(this.audioInfo?.tracks?.length),
+        volume: this.muted ? 0 : this.volume,
         seek: extra.seek === true,
         firstFrameMs: this.firstFrameMs ?? undefined,
         lastSeekMs: this.lastSeekMs ?? undefined,

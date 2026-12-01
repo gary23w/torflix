@@ -66,6 +66,7 @@ export function defaultSettings() {
       vpnHintDismissed: false,
       // Share to TVs (share.js): a media server VLC on an Apple TV finds on this network.
       shareOnLan: false,
+      phoneRemote: false,
     },
     browse: {
       enabled: true,
@@ -151,6 +152,7 @@ export function problems(s) {
   }
   if (!isBool(s.network.vpnHintDismissed)) push('network.vpnHintDismissed', 'On or off.');
   if (!isBool(s.network.shareOnLan)) push('network.shareOnLan', 'On or off.');
+  if (!isBool(s.network.phoneRemote)) push('network.phoneRemote', 'On or off.');
   if (!isBool(s.browse.enabled)) push('browse.enabled', 'On or off.');
   if (!isBool(s.browse.fetchInfo)) push('browse.fetchInfo', 'On or off.');
   if (!(typeof s.browse.region === 'string' && /^[A-Z]{2}$/.test(s.browse.region))) push('browse.region', 'Use a two-letter country code, for example US or GB.');
