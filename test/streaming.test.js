@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Selections } from 'webtorrent/lib/selections.js';
 import TorrentFile from 'webtorrent/lib/file.js';
+import Torrent from 'webtorrent/lib/torrent.js';
 import { addFocus, removeFocus, MovingFocus, FOCUS_PRIORITY } from '../src/main/pieces.js';
 import { ResumeStore } from '../src/main/resume.js';
 import { Streams } from '../src/main/streams.js';
@@ -23,17 +24,16 @@ function fakeTorrent({ pieces = 100, pieceLength = 1024 * 1024, have = [] } = {}
     pieces: new Array(pieces).fill(null),
     bitfield: { get: (i) => bits.has(i), buffer: new Uint8Array(Math.ceil(pieces / 8)) },
     _selections: new Selections(),
+    select: Torrent.prototype.select,
+    _select: Torrent.prototype._select,
+    _deselect: Torrent.prototype._deselect,
+    _debug() {},
     critical: [],
     updates: 0,
   };
   t.critical = (a, b) => t.criticalCalls.push([a, b]);
   t.criticalCalls = [];
   t._updateSelections = () => (t.updates += 1);
-  // What `torrent.select()` does: merged into other plain selections, then sorted by priority.
-  t.select = (from, to, priority) => {
-    t._selections.insert({ from, to, offset: 0, priority, isStreamSelection: false });
-    t._selections.sort((a, b) => b.priority - a.priority);
-  };
   t.have = (i) => bits.add(i);
   return t;
 }
