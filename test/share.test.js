@@ -181,7 +181,7 @@ test('the media server: description, folders, series by season, and a relayed vi
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-share-'));
   const streamServer = await fakeStreamServer();
   const s = services(streamServer.address().port);
-  const share = new ShareServer({ dataDir, settings: { settings: { network: { shareOnLan: true }, browse: { enabled: true } } }, ...s, version: '9.9.9', deviceName: 'Test box' });
+  const share = new ShareServer({ dataDir, settings: { settings: { network: { shareOnLan: true }, browse: { enabled: true } } }, ...s, version: '9.9.9', deviceName: 'Test box', resolveNetworks: async () => [] });
   t.after(async () => {
     await share.close();
     streamServer.close();
@@ -246,7 +246,7 @@ test('the media server: description, folders, series by season, and a relayed vi
 test('the same identity across restarts', async (t) => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-share-'));
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-  const make = () => new ShareServer({ dataDir, settings: { settings: { network: { shareOnLan: true }, browse: { enabled: false } } }, ...services(1), deviceName: 'Box' });
+  const make = () => new ShareServer({ dataDir, settings: { settings: { network: { shareOnLan: true }, browse: { enabled: false } } }, ...services(1), deviceName: 'Box', resolveNetworks: async () => [] });
   const describe = async (share) => {
     await share.apply();
     const { port } = await share.status();

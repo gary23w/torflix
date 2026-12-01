@@ -220,7 +220,7 @@ const isLoopback = (remote) => /^127\./.test(plainAddress(remote)) || remote ===
  * The networks to share on. Android 11 and later refuse the interface list to apps, so then
  * the address the system would send to the SSDP group from stands in, as a /16.
  */
-async function currentNetworks() {
+export async function currentNetworks() {
   try {
     const list = lanNetworks(os.networkInterfaces());
     if (list.length > 0) return list;
@@ -343,9 +343,9 @@ export class ShareServer extends EventEmitter {
    * @param {string} [opts.iconPath] a PNG for players' server lists
    * @param {(on: boolean) => void} [opts.onMulticast] the platform must let multicast in (Android Wi-Fi)
    */
-  constructor({ dataDir, settings, library, browse, titles, streams, version = '0', deviceName = null, iconPath = null, onMulticast = null }) {
+  constructor({ dataDir, settings, library, browse, titles, streams, version = '0', deviceName = null, iconPath = null, onMulticast = null, resolveNetworks = currentNetworks }) {
     super();
-    Object.assign(this, { dataDir, settings, library, browse, titles, streams, version, iconPath, onMulticast });
+    Object.assign(this, { dataDir, settings, library, browse, titles, streams, version, iconPath, onMulticast, resolveNetworks });
     this.name = `Torflix on ${String(deviceName || os.hostname() || 'this device').slice(0, 60)}`;
     this.serverHeader = `${os.type()}/${os.release()} UPnP/1.0 Torflix/${version}`;
     this.http = null;
@@ -404,7 +404,7 @@ export class ShareServer extends EventEmitter {
     this.error = null;
     this.uuid ??= await this.#identity();
     this.icon ??= await this.#loadIcon();
-    this.networks = await currentNetworks();
+    this.networks = await this.resolveNetworks();
     await this.#listen();
     try {
       await this.#ssdp();
@@ -548,7 +548,7 @@ export class ShareServer extends EventEmitter {
   /** Networks come and go (Wi-Fi reconnects): looks again, then announces itself again. */
   async #refresh() {
     if (!this.http) return;
-    this.networks = await currentNetworks();
+    this.networks = await this.resolveNetworks();
     if (this.udp) this.#join();
     this.#announce(true);
   }
@@ -832,7 +832,7 @@ export class ShareServer extends EventEmitter {
     const target = await this.#target(id);
     if (!target) throw Object.assign(new Error('No such video.'), { kind: 'notFound' });
     // From the start: a TV's player keeps its own place.
-    const info = await this.streams.start({ ...target, bytes: null, positionSecs: 0 });
+    const info = await this.streams.start({ ...target, bytes: null, positionSecs: 0, externalPlayer: true });
     this.current = { id, streamId: info.streamId, url: info.url, name: info.fileName };
     console.log(`[share] playing ${info.fileName} for a player on the network`);
     return this.current;

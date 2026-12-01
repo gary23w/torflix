@@ -5,9 +5,10 @@
 // and the page scrolls as a TV app's does (see `reveal`); OK presses the focused control as
 // Enter does, and the remote's Back key (sent by the app as a `tv-back` event) closes what is
 // open, then goes back a page, then leaves the app. Open menus hold focus while they are open.
-// Nothing here runs on the desktop.
+// A paired phone can use the same focus movement on the desktop.
 
 import { toast } from './toast.js';
+import { prefersReducedMotion } from './dom.js';
 
 const DIRECTIONS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
 /** A second Back on the first page within this long leaves the app. */
@@ -75,9 +76,11 @@ export function pickNext(from, candidates, dir) {
  * Starts remote control. `nav` is the app's history; `exit` leaves the app (Back on the first
  * page). Returns `ensureFocus()`, for the app to call once its first page is shown.
  */
-export function startTv({ api, nav, exit }) {
-  document.documentElement.classList.add('tv');
-  document.body.classList.add('tv');
+export function startTv({ api, nav, exit, phoneOnly = false }) {
+  if (!phoneOnly) {
+    document.documentElement.classList.add('tv');
+    document.body.classList.add('tv');
+  }
   /** The last control focused anywhere, to find its stand-in when a redraw replaces it. */
   let last = null;
   /** When Back was last pressed on the first page (a second press soon after leaves). */
@@ -87,7 +90,7 @@ export function startTv({ api, nav, exit }) {
   /** The control last focused in each row of cards or set of buttons (see `entryPoint`). */
   const groupMemory = new WeakMap();
 
-  window.addEventListener(
+  if (!phoneOnly) window.addEventListener(
     'keydown',
     (e) => {
       // OK or an arrow just after a redraw took the control away: focus comes back, and OK
@@ -138,14 +141,14 @@ export function startTv({ api, nav, exit }) {
   // search rows as results stream in), and a redraw that replaces the focused control leaves
   // the remote on nothing. Older WebViews announce that with a focusout; newer ones are caught
   // at the next key press.
-  document.addEventListener('focusout', (e) => {
+  if (!phoneOnly) document.addEventListener('focusout', (e) => {
     if (!e.relatedTarget) setTimeout(recover, 0);
   });
 
   // While a text field has focus, the TV's on-screen keyboard stays up and takes the remote's
   // keys (OK would send the search again). Once a form is sent, focus moves to its button,
   // which closes the keyboard and leaves the remote on the page.
-  document.addEventListener(
+  if (!phoneOnly) document.addEventListener(
     'submit',
     (e) => {
       const active = document.activeElement;
@@ -157,8 +160,11 @@ export function startTv({ api, nav, exit }) {
     true,
   );
 
-  api.on('tv-back', () => back());
-  nav.on('change', () => setTimeout(ensureFocus, 0));
+  if (!phoneOnly) api.on('tv-back', () => back());
+  if (!phoneOnly) nav.on('change', () => {
+    backAtRoot = 0;
+    setTimeout(ensureFocus, 0);
+  });
 
   function move(dir) {
     const scope = overlay() ?? document.body;
@@ -210,7 +216,7 @@ export function startTv({ api, nav, exit }) {
     return focusables(group)[0] ?? next;
   }
 
-  function back() {
+  function back(allowExit = true) {
     const open = openState();
     if (open) {
       // Menus and the Up next card close on Escape.
@@ -226,6 +232,7 @@ export function startTv({ api, nav, exit }) {
     const active = document.activeElement;
     if (active instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) active.blur();
     if (nav.canBack) return nav.back();
+    if (!allowExit) return;
     // Leaving stops the engine and whatever it was streaming: one Back too many must not do it.
     if (Date.now() - backAtRoot < LEAVE_WINDOW_MS) return exit();
     backAtRoot = Date.now();
@@ -302,7 +309,17 @@ export function startTv({ api, nav, exit }) {
     else if (scope !== document.body) focusFirst(document.body);
   }
 
-  return { ensureFocus };
+  function command(action) {
+    if (action === 'back') { back(false); return true; }
+    if (Object.values(DIRECTIONS).includes(action)) { move(action); return true; }
+    if (action !== 'select') return false;
+    if (lost() && !recover()) { ensureFocus(); return true; }
+    const active = document.activeElement;
+    if (!active || active === document.body || active.closest('[data-view="settings"], [data-key="settings"]')) return false;
+    active.click();
+    return true;
+  }
+  return { ensureFocus, command };
 }
 
 function focus(el) {
@@ -330,7 +347,8 @@ function reveal(el) {
   const row = el.closest('.poster-row');
   if (row) {
     const pad = parseFloat(getComputedStyle(row).paddingLeft) || 0;
-    glide(row, 'scrollLeft', row.scrollLeft + (el.getBoundingClientRect().left - row.getBoundingClientRect().left) - pad);
+    // The row is the cards' offset parent. Their layout position is stable while focus scales them.
+    glide(row, 'scrollLeft', el.offsetLeft - pad);
     const section = row.closest('.browse-row, .title-section') ?? row;
     // The first row stays under the hero, as it opened.
     const top = topWithin(section, view);
@@ -358,15 +376,23 @@ function glide(el, prop, target) {
   const to = Math.round(Math.max(0, Math.min(target, max)));
   const from = el[prop];
   const running = glides.get(el);
-  if (running) cancelAnimationFrame(running[prop] ?? 0);
-  if (Math.abs(to - from) <= 1) return;
+  if (running?.to === to && !prefersReducedMotion()) return;
+  if (running) cancelAnimationFrame(running.frame);
+  if (prefersReducedMotion() || Math.abs(to - from) <= 1) {
+    glides.delete(el);
+    if (from !== to) el[prop] = to;
+    return;
+  }
   const start = performance.now();
+  const animation = { to, frame: 0 };
   const step = (now) => {
-    const t = Math.min(1, (now - start) / GLIDE_MS);
+    const t = prefersReducedMotion() ? 1 : Math.min(1, Math.max(0, (now - start) / GLIDE_MS));
     el[prop] = from + (to - from) * (1 - (1 - t) ** 3);
-    if (t < 1) glides.set(el, { ...glides.get(el), [prop]: requestAnimationFrame(step) });
+    if (t < 1) animation.frame = requestAnimationFrame(step);
+    else glides.delete(el);
   };
-  glides.set(el, { ...running, [prop]: requestAnimationFrame(step) });
+  animation.frame = requestAnimationFrame(step);
+  glides.set(el, animation);
 }
 
 /** What makes a redrawn control the same one: its kind, its label, and its rail key if any. */

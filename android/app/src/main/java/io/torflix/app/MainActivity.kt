@@ -266,6 +266,16 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
 
     /** `window.tpNative`. Called on a WebView thread; everything runs on the main thread. */
     private inner class NativeBridge {
+        @JavascriptInterface
+        fun storageVolumes(): String {
+            val bridge = NodeBackend.bridge
+            return DownloadVolumes.snapshot(applicationContext, bridge?.volumeId, bridge?.downloadDirectory)
+        }
+
+        @JavascriptInterface
+        fun selectStorageVolume(id: String): Boolean = DownloadVolumes.select(applicationContext, id)
+
+
         /** Play was pressed: the TV's player opens now and waits for the stream (`play`). */
         @JavascriptInterface
         fun prepare(spec: String) {
@@ -314,6 +324,7 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
         }
         request.put("pending", true)
         request.put("pressedAt", SystemClock.elapsedRealtime())
+        PlayerActivity.expectPreparation(request.optInt("playId", -1))
         startPlayer(request)
     }
 

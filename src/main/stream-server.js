@@ -8,6 +8,7 @@
 
 import http from 'node:http';
 import crypto from 'node:crypto';
+import { once } from 'node:events';
 import { extensionOf, mimeOf } from '../shared/files.js';
 import { MovingFocus } from './pieces.js';
 
@@ -17,6 +18,26 @@ const INTERNAL_FOCUS_PRIORITY = 2;
 const MAX_PENDING_PER_STREAM = 6;
 /** Readers inside the app (ffprobe, the audio converter) get their own allowance. */
 const MAX_PENDING_INTERNAL = 4;
+const MAX_READ_BYTES = 1024 * 1024;
+
+// WebTorrent's file iterator selects the entire requested range, including an open-ended
+// request to the end of a film. Read verified pieces within the player's moving focus.
+async function readBlock(file, position, end, signal) {
+  const torrent = file._torrent;
+  const absolute = file.offset + position;
+  const piece = Math.floor(absolute / torrent.pieceLength);
+  while (!torrent.bitfield.get(piece)) await once(torrent, 'verified', { signal });
+  signal.throwIfAborted();
+  const offset = absolute % torrent.pieceLength;
+  const length = Math.min(end - position + 1, torrent.pieceLength - offset, MAX_READ_BYTES);
+  return new Promise((resolve, reject) => {
+    torrent.store.get(piece, { offset, length }, (error, bytes) => {
+      if (error) reject(error);
+      else if (bytes?.length !== length) reject(new Error('Could not read the requested bytes from the torrent.'));
+      else resolve(bytes);
+    });
+  });
+}
 
 /** Content types Chromium accepts for `<video>`; Matroska plays through the WebM demuxer. */
 function contentType(path) {
@@ -181,8 +202,8 @@ export class StreamServer {
     if (req.method === 'HEAD' || length === 0) return res.end();
 
     const pending = internal ? stream.internal : stream.pending;
+    const requestNumber = internal ? null : ++stream.requests;
     if (!internal) {
-      stream.requests += 1;
       stream.lastRequestAt = Date.now();
       stream.positionBytes = start;
     }
@@ -200,48 +221,35 @@ export class StreamServer {
     if (this.debug) console.log(`${tag} requested`);
     // The player waits on these bytes: their pieces go first. Readers inside the app come next.
     const focus = new MovingFocus(file, internal ? INTERNAL_FOCUS_PRIORITY : undefined);
-    focus.moveTo(start);
-    let closed = false;
-    res.on('close', () => {
-      closed = true;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const cancel = () => {
+      controller.abort();
+      focus.clear();
       pending.delete(res);
-    });
-
-    const source = file[Symbol.asyncIterator]({ start, end });
-    const iterator = typeof source.next === 'function' ? source : source[Symbol.asyncIterator]();
-    let first = true;
+    };
+    res.once('close', cancel);
     try {
-      for (;;) {
-        const { value, done } = await iterator.next();
-        if (done || closed) break;
-        if (first) {
-          first = false;
+      while (start + sent <= end && !signal.aborted) {
+        focus.moveTo(start + sent);
+        const value = await readBlock(file, start + sent, end, signal);
+        if (signal.aborted) break;
+        if (sent === 0) {
           if (!internal) stream.firstByteMs = Date.now() - t0;
           if (this.debug) console.log(`${tag} first byte after ${Date.now() - t0} ms`);
         }
         sent += value.length;
-        focus.moveTo(start + sent);
-        if (!res.write(value)) {
-          await new Promise((resolve) => {
-            const onDrain = () => {
-              res.removeListener('close', onClose);
-              resolve();
-            };
-            const onClose = () => {
-              res.removeListener('drain', onDrain);
-              resolve();
-            };
-            res.once('drain', onDrain);
-            res.once('close', onClose);
-          });
-        }
+        if (requestNumber === stream.requests) stream.positionBytes = start + sent;
+        if (!res.write(value)) await once(res, 'drain', { signal });
       }
+      if (!signal.aborted) res.end();
+    } catch (error) {
+      if (!signal.aborted) throw error;
     } finally {
-      if (typeof iterator.return === 'function') iterator.return().catch?.(() => {});
+      res.removeListener('close', cancel);
       focus.clear();
       pending.delete(res);
-      if (!closed) res.end();
-      if (this.debug) console.log(`${tag} ${closed ? 'closed by the reader' : 'finished'} after ${Date.now() - t0} ms, ${(sent / 1048576).toFixed(1)} MiB sent`);
+      if (this.debug) console.log(`${tag} ${signal.aborted ? 'closed by the reader' : 'finished'} after ${Date.now() - t0} ms, ${(sent / 1048576).toFixed(1)} MiB sent`);
     }
   }
 
