@@ -343,9 +343,9 @@ export class ShareServer extends EventEmitter {
    * @param {string} [opts.iconPath] a PNG for players' server lists
    * @param {(on: boolean) => void} [opts.onMulticast] the platform must let multicast in (Android Wi-Fi)
    */
-  constructor({ dataDir, settings, library, browse, titles, streams, version = '0', deviceName = null, iconPath = null, onMulticast = null }) {
+  constructor({ dataDir, settings, library, browse, titles, streams, version = '0', deviceName = null, iconPath = null, onMulticast = null, resolveNetworks = currentNetworks }) {
     super();
-    Object.assign(this, { dataDir, settings, library, browse, titles, streams, version, iconPath, onMulticast });
+    Object.assign(this, { dataDir, settings, library, browse, titles, streams, version, iconPath, onMulticast, resolveNetworks });
     this.name = `Torflix on ${String(deviceName || os.hostname() || 'this device').slice(0, 60)}`;
     this.serverHeader = `${os.type()}/${os.release()} UPnP/1.0 Torflix/${version}`;
     this.http = null;
@@ -404,7 +404,7 @@ export class ShareServer extends EventEmitter {
     this.error = null;
     this.uuid ??= await this.#identity();
     this.icon ??= await this.#loadIcon();
-    this.networks = await currentNetworks();
+    this.networks = await this.resolveNetworks();
     await this.#listen();
     try {
       await this.#ssdp();
@@ -548,7 +548,7 @@ export class ShareServer extends EventEmitter {
   /** Networks come and go (Wi-Fi reconnects): looks again, then announces itself again. */
   async #refresh() {
     if (!this.http) return;
-    this.networks = await currentNetworks();
+    this.networks = await this.resolveNetworks();
     if (this.udp) this.#join();
     this.#announce(true);
   }
