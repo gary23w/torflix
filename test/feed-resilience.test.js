@@ -9,10 +9,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Browse } from '../src/main/browse.js';
 import { Metadata } from '../src/main/metadata.js';
+import { SearchService } from '../src/main/search.js';
 import { parseQuality } from '../src/shared/quality.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-feed-'));
@@ -140,6 +141,74 @@ test('off screen it does not ask again, and does as soon as it is shown', async 
   const [view] = await pushed;
   assert.ok(ids(view).includes('top-films'));
   browse.setVisible(false);
+});
+
+test('disabled Browse skips cached retries and suppresses an outstanding refresh', async () => {
+  const state = { up: false };
+  const browse = makeBrowse(tmp(), state);
+  await browse.rows();
+  clearTimeout(browse.retryTimer);
+  browse.retryTimer = null;
+  browse.settings.settings.browse.enabled = false;
+  const previous = state.calls;
+  const pushes = [];
+  browse.on('rows', (view) => pushes.push(view));
+  browse.setVisible(true);
+  assert.equal((await browse.rows({ refresh: true })).disabled, true);
+  assert.equal(state.calls, previous);
+  const pending = Promise.withResolvers();
+  browse.search.quick = () => pending.promise;
+  browse.settings.settings.browse.enabled = true;
+  browse.setVisible(true);
+  const outstanding = browse.building;
+  assert.ok(outstanding);
+  browse.settings.settings.browse.enabled = false;
+  pending.resolve(index);
+  await outstanding;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(pushes, []);
+  assert.equal((await browse.rows()).disabled, true);
+});
+
+test('the previous Browse cache separates remakes even while the index is offline', async () => {
+  const dir = tmp();
+  const hits = ['Fixture.Show.1998.S01E01.WEB', 'Fixture.Show.2022.S01E01.WEB'].map((title, i) => result(title, 2 - i));
+  const group = { key: 'tv:fixtureshow', kind: 'tv', title: 'Fixture Show', year: 1998,
+    seeders: 3, torrents: hits, best: hits[0], meta: { source: 'tvmaze', sourceId: 1, year: 1998, v: 1 } };
+  fs.writeFileSync(path.join(dir, 'browse-cache.json'), JSON.stringify({ fetchedAt: Date.now(), error: null, hero: group,
+    rows: [{ id: 'top-series', title: 'TV', items: [group] }] }));
+  const state = { up: false, calls: 0 };
+  const browse = makeBrowse(dir, state);
+  const view = await browse.rows();
+  assert.equal(state.calls, 0);
+  assert.deepEqual(view.rows[0].items.map((t) => [t.key, t.torrents.length, t.meta?.sourceId]), [
+    ['tv:fixtureshow:1998', 1, 1], ['tv:fixtureshow:2022', 1, undefined],
+  ]);
+});
+
+test('switching off Browse cancels its queued provider requests and keeps independent searches usable', async () => {
+  const settings = Object.assign(new EventEmitter(), { settings: { browse: { enabled: true, fetchInfo: false },
+    search: { hideAdult: true, resultsPerSearch: 100 } } });
+  const first = Promise.withResolvers();
+  const queries = [];
+  const source = { id: 'fixture', host: 'fixture.invalid', name: 'Fixture', gapMs: 25, search: async ({ query, signal }) => {
+    queries.push(query);
+    if (queries.length === 1) {
+      first.resolve();
+      await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+    }
+    return [];
+  } };
+  const search = new SearchService({ settings, sources: [source] });
+  const browse = new Browse({ dataDir: tmp(), settings, search, metadata: {} });
+  const opening = browse.rows();
+  await first.promise;
+  const separate = search.quick('independent title');
+  settings.settings.browse.enabled = false;
+  settings.emit('change');
+  assert.equal((await opening).disabled, true);
+  assert.deepEqual((await separate).results, []);
+  assert.deepEqual(queries, ['1080p', 'independent title']);
 });
 
 test('the metadata service failing mid-answer is "could not be reached", not "another format"', async () => {

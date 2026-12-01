@@ -7,6 +7,9 @@
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { JsonStore } from './store.js';
+import { MAX_TORRENT_LINK_LENGTH } from '../shared/files.js';
+import { watchedRelease } from '../shared/copies.js';
+import { seriesKey } from '../shared/release.js';
 
 export const QUEUE_VERSION = 2;
 /** A position this close to either end is not worth resuming. */
@@ -25,15 +28,15 @@ export function emptyQueue() {
 }
 
 /** Checks a queue sent by the UI; returns the cleaned queue or throws. */
-export function validateQueue(q) {
+export function validateQueue(q, maxItems = MAX_QUEUE_ITEMS) {
   if (q === null || typeof q !== 'object' || !Array.isArray(q.items)) throw new Error('Not a queue.');
-  if (q.items.length > MAX_QUEUE_ITEMS) throw new Error('The queue is too long.');
+  if (q.items.length > maxItems) throw new Error('The queue is too long.');
   const ids = new Set();
   const items = q.items.map((it) => {
     if (it === null || typeof it !== 'object') throw new Error('Bad queue item.');
     if (!isStr(it.id, 64) || !ID_RE.test(it.id) || ids.has(it.id)) throw new Error('Bad queue item id.');
     ids.add(it.id);
-    if (!isStr(it.source) || it.source.length === 0) throw new Error('Bad queue item source.');
+    if (!isStr(it.source, MAX_TORRENT_LINK_LENGTH) || it.source.length === 0) throw new Error('Bad queue item source.');
     if (!(it.infoHash === null || (isStr(it.infoHash, 40) && HASH_RE.test(it.infoHash)))) throw new Error('Bad info hash.');
     if (!(it.fileIndex === null || (Number.isInteger(it.fileIndex) && it.fileIndex >= 0))) throw new Error('Bad file index.');
     if (!isStr(it.title, 1024)) throw new Error('Bad title.');
@@ -88,8 +91,8 @@ export class Library extends EventEmitter {
 
   saveQueue(q) {
     const clean = validateQueue(q);
+    this.queueStore.saveSync(clean);
     this.queue = clean;
-    this.queueStore.save(clean);
     this.emit('queue-changed', clean);
     return clean;
   }
@@ -115,16 +118,22 @@ export class Library extends EventEmitter {
   }
 
   /** Records that a file was opened; keeps its progress. */
-  opened({ infoHash, fileIndex, source, title, torrentName, sizeBytes }) {
+  opened({ infoHash, fileIndex, source, title, torrentName, filePath, episode, sizeBytes }) {
     const key = Library.key(infoHash, fileIndex);
     const now = Math.floor(Date.now() / 1000);
     const prev = this.items[key];
+    const release = watchedRelease({ title, torrentName, filePath, episode: episode ?? prev?.episode });
     this.items[key] = {
       infoHash,
       fileIndex,
       source,
       title,
       torrentName,
+      ...(release?.kind === 'tv' && Number.isInteger(release.episode) ? {
+        episode: { series: release.title, seriesKey: release.seriesKey ?? seriesKey(release.title, release.year),
+          ...(Number.isInteger(release.tvmazeId) ? { tvmazeId: release.tvmazeId } : {}),
+          year: release.year, season: release.season, episode: release.episode },
+      } : {}),
       sizeBytes: sizeBytes ?? prev?.sizeBytes ?? null,
       positionSecs: prev?.positionSecs ?? 0,
       durationSecs: prev?.durationSecs ?? null,

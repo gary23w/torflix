@@ -31,7 +31,7 @@ object NodeBackend {
     private const val KEPT_LINES = 12
 
     /** Where the page and its commands are served, and the token every request must carry. */
-    data class Bridge(val port: Int, val token: String) {
+    data class Bridge(val port: Int, val token: String, val volumeId: String, val downloadDirectory: File) {
         val origin get() = "http://127.0.0.1:$port"
     }
 
@@ -48,10 +48,12 @@ object NodeBackend {
     private val listeners = CopyOnWriteArraySet<Listener>()
     private val lastLines = ArrayDeque<String>()
     private var process: Process? = null
+    private var sessionVolume: DownloadVolumes.Target? = null
     /** Held while sharing to TVs: without it Android drops the players' searches on Wi-Fi. */
     private var multicastLock: WifiManager.MulticastLock? = null
     private var starting = false
     private var stopping = false
+    private var generation = 0L
     private var restarts = 0
 
     fun addListener(listener: Listener) {
@@ -70,7 +72,8 @@ object NodeBackend {
         starting = true
         stopping = false
         val app = context.applicationContext
-        thread(name = "torflix-node-start") { launch(app) }
+        val run = ++generation
+        thread(name = "torflix-node-start") { launch(app, run) }
     }
 
     /** Starts again after it gave up (the viewer pressed OK on the error). */
@@ -83,27 +86,30 @@ object NodeBackend {
     /** Stops the engine; it shuts down cleanly on SIGTERM. */
     @Synchronized
     fun stop() {
+        generation++
+        starting = false
         stopping = true
+        sessionVolume = null
         bridge = null
         process?.destroy()
         process = null
         multicast(null, false)
     }
 
-    private fun launch(app: Context) {
+    private fun launch(app: Context, run: Long) {
         try {
             val node = File(app.applicationInfo.nativeLibraryDir, "libnode.so")
             if (!node.canExecute()) {
-                return fail(app.getString(R.string.no_engine, Build.SUPPORTED_ABIS.joinToString()))
+                return fail(run, app.getString(R.string.no_engine, Build.SUPPORTED_ABIS.joinToString()))
             }
             val root = unpack(app)
             val token = randomHex(16)
-            val downloads = File(app.getExternalFilesDir(null) ?: File(app.filesDir, "downloads"), "Torflix")
+            val downloads = DownloadVolumes.forLaunch(app, synchronized(this) { sessionVolume })
             val builder = ProcessBuilder(node.path, File(root, "backend.mjs").path).directory(root)
             builder.environment().apply {
                 put("TORFLIX_TOKEN", token)
                 put("TORFLIX_DATA", File(app.filesDir, "data").path)
-                put("TORFLIX_DOWNLOADS", downloads.path)
+                put("TORFLIX_DOWNLOADS", downloads.directory.path)
                 put("TORFLIX_STATIC", root.path)
                 put("UV_THREADPOOL_SIZE", "16")
                 put("HOME", app.filesDir.path)
@@ -113,34 +119,40 @@ object NodeBackend {
                 // Test builds log every stream request and peer to logcat.
                 if (BuildConfig.DEBUG) put("TORRENTPLAYER_DEBUG", "1")
             }
-            val p = builder.start()
-            synchronized(this) {
-                process = p
-                starting = false
+            val p = synchronized(this) {
+                if (generation != run) return
+                builder.start().also {
+                    process = it
+                    sessionVolume = downloads
+                    starting = false
+                }
             }
             Log.i(TAG, "started ${node.path}")
             read(p.errorStream) { line -> keep(line); Log.w(TAG, line) }
             read(p.inputStream) { line ->
                 if (line.startsWith(READY)) {
                     val port = JSONObject(line.removePrefix(READY)).getInt("port")
-                    val b = Bridge(port, token)
-                    bridge = b
-                    main.post { listeners.forEach { it.onReady(b) } }
+                    val b = Bridge(port, token, downloads.id, downloads.directory)
+                    synchronized(this) {
+                        if (generation != run || process !== p) return@read
+                        bridge = b
+                    }
+                    main.post { if (bridge === b) listeners.forEach { it.onReady(b) } }
                 } else if (line.startsWith(MULTICAST)) {
-                    multicast(app, line.removePrefix(MULTICAST).trim() == "on")
+                    synchronized(this) { if (process === p) multicast(app, line.removePrefix(MULTICAST).trim() == "on") }
                 } else {
                     keep(line)
                 }
                 Log.i(TAG, line)
             }
-            thread(name = "torflix-node-wait") { exited(app, p, p.waitFor()) }
+            thread(name = "torflix-node-wait") { exited(app, p, p.waitFor(), run) }
         } catch (e: Exception) {
             Log.e(TAG, "could not start", e)
-            fail("${app.getString(R.string.engine_failed)}\n${e.message ?: e}")
+            fail(run, "${app.getString(R.string.engine_failed)}\n${e.message ?: e}")
         }
     }
 
-    private fun exited(app: Context, p: Process, code: Int) {
+    private fun exited(app: Context, p: Process, code: Int, run: Long) {
         val again: Boolean
         synchronized(this) {
             if (process !== p) return
@@ -154,21 +166,25 @@ object NodeBackend {
         if (stopping) return
         if (!again) {
             val tail = synchronized(lastLines) { lastLines.joinToString("\n") }
-            return fail("${app.getString(R.string.engine_failed)}\n$tail")
+            return fail(run, "${app.getString(R.string.engine_failed)}\n$tail")
         }
         // Back off a little more each time: 1, 2, 4, 8, 16 seconds.
-        main.postDelayed({ start(app) }, 1000L shl (restarts - 1))
+        main.postDelayed({ synchronized(this) { if (generation == run && !stopping) start(app) } }, 1000L shl (restarts - 1))
     }
 
-    private fun fail(message: String) {
-        synchronized(this) { starting = false }
-        main.post { listeners.forEach { it.onFailed(message) } }
+    private fun fail(run: Long, message: String) {
+        synchronized(this) {
+            if (generation != run) return
+            starting = false
+        }
+        main.post { if (synchronized(this) { generation == run }) listeners.forEach { it.onFailed(message) } }
     }
 
     /**
      * Copies the backend and the pages out of the APK the first time, and again after every
      * install of a new build (the file names in the APK cannot be run or served as they are).
      */
+    @Synchronized
     private fun unpack(app: Context): File {
         val root = File(app.filesDir, "torflix")
         val info = app.packageManager.getPackageInfo(app.packageName, 0)
