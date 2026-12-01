@@ -10,6 +10,11 @@ export function groupKey(item) {
   return item.infoHash ?? item.source;
 }
 
+/** A copy as what plays: the torrent's main video (or, with `pick`, an episode in it). */
+export function torrentSpec(tor) {
+  return { source: tor.link, infoHash: tor.infoHash ?? null, fileIndex: null, title: tor.title, torrentName: tor.title, sizeBytes: tor.sizeBytes ?? null };
+}
+
 export function makeItem({ source, infoHash = null, fileIndex = null, title, torrentName = null, sizeBytes = null }) {
   return { id: uid(), source, infoHash, fileIndex, title, torrentName, sizeBytes, paused: false, skipped: false, played: false };
 }

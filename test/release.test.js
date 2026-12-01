@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { episodeOf } from '../src/shared/episodes.js';
 import { parseRelease, titleKey } from '../src/shared/release.js';
 
 test('movie release names give title and year', () => {
@@ -13,6 +14,12 @@ test('movie release names give title and year', () => {
 test('series release names give season and episode', () => {
   assert.deepEqual(parseRelease('Some.Show.S02E05.720p.WEBRip.x264-GROUP'), { title: 'Some Show', year: null, kind: 'tv', season: 2, episode: 5 });
   assert.deepEqual(parseRelease('Another Show 1x03 HDTV'), { title: 'Another Show', year: null, kind: 'tv', season: 1, episode: 3 });
+  assert.deepEqual(episodeOf('Season 1/1001 - Example.mkv'), { season: 1, episode: 1001 });
+  assert.equal(episodeOf('Season 1/1080p.mkv'), null);
+  assert.equal(episodeOf('Example.Film.640x480.mkv'), null);
+  assert.equal(parseRelease('Example.Show.S01E1001.1080p').episode, 1001);
+  assert.equal(parseRelease('Example.Show.101x1001.HDTV').episode, 1001);
+  assert.equal(parseRelease('Example.Film.640x480').episode, null);
   assert.equal(parseRelease('Show Name Season 3 Complete 1080p').season, 3);
   assert.equal(parseRelease('Show.Name.2019.S01.1080p.WEB').year, 2019);
 });
