@@ -3,7 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { pickNext, isTv } from '../src/renderer/lib/tv.js';
+import { pickNext, isTv, startTv } from '../src/renderer/lib/tv.js';
+import { Nav } from '../src/renderer/lib/nav.js';
+import { Player } from '../src/renderer/views/player.js';
 import { cuesToSrt } from '../src/renderer/lib/subtitles.js';
 import { toWire } from '../src/android/bridge.js';
 
@@ -40,12 +42,158 @@ test('only Android TV turns on remote control', () => {
   assert.equal(isTv(undefined), false);
 });
 
+test('a visit to another page clears the TV root Back confirmation', (t) => {
+  const classList = { add() {} };
+  const globals = {
+    document: {
+      documentElement: { classList },
+      body: { classList },
+      addEventListener() {},
+      activeElement: null,
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      getElementById: () => null,
+    },
+    window: { addEventListener() {} },
+    HTMLElement: class {},
+  };
+  Object.assign(globalThis, globals);
+  t.after(() => {
+    for (const key of Object.keys(globals)) delete globalThis[key];
+  });
+  let now = 100_000;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', () => 0);
+  const nav = new Nav({ view: 'browse' });
+  let back;
+  let exits = 0;
+  startTv({
+    api: { on: (event, listener) => { if (event === 'tv-back') back = listener; } },
+    nav,
+    exit: () => { exits += 1; },
+  });
+
+  back();
+  nav.go({ view: 'title', key: 'example' });
+  now += 500;
+  back();
+  assert.equal(nav.current.view, 'browse');
+  now += 300;
+  back();
+  assert.equal(exits, 0);
+  now += 300;
+  back();
+  assert.equal(exits, 1);
+});
+
+test('a TV no-data warning leaves the player open unless the app switches copies', () => {
+  const info = { streamId: 3 };
+  const notices = [];
+  let leaves = 0;
+  const player = {
+    info,
+    nativeOpen: true,
+    nativeEnded: false,
+    noDataReported: false,
+    onNoData: (value) => notices.push(value),
+    onLeave: () => { leaves += 1; },
+    renderCenter() {},
+  };
+  const emit = (type) => Player.prototype.handleNative.call(player, { type, streamId: 3 });
+
+  emit('nodata');
+  emit('nodata');
+  assert.deepEqual(notices, [info]);
+  assert.equal(player.nativeOpen, true);
+  assert.equal(leaves, 0);
+
+  emit('closed');
+  assert.equal(player.nativeOpen, false);
+  assert.equal(leaves, 1);
+
+  // Replacing the native item sends a final close for the previous stream.
+  player.nativeOpen = true;
+  player.pendingPlayId = 9;
+  Player.prototype.handleNative.call(player, { type: 'closed', streamId: 3, playId: 8 });
+  assert.equal(leaves, 1);
+  assert.equal(player.pendingPlayId, 9);
+});
+
 test('cues become an SRT file the TV player reads, with markup escaped', () => {
   const srt = cuesToSrt([
     { startMs: 1000, endMs: 2500, text: 'Hello <there> & you' },
     { startMs: 3_723_004, endMs: 3_725_000, text: 'Two\nlines' },
   ]);
   assert.equal(srt, '1\n00:00:01,000 --> 00:00:02,500\nHello &lt;there&gt; &amp; you\n\n2\n01:02:03,004 --> 01:02:05,000\nTwo\nlines\n');
+});
+
+test('the TV replays a finished stream from zero and resumes an unfinished one in place', () => {
+  const starts = [];
+  const player = Object.assign(Object.create(Player.prototype), {
+    info: { streamId: 3 }, nativeOpen: true, nativeEnded: false, nextResumeId: -1,
+    native: { play: (spec) => starts.push(JSON.parse(spec).resumePositionSecs) },
+    nativeSubtitles: () => [], settings: () => ({ playback: {} }), onEnded() {}, renderCenter() {},
+  });
+  const emit = (type, positionSecs) => player.handleNative({ type, streamId: 3, positionSecs, durationSecs: 120 });
+  emit('ended', 120);
+  emit('closed', 120);
+  assert.equal(player.resumeNative(), true);
+  emit('closed', 43);
+  assert.equal(player.resumeNative(), true);
+  assert.deepEqual(starts, [0, 43]);
+});
+
+test('a prepared Play of the current TV stream accepts either order of its ready and closed events', () => {
+  for (const closeFirst of [true, false]) {
+    const sent = [];
+    const player = Object.assign(Object.create(Player.prototype), {
+      info: { streamId: 3 }, nativeOpen: true, nativeEnded: false, nativePlayId: 8, nativePosition: 40,
+      native: { prepare() {}, play: (value) => sent.push(JSON.parse(value)) },
+      nativeSubtitles: () => [], settings: () => ({ playback: {} }), renderCenter() {},
+      onLeave: assert.fail, onEnded: assert.fail, onError: assert.fail,
+    });
+    const oldEvent = (type) => player.handleNative({ type, streamId: 3, playId: 8, positionSecs: 42 });
+    player.prepareNative(9, 'Fixture');
+    if (closeFirst) oldEvent('closed');
+    assert.equal(player.resumeNative(9), true);
+    if (!closeFirst) oldEvent('closed');
+    for (const type of ['ended', 'error', 'nodata', 'closed']) oldEvent(type);
+    assert.deepEqual(sent.map(({ playId, resumePositionSecs, resumeCurrent }) => [playId, resumePositionSecs, resumeCurrent]),
+      [[9, closeFirst ? 42 : 40, true]]);
+    assert.equal(player.nativeOpen, true);
+    assert.equal(player.nativePlayId, 9);
+    assert.equal(player.pendingPlayId, null);
+    assert.equal(player.resumeNative(9), false);
+  }
+});
+
+test('dismissed, failed and superseded TV preparations cannot reopen or close a later visit', () => {
+  let leaves = 0;
+  const cancelled = [];
+  const started = [];
+  const player = Object.assign(Object.create(Player.prototype), {
+    info: { streamId: 3 }, nativeOpen: false, nativePosition: 12, nextResumeId: -1,
+    native: { prepare() {}, cancel: (id) => cancelled.push(id), play: (value) => started.push(JSON.parse(value).playId) },
+    nativeSubtitles: () => [], settings: () => ({ playback: {} }), renderCenter() {}, onLeave: () => leaves++,
+  });
+  player.prepareNative(4, 'Fixture');
+  player.handleNative({ type: 'closed', streamId: -1, playId: 4 });
+  assert.equal(player.resumeNative(4), false);
+  player.prepareNative(5, 'Fixture');
+  player.prepareNative(6, 'Fixture');
+  player.cancelNative(5);
+  assert.equal(player.resumeNative(5), false);
+  player.cancelNative(6);
+  player.handleNative({ type: 'closed', streamId: -1, playId: 6 });
+  assert.equal(player.resumeNative(6), false);
+  assert.equal(player.resumeNative(), true);
+  player.handleNative({ type: 'closed', streamId: 3, playId: -1 });
+  assert.equal(player.resumeNative(), true);
+  player.handleNative({ type: 'closed', streamId: 3, playId: -1 });
+  assert.deepEqual(cancelled, [6]);
+  assert.deepEqual(started, [-1, -2]);
+  assert.equal(leaves, 2);
+  assert.equal(player.nativeOpen, true);
 });
 
 /** Runs the page's bridge shim in a sandbox with a stand-in backend. */
