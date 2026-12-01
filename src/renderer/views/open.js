@@ -44,16 +44,18 @@ export class OpenView {
     const form = h(
       'form.open-form',
       {
-        onsubmit: (e) => {
+        onsubmit: async (e) => {
           e.preventDefault();
+          if (this.busy) return;
           const link = this.input.value.trim();
           if (!looksLikeLink(link)) {
             this.setBusy(false, 'Enter a magnet link or an http(s) link to a .torrent file.');
             return;
           }
-          this.onLink(link);
-          this.input.value = '';
-          this.submit.disabled = true;
+          if (await this.onLink(link) && this.input.value.trim() === link) {
+            this.input.value = '';
+            this.submit.disabled = true;
+          }
         },
       },
       h('label.sr-only', { for: 'open-link' }, 'Magnet link or link to a .torrent file'),
@@ -64,12 +66,12 @@ export class OpenView {
       type: 'file',
       accept: '.torrent,application/x-bittorrent',
       hidden: true,
-      onchange: async () => {
+      onchange: () => {
         const file = fileInput.files?.[0];
         fileInput.value = '';
         if (!file) return;
         if (!isTorrentFile(file.name)) return this.setBusy(false, 'That is not a .torrent file.');
-        this.onFile(new Uint8Array(await file.arrayBuffer()), file.name);
+        this.onFile(file);
       },
     });
     this.status = h('p.status-line', { 'aria-live': 'polite' });

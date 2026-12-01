@@ -115,6 +115,21 @@ export function clearAll(queue) {
   return { ...queue, items: [], current: null };
 }
 
+// A playback acknowledgement can fill in a file's metadata without changing the user's edits.
+export function sameQueueEdits(a, b) {
+  return a.current === b.current && a.order === b.order && a.items.length === b.items.length &&
+    a.items.every((item, i) => {
+      const other = b.items[i];
+      return item.id === other.id && item.paused === other.paused && item.skipped === other.skipped && item.played === other.played;
+    });
+}
+
+export function undoQueueChange(before, after, current) {
+  if (!sameQueueEdits(after, current)) return null;
+  const latest = new Map(current.items.map((item) => [item.id, item]));
+  return { ...before, items: before.items.map((item) => latest.get(item.id) ?? item) };
+}
+
 /** Moves an item up (-1) or down (+1) within its torrent's group. */
 export function moveItem(queue, id, delta) {
   const items = [...queue.items];

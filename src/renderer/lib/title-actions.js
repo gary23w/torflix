@@ -13,8 +13,9 @@ import { episodeLabel } from '../../shared/episodes.js';
 export function nextEpisode(episodes, season, episode) {
   if (!Array.isArray(episodes) || episodes.length === 0) return { season, episode: episode + 1 };
   const i = episodes.findIndex((e) => e.season === season && e.number === episode);
-  if (i < 0) return episodes.find((e) => e.season > season || (e.season === season && e.number > episode)) ?? null;
-  const next = episodes[i + 1];
+  const next = i < 0
+    ? episodes.find((e) => e.season > season || (e.season === season && e.number > episode))
+    : episodes[i + 1];
   return next ? { season: next.season, episode: next.number } : null;
 }
 
@@ -25,8 +26,9 @@ export function nextEpisode(episodes, season, episode) {
  *   { kind: 'item', item, positionSecs | fromStart }  a file watched before
  *   { kind: 'episode', season, episode, item?, positionSecs?, fromStart? }
  */
-export function titleActions({ kind, progress, best, episodes }) {
+export function titleActions({ kind, progress, best, episodes, loading = false }) {
   if (kind === 'tv') {
+    if (loading) return { primary: { label: 'Loading episodes…', play: null, loading: true }, secondary: null };
     const last = progress?.last ?? null;
     if (last?.resumeSecs) {
       const name = episodeLabel(last.season, last.episode);
@@ -35,13 +37,18 @@ export function titleActions({ kind, progress, best, episodes }) {
         secondary: { label: `${name} from the start`, play: { kind: 'episode', season: last.season, episode: last.episode, item: last, fromStart: true } },
       };
     }
+    if (last && !last.completed) {
+      return { primary: { label: `Play ${episodeLabel(last.season, last.episode)} from start`, play: {
+        kind: 'episode', season: last.season, episode: last.episode, item: last, fromStart: true,
+      } }, secondary: null };
+    }
     if (last) {
       const next = nextEpisode(episodes, last.season, last.episode);
       if (next) return { primary: { label: `Play ${episodeLabel(next.season, next.episode)}`, play: { kind: 'episode', ...next } }, secondary: null };
     }
-    const first = Array.isArray(episodes) && episodes.length > 0 ? episodes[0] : null;
+    const first = Array.isArray(episodes) ? episodes.find((episode) => episode.season > 0) ?? episodes[0] : null;
     if (first) return { primary: { label: `Play ${episodeLabel(first.season, first.number)}`, play: { kind: 'episode', season: first.season, episode: first.number } }, secondary: null };
-    return { primary: { label: 'Play', play: best ? { kind: 'torrent', torrent: best } : null }, secondary: null };
+    return { primary: { label: best ? 'Choose a file to play' : 'Play', play: best ? { kind: 'chooseFile', torrent: best } : null }, secondary: null };
   }
   const watched = progress?.resume ?? null;
   if (watched?.resumeSecs) {

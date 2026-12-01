@@ -203,10 +203,28 @@ test("a title page's main buttons follow what was watched", () => {
   assert.equal(titleActions({ kind: 'tv', progress: null, best, episodes }).primary.label, 'Play S1 E1');
   const finished = { last: { season: 1, episode: 2, completed: true, resumeSecs: null }, episodes: {} };
   assert.equal(titleActions({ kind: 'tv', progress: finished, best, episodes }).primary.label, 'Play S2 E1', 'on to the next season');
+  const started = { last: { season: 1, episode: 2, completed: false, resumeSecs: null, positionSecs: 3 } };
+  const replay = titleActions({ kind: 'tv', progress: started, best, episodes }).primary;
+  assert.equal(replay.play.item, started.last);
+  assert.equal(replay.play.fromStart, true);
+  assert.equal(replay.play.episode, 2);
   const midway = { last: { season: 1, episode: 2, completed: false, resumeSecs: 90 }, episodes: {} };
   const tv = titleActions({ kind: 'tv', progress: midway, best, episodes });
   assert.deepEqual([tv.primary.label, tv.secondary.label], ['Resume S1 E2 · 1:30', 'S1 E2 from the start']);
   assert.equal(nextEpisode(episodes, 2, 1), null, 'nothing after the last');
+});
+
+test('the series action waits before offering either a release or an episode', () => {
+  const best = { link: 'magnet:synthetic' };
+  const episodes = [{ season: 1, number: 1 }];
+  for (const available of [[], episodes]) {
+    const { primary } = titleActions({ kind: 'tv', progress: null, best, episodes: available, loading: true });
+    assert.equal(primary.loading, true);
+    assert.equal(primary.play, null);
+  }
+  assert.equal(titleActions({ kind: 'tv', progress: null, best, episodes }).primary.label, 'Play S1 E1');
+  assert.deepEqual(titleActions({ kind: 'tv', progress: null, best, episodes: [] }).primary,
+    { label: 'Choose a file to play', play: { kind: 'chooseFile', torrent: best } });
 });
 
 test('each title is its own place in the history', () => {
