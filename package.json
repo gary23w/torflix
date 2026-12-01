@@ -32,8 +32,12 @@
   },
   "dependencies": {
     "bittorrent-protocol": "^5.0.9",
+    "filename-reserved-regex": "^3.0.0",
+    "fs-chunk-store": "^5.0.1",
     "parse-torrent": "^11.0.24",
-    "webtorrent": "^3.0.21"
+    "parse5": "8.1.1",
+    "webtorrent": "^3.0.21",
+    "xml2js": "0.6.2"
   },
   "devDependencies": {
     "electron": "^45.0.0",

@@ -7,7 +7,9 @@
 
 import { h, icon, ICONS, replace, clear } from '../lib/dom.js';
 import { posterCard, fillCard, rankCard } from './poster-card.js';
-import { parseRelease, titleKey } from '../../shared/release.js';
+import { seriesKey, titleKey } from '../../shared/release.js';
+import { watchedRelease } from '../../shared/copies.js';
+import { editionMeta, titleSeriesId, tvmazeIdOf } from '../../shared/meta/tvmaze.js';
 import { formatTime } from '../../shared/format.js';
 
 /** How long Browse is on screen before its hero's best torrent is preloaded. */
@@ -29,23 +31,22 @@ export function continueWatching(items) {
   for (const it of items) {
     if (it.completed || !(it.positionSecs >= CONTINUE_MARGIN_SECS)) continue;
     if (it.durationSecs && it.positionSecs > it.durationSecs - CONTINUE_MARGIN_SECS) continue;
-    const file = parseRelease(it.title);
-    const torrent = parseRelease(it.torrentName);
-    const named = torrent?.kind === 'tv' || file?.kind !== 'tv' ? torrent ?? file : file;
-    const p = named && titleKey(named.title) ? named : null;
-    if (!p) continue;
-    const kind = p.kind === 'tv' || file?.kind === 'tv' ? 'tv' : 'movie';
-    const key = kind === 'tv' ? `tv:${titleKey(p.title)}` : `movie:${titleKey(p.title)}:${p.year ?? ''}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const season = file?.season ?? p.season;
-    const episode = file?.episode ?? p.episode;
+    const p = watchedRelease(it);
+    if (!p || !titleKey(p.title)) continue;
+    const kind = p.kind === 'tv' ? 'tv' : 'movie';
+    const key = kind === 'tv' ? p.seriesKey ?? seriesKey(p.title, p.year) : `movie:${titleKey(p.title)}:${p.year ?? ''}`;
+    const tvmazeId = kind === 'tv' ? tvmazeIdOf(p) : null;
+    const identity = tvmazeId ? `tvmaze:${tvmazeId}` : key;
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    const { season, episode } = p;
     const left = it.durationSecs ? it.durationSecs - it.positionSecs : null;
     out.push({
       key,
       kind,
       title: p.title,
-      year: kind === 'movie' ? p.year : null,
+      year: p.year,
+      ...(tvmazeId ? { tvmazeId } : {}),
       seeders: null,
       meta: null,
       release: it.torrentName ?? it.title,

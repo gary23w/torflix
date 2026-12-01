@@ -96,20 +96,26 @@ export class Preloader extends EventEmitter {
     if (!this.#allowed(reason)) return this.status();
     const hash = infoHash?.toLowerCase() ?? null;
     const cur = this.current;
-    if (cur && cur.infoHash === hash && cur.phase !== 'failed' && cur.fileIndex === (fileIndex ?? cur.fileIndex) && !pick === !cur.pick && cur.positionSecs === positionSecs) {
+    const sameSource = cur && (hash ? cur.infoHash === hash : cur.link === link);
+    if (sameSource && cur.phase !== 'failed' && cur.requestedIndex === fileIndex &&
+        cur.pick?.season === pick?.season && cur.pick?.episode === pick?.episode &&
+        cur.positionSecs === positionSecs && cur.durationSecs === durationSecs) {
       cur.owner = owner;
       cur.reason = reason;
       return this.status();
     }
-    await this.cancel();
-    const c = { infoHash: hash, link, reason, owner, pick, positionSecs, resumeRange: null, phase: 'resolving', entry: null, file: null, fileIndex: null, fileName: null, withTail: false, targetBytes: 0, error: null, ranges: [], frameUrl: null };
+    const previousCleanup = this.cancel();
+    const c = { infoHash: hash, link, reason, owner, pick, requestedIndex: fileIndex, positionSecs, durationSecs, resumeRange: null, phase: 'resolving', entry: null, file: null, fileIndex: null, fileName: null, withTail: false, targetBytes: 0, error: null, ranges: [], frameUrl: null };
     this.current = c;
     this.emit('status', this.status());
     try {
+      await previousCleanup;
+      if (this.current !== c) return this.status();
       const entry = await this.engine.add(link, { infoHash: hash, origin: 'preload' });
       if (this.current !== c) {
         // Dropped while its metadata was being found: deleted, unless Play wants it now.
-        if (!entry.claimed && entry.origin === 'preload' && this.claimedHash !== entry.infoHash) this.engine.remove(entry, { destroyStore: !this.#watched(entry) }).catch(() => {});
+        const reused = this.current && (this.current.infoHash === entry.infoHash || this.current.link === link);
+        if (!reused && !entry.claimed && entry.origin === 'preload' && this.claimedHash !== entry.infoHash) this.engine.remove(entry, { destroyStore: !this.#watched(entry) }).catch(() => {});
         return this.status();
       }
       c.entry = entry;
@@ -118,8 +124,11 @@ export class Preloader extends EventEmitter {
       entry.warming = this.claimedHash !== entry.infoHash;
       if (this.claimedHash === entry.infoHash) entry.claim();
       const files = this.engine.files(entry);
-      const target = (fileIndex !== null ? files.find((f) => f.index === fileIndex) : null) ?? (pick ? episodeFile(files, pick.season, pick.episode) : null) ?? playTarget(files);
-      if (!target) throw new Error('nothing to play');
+      let target;
+      if (fileIndex !== null) target = files.find((f) => f.index === fileIndex);
+      else if (pick) target = episodeFile(files, pick.season, pick.episode);
+      else target = playTarget(files);
+      if (!target) throw new Error(pick ? 'This copy does not contain the requested episode.' : 'Nothing to play.');
       const file = this.engine.file(entry, target.index);
       c.file = file;
       c.fileIndex = target.index;
@@ -209,7 +218,7 @@ export class Preloader extends EventEmitter {
     if (c.entry && !c.entry.claimed && this.claimedHash !== c.entry.infoHash) {
       await this.engine.remove(c.entry, { destroyStore: !this.#watched(c.entry) }).catch(() => {});
     }
-    this.emit('status', null);
+    this.emit('status', this.status());
   }
 
   destroy() {

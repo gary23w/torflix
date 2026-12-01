@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //
-// Resume data, so adding a torrent again is instant: its metadata (a .torrent file, so no peer
-// has to send it again) and which of its pieces are on disk (WebTorrent then checks one piece
-// per file instead of hashing everything already downloaded, which takes minutes on big
-// files). One pair of files per torrent in <userData>/resume, written atomically.
+// A torrent's metadata can be reopened without a peer. Save its most recent piece map as
+// well for existing profiles, but the engine independently checks disk data on reopen.
+// One pair of files per torrent in <userData>/resume, written atomically.
 
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -20,6 +19,7 @@ export class ResumeStore {
     this.dir = dir;
     /** Pending piece-map saves, by info hash. */
     this.timers = new Map();
+    this.writes = new Map();
     this.ready = fsp.mkdir(dir, { recursive: true }).catch(() => {});
   }
 
@@ -31,7 +31,7 @@ export class ResumeStore {
    * `{ torrentFile, bitfield }` of a torrent; each is null when not saved. Synchronous (the
    * files are a few kilobytes), so adding a torrent gains no wait a second add could race.
    */
-  load(infoHash) {
+  load(infoHash, { includeBitfield = true } = {}) {
     const none = { torrentFile: null, bitfield: null };
     if (!HASH_RE.test(infoHash ?? '')) return none;
     const read = (ext) => {
@@ -42,7 +42,7 @@ export class ResumeStore {
       }
     };
     const torrentFile = read('torrent');
-    const bitfield = torrentFile ? read('bitfield') : null;
+    const bitfield = torrentFile && includeBitfield ? read('bitfield') : null;
     if (torrentFile) {
       // Touch it, so pruning keeps what is used.
       const now = new Date();
@@ -58,7 +58,7 @@ export class ResumeStore {
     await this.ready;
     const file = this.#path(hash, 'torrent');
     if (fs.existsSync(file)) return;
-    await writeAtomic(file, torrent.torrentFile);
+    await this.#write(file, torrent.torrentFile);
   }
 
   /** Saves which pieces are on disk now. */
@@ -71,7 +71,17 @@ export class ResumeStore {
     const buf = Buffer.from(torrent.bitfield.buffer.subarray(0, bytes));
     if (buf.length !== bytes) return;
     await this.ready;
-    await writeAtomic(this.#path(hash, 'bitfield'), buf);
+    await this.#write(this.#path(hash, 'bitfield'), buf);
+  }
+
+  async #write(file, bytes) {
+    const pending = (this.writes.get(file) ?? Promise.resolve()).catch(() => {}).then(() => writeAtomic(file, bytes));
+    this.writes.set(file, pending);
+    try {
+      await pending;
+    } finally {
+      if (this.writes.get(file) === pending) this.writes.delete(file);
+    }
   }
 
   /** Saves the piece map soon (at most every few seconds while pieces arrive). */
@@ -107,11 +117,15 @@ export class ResumeStore {
     if (!HASH_RE.test(infoHash ?? '')) return;
     clearTimeout(this.timers.get(infoHash));
     this.timers.delete(infoHash);
-    await Promise.all(['torrent', 'bitfield'].map((ext) => fsp.rm(this.#path(infoHash, ext), { force: true }).catch(() => {})));
+    await Promise.all(['torrent', 'bitfield'].map(async (ext) => {
+      const file = this.#path(infoHash, ext);
+      await this.writes.get(file)?.catch(() => {});
+      await fsp.rm(file, { force: true }).catch(() => {});
+    }));
   }
 
   /** Drops the least recently used pairs beyond the limit. */
-  async prune(keep = KEEP) {
+  async prune(keep = KEEP, protectedHashes = new Set()) {
     await this.ready;
     let names;
     try {
@@ -119,7 +133,7 @@ export class ResumeStore {
     } catch {
       return;
     }
-    const hashes = names.filter((n) => n.endsWith('.torrent')).map((n) => n.slice(0, -'.torrent'.length)).filter((h) => HASH_RE.test(h));
+    const hashes = names.filter((n) => n.endsWith('.torrent')).map((n) => n.slice(0, -'.torrent'.length)).filter((h) => HASH_RE.test(h) && !protectedHashes.has(h));
     if (hashes.length <= keep) return;
     const dated = await Promise.all(hashes.map(async (h) => ({ h, at: (await fsp.stat(this.#path(h, 'torrent')).catch(() => null))?.mtimeMs ?? 0 })));
     dated.sort((a, b) => b.at - a.at);

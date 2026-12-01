@@ -12,7 +12,10 @@ import { httpGet } from '../src/shared/meta/http.js';
 import { titleSlug, MetaError } from '../src/shared/meta/util.js';
 import { reviewScores, runtimeMinutes, statements } from '../src/shared/meta/wikidata.js';
 import { pickFilmPage, pagesOf, filmSearchUrl } from '../src/shared/meta/wikipedia.js';
-import { splitCountry } from '../src/shared/meta/tvmaze.js';
+import { splitCountry, pickShow, showUrl } from '../src/shared/meta/tvmaze.js';
+import { Metadata } from '../src/main/metadata.js';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const recorded = JSON.parse(fs.readFileSync(new URL('./fixtures/meta-sources.json', import.meta.url), 'utf8'));
 const get = async (url) => {
@@ -72,6 +75,27 @@ test('namesakes are told apart by the country a release names, or its year', asy
   assert.equal((await resolveShow(get, { title: 'the office', year: 2001 })).year, 2001);
   assert.deepEqual(splitCountry('The Office UK'), { title: 'The Office', country: 'GB' });
   assert.deepEqual(splitCountry('Fargo'), { title: 'Fargo', country: null });
+});
+
+test('a cached or more popular adjacent remake cannot supply an explicitly dated TV title', async (t) => {
+  const show = (id, year, weight) => ({ id, name: 'Fixture', premiered: year + '-01-01', weight });
+  const first = show(21, 2021, 98), next = show(22, 2022, 2);
+  const req = { kind: 'tv', title: 'Fixture', year: 2022 };
+  assert.equal(pickShow([{ show: first }, { show: next }], req).id, 22);
+  assert.equal(pickShow([{ show: first }], req), null);
+  const dataDir = fs.mkdtempSync(join(tmpdir(), 'torflix-meta-edition-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const metadata = new Metadata({ dataDir, settings: { settings: { browse: { fetchInfo: true, metaService: '' } } } });
+  metadata.entries['title:tv:fixture:2022'] = { at: Date.now(), ttl: 100000,
+    value: { source: 'tvmaze', sourceId: 21, kind: 'tv', year: 2021 } };
+  const calls = [];
+  metadata.direct = async (url) => { calls.push(url); assert.equal(url, showUrl(22)); return next; };
+  assert.equal(metadata.peek(req), null);
+  const exact = { ...req, tvmazeId: 22 };
+  assert.equal((await metadata.title(exact)).sourceId, 22);
+  assert.equal(metadata.peek(exact).sourceId, 22);
+  assert.deepEqual(calls, [showUrl(22)]);
+  await metadata.flush();
 });
 
 test('a release that does not say is looked up as a series first', async () => {

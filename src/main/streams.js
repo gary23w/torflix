@@ -7,7 +7,7 @@ import { Buffer } from 'node:buffer';
 import { extensionOf, fileName, fileKind, playTarget, sortFiles } from '../shared/files.js';
 import { episodeFile, episodeTag } from '../shared/episodes.js';
 import { describeSubtitle, parseSubtitles, decodeSubtitleBytes, cuesToSrt, MAX_SUBTITLE_BYTES } from '../shared/subtitles.js';
-import { addFocus, bufferedAfter, downloadedOf, pieceMap, removeFocus, PIECE_MAP_CELLS } from './pieces.js';
+import { addFocus, downloadedOf, pieceMap, playbackBuffer, removeFocus, PIECE_MAP_CELLS } from './pieces.js';
 import { EngineError } from './engine.js';
 import { chooseTrack } from './media-tools.js';
 
@@ -77,7 +77,7 @@ export class Streams {
    * start (0: the start); unsaid, the saved position is used. Any other stream is closed first:
    * playing something else closes it.
    */
-  async start({ source, bytes = null, fileIndex = null, infoHash = null, pick = null, positionSecs = undefined }) {
+  async start({ source, bytes = null, fileIndex = null, infoHash = null, pick = null, episode = null, positionSecs = undefined }) {
     const seq = ++this.startSeq;
     const t0 = Date.now();
     // Another torrent playing stops now, not once this one's metadata is in: until then it
@@ -135,6 +135,8 @@ export class Streams {
       source: this.engine.magnetOf(entry),
       title,
       torrentName: entry.name,
+      filePath: target.path,
+      episode,
       sizeBytes: target.length,
     });
     if (positionSecs !== undefined) {
@@ -166,6 +168,7 @@ export class Streams {
       streamId: stream.id,
       url: this.server.url(stream.id, stream.title),
       fileName: stream.title,
+      filePath: target.path,
       length: target.length,
       resumePositionSecs: stream.resumeSecs ?? null,
       // The page chose where to start: the player does not ask again.
@@ -214,10 +217,8 @@ export class Streams {
     if (!s) throw new EngineError('noSuchStream', 'That stream is closed.');
     const t = s.entry.torrent;
     const srv = this.server.status(id);
-    const position = srv?.positionBytes ?? 0;
-    const bufferedBytes = bufferedAfter(s.file, position);
+    const { positionBytes, bufferedBytes, bufferedSecs } = playbackBuffer(s, srv);
     const fileLength = s.file.length;
-    const byteRate = s.durationSecs && s.durationSecs > 0 ? fileLength / s.durationSecs : null;
     const downloaded = downloadedOf(s.file);
     const seen = t._peersLength ?? t.numPeers;
     return {
@@ -231,10 +232,10 @@ export class Streams {
       peersSeen: seen,
       fileLength,
       fileDownloaded: downloaded,
-      positionBytes: position,
+      positionBytes,
       bufferedBytes,
-      bufferedSecs: byteRate ? bufferedBytes / byteRate : null,
-      anchors: [{ offset: position, purpose: 'playhead' }],
+      bufferedSecs,
+      anchors: [{ offset: positionBytes, purpose: 'playhead' }],
       pieceMap: pieceMap(s.file, PIECE_MAP_CELLS),
       serverFirstByteMs: srv?.firstByteMs ?? null,
       firstFrameMs: s.firstFrameMs,
@@ -249,7 +250,10 @@ export class Streams {
     const s = this.streams.get(id);
     if (!s) return;
     if (Number.isFinite(durationSecs) && durationSecs > 0) s.durationSecs = durationSecs;
-    if (Number.isFinite(positionSecs) && positionSecs >= 0) s.positionSecs = positionSecs;
+    if (Number.isFinite(positionSecs) && positionSecs >= 0) {
+      s.positionSecs = positionSecs;
+      s.positionRequest = this.server.status(id)?.requests ?? 0;
+    }
     if (seek) s.seeks += 1;
     if (Number.isFinite(firstFrameMs)) {
       s.firstFrameMs = firstFrameMs;

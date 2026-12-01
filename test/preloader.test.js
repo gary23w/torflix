@@ -48,3 +48,15 @@ test('leaving a title page keeps the data of a film played before, and deletes a
     { infoHash: NEW, destroyStore: true },
   ]);
 });
+
+test('switching a preview within a pack warms the chosen episode and leaves missing episodes unselected', async (t) => {
+  const { preloader } = rig(null);
+  t.after(() => preloader.destroy());
+  preloader.engine.files = () => [1, 2].map((n) => ({ index: n, path: `Season 1/Episode ${n}.mp4`, kind: 'video', length: LENGTH }));
+  const warm = (episode) => preloader.preload({ link: 'fixture', infoHash: NEW, reason: 'title', pick: { season: 1, episode } });
+  assert.equal((await warm(1)).fileIndex, 1);
+  assert.equal((await warm(2)).fileIndex, 2);
+  const missing = await warm(3);
+  assert.equal(missing.phase, 'failed');
+  assert.equal(missing.fileIndex, null);
+});
