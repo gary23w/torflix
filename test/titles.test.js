@@ -14,6 +14,16 @@ import { continueWatching } from '../src/renderer/views/browse.js';
 
 const video = (index, path, length = 1e9) => ({ index, path, length, kind: 'video' });
 
+test('a multi-season root uses the nearest explicit season and never infers season one from a range', () => {
+  const files = [video(0, 'Show S01-S03/Season 1/01 - One.mkv', 10),
+    video(1, 'Show S01-S03/Season 2/Disk 1/01 - Two.mkv', 20)];
+  assert.equal(episodeFile(files, 1, 1).index, 0);
+  assert.equal(episodeFile(files, 2, 1).index, 1);
+  assert.equal(episodeOf('Show S01-S03/01 - Ambiguous.mkv'), null);
+  assert.equal(episodeOf('Show Season 1-3/01.mkv'), null);
+  assert.deepEqual(episodeOf('Show S01-S03/Season 2/Show S03E04.mkv'), { season: 3, episode: 4 });
+});
+
 test('an episode is found in a pack however its files are named', () => {
   assert.deepEqual(episodeOf('Show.S01E03.1080p.mkv'), { season: 1, episode: 3 });
   assert.deepEqual(episodeOf('Show 1x03 Title.mkv'), { season: 1, episode: 3 });
