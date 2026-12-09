@@ -19,8 +19,23 @@ const ASSETS = new Map([
 const NAVIGATION = new Set(['up', 'down', 'left', 'right', 'select', 'back', 'browse']);
 const TRANSPORT = new Set(['play', 'pause', 'playPause', 'rewind10', 'forward10', 'seek', 'setVolume', 'volumeUp', 'volumeDown', 'audioTracks', 'subtitles']);
 const digest = (s) => createHash('sha256').update(s).digest('hex');
+const KEY_HASH = /^[a-f0-9]{64}$/;
+const MAX_REMOTES = 32;
+const REMOTE_IDLE_MS = 30 * 24 * 60 * 60 * 1000;
+const LAST_USED_INTERVAL_MS = 60_000;
+const remoteId = (hash) => digest('remote:' + hash).slice(0, 32);
+const savedTime = (value) => Number.isSafeInteger(value) && value > 0 ? value : null;
 const issue = (status, message) => Object.assign(new Error(message), { status });
 const titleOf = (row) => String(row.title || row.torrentName || 'Untitled').split(/[/\\]/).pop().slice(0, 300);
+
+/** Existing installations stored just a list of hashes. Keep those pairings on upgrade. */
+function remoteRecord(saved, now) {
+  if (typeof saved === 'string') {
+    return KEY_HASH.test(saved) ? { hash: saved, pairedAt: null, lastUsedAt: null, expiresAt: now + REMOTE_IDLE_MS } : null;
+  }
+  if (typeof saved?.hash !== 'string' || !KEY_HASH.test(saved.hash) || !savedTime(saved.expiresAt)) return null;
+  return { hash: saved.hash, pairedAt: savedTime(saved.pairedAt), lastUsedAt: savedTime(saved.lastUsedAt), expiresAt: saved.expiresAt };
+}
 
 const POSTER_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
 const MAX_POSTER_BYTES = 512 * 1024;
@@ -78,20 +93,31 @@ export class PhoneRemote {
     this.device = platform === 'android-tv' ? 'Torflix TV' : 'Torflix Desktop';
     this.store = new JsonStore(path.join(dataDir, 'phone-remotes.json'), () => []);
     const saved = this.store.loadSync();
-    this.keys = new Set(Array.isArray(saved) ? saved.filter((key) => typeof key === 'string' && /^[a-f0-9]{64}$/.test(key)) : []);
+    const now = Date.now();
+    const records = Array.isArray(saved) ? saved.map((entry) => remoteRecord(entry, now)) : [];
+    this.keys = new Map(records.filter((entry) => entry && entry.expiresAt > now).map((entry) => [entry.hash, entry]));
     this.pending = new Map();
     this.playResults = new Map();
     this.interfaces = [];
     this.lifecycle = Promise.resolve();
     this.enabled = false;
     this.revision = 0;
+    if (Array.isArray(saved) && saved.some((entry) => typeof entry === 'string')) {
+      try {
+        this.saveKeys(this.keys);
+      } catch (err) {
+        console.warn(`[phone remote] could not migrate pairings: ${err.message}`);
+      }
+    }
   }
 
   status() {
     const port = this.server?.address()?.port;
+    const now = Date.now();
+    const remotes = this.activeKeys(now).map(([, { hash, pairedAt, lastUsedAt }]) => ({ id: remoteId(hash), pairedAt, lastUsedAt }));
     return { revision: this.revision, running: Boolean(port && this.enabled), error: this.error,
       urls: port ? this.interfaces.map(({ address }) => `http://${address}:${port}`) : [],
-      count: this.keys.size, pairing: this.pin && this.pin.expires > Date.now() ? { code: this.pin.code, expires: this.pin.expires } : null };
+      count: remotes.length, remotes, pairing: this.pin && this.pin.expires > now ? { code: this.pin.code, expires: this.pin.expires } : null };
   }
 
   changed() {
@@ -105,8 +131,9 @@ export class PhoneRemote {
   }
 
   pair() {
-    if (!this.status().running) throw new Error('Turn on the phone remote first.');
-    if (this.keys.size >= 32) throw new Error('The pairing list is full. Forget paired remotes to make space.');
+    const status = this.status();
+    if (!status.running) throw new Error('Turn on the phone remote first.');
+    if (status.count >= MAX_REMOTES) throw new Error('The pairing list is full. Forget paired remotes to make space.');
     this.clearPin();
     this.pin = { code: String(randomInt(1_000_000)).padStart(6, '0'), expires: Date.now() + 300_000, remaining: 5 };
     this.expiryTimer = setTimeout(() => { this.clearPin(); this.changed(); }, 300_000);
@@ -114,16 +141,51 @@ export class PhoneRemote {
     return this.status();
   }
 
-  saveKeys(next) {
-    this.store.saveSync([...next]);
-    this.keys = next;
-    for (const [id, result] of this.playResults) if (!next.has(result.owner)) this.playResults.delete(id);
+  activeKeys(now) {
+    return [...this.keys].filter(([, record]) => record.expiresAt > now);
   }
 
-  forget() {
-    this.saveKeys(new Set());
-    this.clearPin();
+  validKey(key, now = Date.now()) {
+    const record = this.keys.get(key);
+    return record && record.expiresAt > now ? record : null;
+  }
+
+  markUsed(record, now) {
+    // The phone polls playback state. A minute is enough precision for the Settings list.
+    if (record.lastUsedAt !== null && now - record.lastUsedAt < LAST_USED_INTERVAL_MS) return;
+    record.lastUsedAt = now;
+    record.expiresAt = now + REMOTE_IDLE_MS;
+    try {
+      this.saveKeys(new Map(this.activeKeys(now)));
+    } catch (err) {
+      console.warn(`[phone remote] could not save pairing activity: ${err.message}`);
+    }
     this.changed();
+  }
+
+  saveKeys(next) {
+    this.store.saveSync([...next.values()]);
+    this.keys = next;
+    for (const [id, result] of this.playResults) if (!next.has(result.owner)) this.playResults.delete(id);
+    for (const [id, pending] of this.pending) if (!next.has(pending.owner)) this.ack(id, false);
+  }
+
+  forgetKey(key) {
+    const next = new Map(this.keys);
+    next.delete(key);
+    this.saveKeys(next);
+    this.changed();
+  }
+
+  forget(id) {
+    if (id === undefined) {
+      this.saveKeys(new Map());
+      this.clearPin();
+      this.changed();
+    } else {
+      const key = [...this.keys.keys()].find((hash) => remoteId(hash) === id);
+      if (key) this.forgetKey(key);
+    }
     return this.status();
   }
 
@@ -234,7 +296,7 @@ export class PhoneRemote {
     }
     return new Promise((resolve) => {
       const timer = setTimeout(() => this.ack(id, false), 4000);
-      this.pending.set(id, { timer, resolve });
+      this.pending.set(id, { timer, resolve, owner });
       this.send('phone-command', { id, expires: Date.now() + 4000, command, ...args });
     });
   }
@@ -277,20 +339,28 @@ export class PhoneRemote {
     if (req.method === 'POST' && route === '/api/pair') {
       const { code } = await jsonBody(req);
       const pin = this.pin;
-      if (!this.enabled || !pin || pin.expires <= Date.now()) throw issue(403, 'Request a new pairing code on the player.');
+      const now = Date.now();
+      if (!this.enabled || !pin || pin.expires <= now) throw issue(403, 'Request a new pairing code on the player.');
       if (pin.code !== code) {
         if (--pin.remaining === 0) { this.clearPin(); this.changed(); }
         throw issue(403, 'The code did not match.');
       }
       const token = randomBytes(32).toString('hex');
-      this.saveKeys(new Set([...this.keys, digest(token)]));
+      const hash = digest(token);
+      const next = new Map(this.activeKeys(now));
+      if (next.size >= MAX_REMOTES) throw issue(409, 'The pairing list is full. Forget paired remotes to make space.');
+      next.set(hash, { hash, pairedAt: now, lastUsedAt: null, expiresAt: now + REMOTE_IDLE_MS });
+      this.saveKeys(next);
       this.clearPin();
       this.changed();
       return reply(res, 200, { token });
     }
     const token = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.authorization || '')?.[1];
     const key = token && digest(token);
-    if (!key || !this.keys.has(key)) throw issue(401, 'Pair this remote with the player.');
+    const now = Date.now();
+    const record = this.validKey(key, now);
+    if (!record) throw issue(401, 'Pair this remote with the player.');
+    this.markUsed(record, now);
     if (req.method === 'GET' && route.startsWith('/api/play-result/')) {
       const id = route.slice('/api/play-result/'.length);
       const result = this.playResults.get(id);
@@ -305,7 +375,7 @@ export class PhoneRemote {
       const episode = item === stream && stream ? this.library.get(stream.infoHash, stream.fileIndex)?.episode : item?.episode;
       const picture = item && await this.picture(this.describe(item, episode).art);
       if (!picture) throw issue(404, 'No cover for this title.');
-      if (!this.enabled || !this.keys.has(key)) throw issue(401, 'Pair this remote with the player.');
+      if (!this.enabled || !this.validKey(key)) throw issue(401, 'Pair this remote with the player.');
       res.writeHead(200, { 'Content-Type': picture.type });
       return res.end(picture.bytes);
     }
@@ -320,10 +390,7 @@ export class PhoneRemote {
       [...this.libraryEntries().values()].map(({ id, item, offline }) => ({ id, ...this.describe(item).display, offline,
         completed: Boolean(item.completed), position: item.positionSecs || 0, duration: item.durationSecs || 0 })));
     if (req.method === 'POST' && route === '/api/forget') {
-      const next = new Set(this.keys);
-      next.delete(key);
-      this.saveKeys(next);
-      this.changed();
+      this.forgetKey(key);
       return reply(res, 200, { ok: true });
     }
     const command = /^\/api\/command\/([A-Za-z0-9]+)$/.exec(route)?.[1];
@@ -350,7 +417,7 @@ export class PhoneRemote {
         args.seconds = seconds;
       }
     } else if (!NAVIGATION.has(command)) throw issue(404, 'Unknown remote action.');
-    if (!this.enabled || !this.keys.has(key)) throw issue(401, 'Pair this remote with the player.');
+    if (!this.enabled || !this.validKey(key)) throw issue(401, 'Pair this remote with the player.');
     const operationId = await this.dispatch(command, args, key);
     if (!operationId) throw issue(409, 'This action is unavailable on the player right now.');
     return reply(res, 200, command === 'playItem' ? { ok: true, operationId } : { ok: true });
