@@ -53,8 +53,8 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
     companion object {
         private const val TAG = "TorflixPage"
         private const val START_TIMEOUT_MS = 45_000L
-        /** Poster images come from these two keyless sources, as on the desktop. */
-        private val IMAGE_HOSTS = Regex("""(^|\.)(tvmaze\.com|wikimedia\.org)$""")
+        /** The same artwork hosts as on the desktop. */
+        private val IMAGE_HOSTS = Regex("""(^|\.)(tvmaze\.com|wikimedia\.org)$|^images\.metahub\.space$""")
 
         private var current: WeakReference<MainActivity>? = null
 

@@ -6,13 +6,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { cardMeta } from '../src/main/browse.js';
 import { resolveFilm, resolveShow, filmById, showEpisodes, resolveTitle, servicePath } from '../src/shared/meta/resolve.js';
 import { handle, CACHE } from '../src/shared/meta/service.js';
 import { httpGet } from '../src/shared/meta/http.js';
 import { titleSlug, MetaError } from '../src/shared/meta/util.js';
 import { reviewScores, runtimeMinutes, statements } from '../src/shared/meta/wikidata.js';
 import { pickFilmPage, pagesOf, filmSearchUrl } from '../src/shared/meta/wikipedia.js';
-import { splitCountry } from '../src/shared/meta/tvmaze.js';
+import { showInfo, splitCountry } from '../src/shared/meta/tvmaze.js';
 
 const recorded = JSON.parse(fs.readFileSync(new URL('./fixtures/meta-sources.json', import.meta.url), 'utf8'));
 const get = async (url) => {
@@ -65,6 +66,19 @@ test('a series comes from TVmaze by exact name, with seasons, cast and a backdro
   assert.ok(s.backdrop);
   assert.deepEqual(s.cast[0], { name: 'Adam Scott', character: 'Mark Scout', image: s.cast[0].image });
   assert.equal(s.credits[0].name, 'TVmaze');
+});
+
+test('a TVmaze series carries its sharpest landscape original and IMDb ID to Browse', () => {
+  const image = (width, height, type = 'background', main = false) => ({
+    type, main, resolutions: { original: { url: 'https://static.tvmaze.com/' + width + '.jpg', width, height } },
+  });
+  const info = showInfo({ id: 194, name: 'Fixture', externals: { imdb: 'tt1234567' },
+    _embedded: { images: [image(600, 338, 'background', true), image(7680, 4320), image(8000, 4500), image(7600, 9000, 'poster')] },
+  });
+  const meta = cardMeta(info);
+  assert.equal(meta.backdrop, 'https://static.tvmaze.com/7680.jpg');
+  assert.equal(meta.backdropWidth, 7680);
+  assert.equal(meta.imdbId, 'tt1234567');
 });
 
 test('namesakes are told apart by the country a release names, or its year', async () => {
