@@ -349,6 +349,10 @@ export function createCommands(ctx, platform) {
   });
   handle('cacheUsage', () => cache.usage());
   handle('shareStatus', () => ctx.share.status());
+  handle('phoneRemoteStatus', () => ctx.phoneRemote.status());
+  handle('phoneRemotePair', () => ctx.phoneRemote.pair());
+  handle('phoneRemoteForget', () => ctx.phoneRemote.forget());
+  handle('phoneRemoteAck', (id, handled, outcome) => ctx.phoneRemote.ack(id, handled, outcome));
   handle('clearCache', () => cache.clear());
   handle('openDownloadDir', (which) => platform.openPath(which === 'cache' ? cache.downloadDir : downloadDir));
   handle('openLink', async (url) => {

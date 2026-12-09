@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, realpath } from 'node:fs/promises';
+import { request } from 'node:http';
+import { buffer } from 'node:stream/consumers';
+import path from 'node:path';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
+import { PhoneRemote } from '../src/main/phone-remote.js';
+import { Player } from '../src/renderer/views/player.js';
+import { resumePosition } from '../src/shared/watch.js';
+
+const assets = fileURLToPath(new URL('../src/renderer/phone/', import.meta.url));
+const episode = { series: 'Fixture Show', season: 2, episode: 3 };
+const item = { infoHash: 'a'.repeat(40), fileIndex: 0, title: 'Fixture.Show.S02E03.mkv', source: 'internal-fixture-source', positionSecs: 42, durationSecs: 600, episode };
+
+test('a phone can reopen the native player after returning to the TV catalogue', async () => {
+  let starts = 0;
+  const player = { active: true, info: { streamId: 9 }, native: true, nativeOpen: false,
+    resumeNative() { starts++; return true; } };
+  const send = (command, streamId = 9) => Player.prototype.phoneCommand.call(player, { command, streamId });
+  assert.equal(await send('pause'), true);
+  assert.equal(await send('play', 8), false);
+  assert.equal(await send('play'), true);
+  player.nativeOpen = true;
+  assert.equal(await send('playPause'), false);
+  assert.equal(starts, 1);
+});
+
+async function fixture(t, overrides = {}) {
+  const root = await realpath(os.tmpdir());
+  const dataDir = await mkdtemp(path.join(root, 'torflix-remote-test-'));
+  const state = { stream: { ...item, id: 17, paused: false }, handled: true, events: [] };
+  const opts = { dataDir, assets, streams: { active: () => state.stream },
+    library: { get: () => item, list: () => [item] }, downloads: { offlineItems: () => [
+      { ...item, progress: { state: 'complete' } }, { ...item, fileIndex: 1, progress: { state: 'downloading' } },
+    ] }, thumbnail: () => 'data:image/png;base64,Y292ZXI=', platform: 'desktop', port: 0, networks: async () => [],
+    send: (name, payload) => { if (name === 'phone-command') { state.events.push(payload); state.remote.ack(payload.id, state.handled); } },
+    ...overrides };
+  state.remote = new PhoneRemote(opts);
+  // The OS can pick a port that browser Fetch refuses. The fixture only talks to loopback.
+  const call = async (route, { key, method = 'GET', body, headers } = {}) => {
+    const response = await new Promise((resolve, reject) => {
+      const req = request({
+        hostname: '127.0.0.1', port: state.remote.server.address().port, path: route, method,
+        headers: { ...(body && { 'Content-Type': 'application/json' }), ...(key && { Authorization: 'Bearer ' + key }), ...headers },
+      }, resolve);
+      req.once('error', reject);
+      req.end(body && JSON.stringify(body));
+    });
+    const bytes = await buffer(response);
+    return new Response(bytes.length ? bytes : null, { status: response.statusCode, headers: response.headers });
+  };
+  const pair = async () => {
+    const { code } = state.remote.pair().pairing;
+    const res = await call('/api/pair', { method: 'POST', body: { code } });
+    assert.equal(res.status, 200);
+    return (await res.json()).token;
+  };
+  t.after(async () => {
+    await state.remote.apply(false);
+    if (path.dirname(dataDir) === root && path.basename(dataDir).startsWith('torflix-remote-test-')) await rm(dataDir, { recursive: true, force: true });
+  });
+  return { state, opts, call, pair };
+}
+
+test('remote is opt-in and serves a same-origin pairing page without library or privileged RPC access', async (t) => {
+  const { state, call, pair } = await fixture(t);
+  assert.equal(state.remote.status().running, false);
+  assert.throws(() => state.remote.pair());
+  await state.remote.apply(true);
+  const page = await call('/');
+  assert.match(await page.text(), /Pair your phone/);
+  assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+  assert.equal((await call('/api/state')).status, 401);
+  assert.equal((await call('/api/library')).status, 401);
+  assert.equal((await call('/', { headers: { Origin: 'https://unrelated.invalid' } })).status, 403);
+  const key = await pair();
+  assert.equal((await call('/rpc/getSettings', { key })).status, 404);
+  assert.equal((await call('/api/command/arbitrary', { key, method: 'POST' })).status, 404);
+});
+
+test('pairing codes are bounded, expire, rotate and can be redeemed once, including concurrent requests', async (t) => {
+  const { state, call } = await fixture(t);
+  await state.remote.apply(true);
+  const post = (code) => call('/api/pair', { method: 'POST', body: { code } });
+  const firstPin = state.remote.pair().pairing.code;
+  const wrong = firstPin === '000000' ? '111111' : '000000';
+  for (let i = 0; i < 5; i++) assert.equal((await post(wrong)).status, 403);
+  assert.equal((await post(firstPin)).status, 403);
+  state.remote.pair();
+  state.remote.pin.expires = Date.now() - 1;
+  assert.equal((await post(state.remote.pin.code)).status, 403);
+  const code = state.remote.pair().pairing.code;
+  const results = await Promise.all([post(code), post(code)]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 403]);
+  assert.equal(state.remote.status().count, 1);
+  assert.equal(state.remote.status().pairing, null);
+});
+
+test('the paired library projects titles and progress, prefers finished offline files, and plays only a current entry', async (t) => {
+  const { state, call, pair } = await fixture(t);
+  await state.remote.apply(true);
+  const key = await pair();
+  const info = await (await call('/api/state', { key })).json();
+  assert.deepEqual(info.nowPlaying, { id: 17, title: 'Fixture Show', kind: 'tv', detail: 'S2 E3', position: 42, duration: 600, paused: false, artwork: true, volume: null, audioTracks: false, subtitles: false });
+  const res = await call('/api/artwork/17', { key });
+  assert.equal(res.headers.get('content-type'), 'image/png');
+  assert.equal(await res.text(), 'cover');
+  const rows = await (await call('/api/library', { key })).json();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].offline, true);
+  assert.equal(rows[0].kind, 'tv');
+  assert.equal((await call('/api/artwork/' + rows[0].id)).status, 401);
+  assert.equal(await (await call('/api/artwork/' + rows[0].id, { key })).text(), 'cover');
+  assert.doesNotMatch(JSON.stringify(rows), /internal-fixture-source|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/);
+  const play = (id) => call('/api/command/playItem', { key, method: 'POST', body: { id } });
+  assert.equal((await play(item.source)).status, 404);
+  assert.equal((await play(rows[0].id)).status, 200);
+  assert.equal(state.events.at(-1).item.source, item.source);
+  assert.equal(state.events.at(-1).offline, true);
+});
+
+test('the phone can open the audio menu before track discovery has finished', async (t) => {
+  const { state, call, pair } = await fixture(t);
+  state.stream.kind = 'video';
+  state.stream.hasAudioTracks = false;
+  await state.remote.apply(true);
+  const key = await pair();
+  const status = await (await call('/api/state', { key })).json();
+  assert.equal(status.nowPlaying.audioTracks, true);
+  assert.equal((await call('/api/command/audioTracks', { key, method: 'POST' })).status, 200);
+  assert.equal(state.events.at(-1).command, 'audioTracks');
+});
+
+test('a phone gets the actual open result through the renderer after acceptance', async (t) => {
+  const source = await readFile(new URL('../src/renderer/app.js', import.meta.url), 'utf8');
+  const history = source.match(/^function playHistory\([\s\S]*?^\}/m)?.[0];
+  assert.ok(history, 'find the renderer history playback helper');
+  const start = source.indexOf("api.on('phone-command'");
+  const end = source.indexOf('// ----- keyboard', start);
+  const listeners = {};
+  const completions = [];
+  let remote;
+  const renderer = {
+    on: (name, callback) => { listeners[name] = callback; },
+    phoneRemoteAck: async (...args) => remote.ack(...args),
+  };
+  runInNewContext(history + '\n' + source.slice(start, end), {
+    api: renderer, onError: assert.fail, resumePosition,
+    playSource(item, start) {
+      const result = Promise.withResolvers();
+      completions.push({ ...result, start: { ...start } });
+      return result.promise;
+    },
+  });
+  const { state, call, pair } = await fixture(t, { send(name, value) { void listeners[name]?.(value); } });
+  remote = state.remote;
+  await remote.apply(true);
+  const key = await pair();
+  const another = await pair();
+  const [row] = await (await call('/api/library', { key })).json();
+  const open = async () => {
+    const response = await call('/api/command/playItem', { method: 'POST', key, body: { id: row.id } });
+    assert.equal(response.status, 200);
+    return '/api/play-result/' + (await response.json()).operationId;
+  };
+  const failed = await open();
+  assert.deepEqual(completions[0].start, { positionSecs: 42, fromStart: false, offlineOnly: true });
+  assert.deepEqual(await (await call(failed, { key })).json(), { state: 'opening' });
+  assert.equal((await call(failed, { key: another })).status, 404);
+  completions[0].resolve({ state: 'failed', kind: 'notDownloaded', message: 'Private raw failure' });
+  assert.deepEqual(await (await call(failed, { key })).json(),
+    { state: 'failed', message: 'This offline download is unavailable.' });
+  const superseded = await open();
+  const succeeded = await open();
+  completions[1].resolve({ state: 'superseded' });
+  completions[2].resolve({ state: 'opened' });
+  assert.deepEqual(await (await call(superseded, { key })).json(), { state: 'superseded' });
+  assert.deepEqual(await (await call(succeeded, { key })).json(), { state: 'opened' });
+});
+
+test('a player with watch history alone can list and play titles from the phone', async (t) => {
+  const { state, call, pair } = await fixture(t, { downloads: {} });
+  await state.remote.apply(true);
+  const key = await pair();
+  const status = await (await call('/api/state', { key })).json();
+  assert.equal(status.offlineDownloads, false);
+  const [row] = await (await call('/api/library', { key })).json();
+  assert.equal(row.title, 'Fixture Show');
+  assert.equal(row.offline, false);
+  assert.equal((await call('/api/command/playItem', { key, method: 'POST', body: { id: row.id } })).status, 200);
+  assert.equal(state.events.at(-1).item.fileIndex, item.fileIndex);
+});
+
+test('posters use the existing title metadata and share a single image across paired views', async (t) => {
+  const requests = [];
+  const poster = 'https://static.tvmaze.com/uploads/images/medium_portrait/1/fixture.jpg';
+  const metadata = { enabled: true, peek: () => ({ title: 'Fixture Programme', kind: 'tv', poster }) };
+  const fetchImage = async (url, options) => {
+    requests.push(url);
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.headers.Authorization, undefined);
+    return new Response('fixture poster', { headers: { 'content-type': 'image/jpeg' } });
+  };
+  const { state, call, pair } = await fixture(t, { metadata, fetchImage, thumbnail: () => null });
+  await state.remote.apply(true);
+  const key = await pair();
+  const [film] = await (await call('/api/library', { key })).json();
+  assert.equal(film.title, 'Fixture Programme');
+  assert.equal(film.artwork, true);
+  assert.equal(requests.length, 0);
+  const paths = ['/api/artwork/17', '/api/artwork/' + film.id];
+  const images = await Promise.all(paths.map(async (route) => (await call(route, { key })).text()));
+  assert.deepEqual(images, ['fixture poster', 'fixture poster']);
+  assert.deepEqual(requests, [poster]);
+  metadata.enabled = false;
+  const stateAfter = await (await call('/api/state', { key })).json();
+  assert.equal(stateAfter.nowPlaying.artwork, false);
+  assert.equal((await call(paths[0], { key })).status, 404);
+});
+
+test('unavailable or oversized posters fall back without repeated image requests', async (t) => {
+  let poster;
+  let requests = 0;
+  const metadata = { enabled: true, peek: () => ({ poster }) };
+  const fetchImage = async (url) => {
+    requests++;
+    return url.endsWith('large') ? new Response(new Uint8Array(512 * 1024 + 1), { headers: { 'content-type': 'image/jpeg' } })
+      : new Response('<html/>', { headers: { 'content-type': 'text/html' } });
+  };
+  const { state, call, pair } = await fixture(t, { metadata, fetchImage, thumbnail: () => null });
+  await state.remote.apply(true);
+  const key = await pair();
+  const cover = () => call('/api/artwork/17', { key });
+  poster = 'https://unrelated.invalid/fixture.jpg';
+  assert.equal((await cover()).status, 404);
+  assert.equal(requests, 0);
+  for (const name of ['wrong-type', 'large']) {
+    poster = 'https://upload.wikimedia.org/wikipedia/commons/' + name;
+    assert.equal((await cover()).status, 404);
+    assert.equal((await cover()).status, 404);
+  }
+  assert.equal(requests, 2);
+});
+
+test('playback commands are acknowledged, have a stream identity, and reject a stale timeline', async (t) => {
+  const { state, call, pair } = await fixture(t);
+  await state.remote.apply(true);
+  const key = await pair();
+  const send = (action, body) => call('/api/command/' + action, { key, body, method: 'POST' });
+  assert.equal((await send('seek', { streamId: 16, seconds: 56 })).status, 409);
+  assert.equal((await send('setVolume', { streamId: 16, volume: 0.4 })).status, 409);
+  assert.equal((await send('setVolume', { streamId: 17, volume: 1.1 })).status, 400);
+  assert.equal((await send('setVolume', { streamId: 17, volume: 0.4 })).status, 200);
+  assert.equal(state.events.at(-1).volume, 0.4);
+  assert.equal((await send('seek', { streamId: 17, seconds: 601 })).status, 400);
+  assert.equal((await send('seek', { streamId: 17, seconds: 55 })).status, 200);
+  assert.equal(state.events.at(-1).seconds, 55);
+  assert.equal((await send('pause')).status, 200);
+  assert.equal(state.events.at(-1).streamId, 17);
+  state.stream.externalPlayer = true;
+  assert.equal((await (await call('/api/state', { key })).json()).nowPlaying, null);
+  assert.equal((await send('pause')).status, 409);
+  state.handled = false;
+  assert.equal((await send('down')).status, 409);
+  state.stream = null;
+  assert.equal((await send('playPause')).status, 409);
+  assert.equal((await (await call('/api/state', { key })).json()).nowPlaying, null);
+});
+
+test('pairing survives a restart and can be revoked individually or altogether', async (t) => {
+  const { state, opts, call, pair } = await fixture(t);
+  await state.remote.apply(true);
+  const a = await pair(), b = await pair();
+  assert.ok(!(await readFile(path.join(opts.dataDir, 'phone-remotes.json'), 'utf8')).includes(a));
+  await state.remote.apply(false);
+  state.remote = new PhoneRemote(opts);
+  await state.remote.apply(true);
+  assert.equal((await call('/api/state', { key: a })).status, 200);
+  assert.equal((await call('/api/forget', { key: a, method: 'POST' })).status, 200);
+  assert.equal((await call('/api/state', { key: a })).status, 401);
+  assert.equal((await call('/api/state', { key: b })).status, 200);
+  state.remote.forget();
+  assert.equal((await call('/api/state', { key: b })).status, 401);
+});

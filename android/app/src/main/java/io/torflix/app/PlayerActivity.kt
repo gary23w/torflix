@@ -74,6 +74,12 @@ class PlayerActivity : Activity() {
 
         private var current: WeakReference<PlayerActivity>? = null
 
+        fun isInFront() = current?.get()?.resumed == true
+
+        fun phoneCommand(request: JSONObject): Boolean? {
+            val activity = current?.get()?.takeIf { it.resumed && !it.isFinishing } ?: return null
+            return activity.handlePhone(request)
+        }
         private var latestPreparation: Int? = null
         private var preparationCancelled = false
 
@@ -101,6 +107,54 @@ class PlayerActivity : Activity() {
     }
 
     private val main = Handler(Looper.getMainLooper())
+    private var resumed = false
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+    }
+
+    override fun onPause() {
+        resumed = false
+        super.onPause()
+    }
+
+    private fun handlePhone(request: JSONObject): Boolean {
+        val action = request.optString("command")
+        val key = when (action) {
+            "up" -> KeyEvent.KEYCODE_DPAD_UP
+            "down" -> KeyEvent.KEYCODE_DPAD_DOWN
+            "left" -> KeyEvent.KEYCODE_DPAD_LEFT
+            "right" -> KeyEvent.KEYCODE_DPAD_RIGHT
+            "select" -> KeyEvent.KEYCODE_DPAD_CENTER
+            "back" -> KeyEvent.KEYCODE_BACK
+            else -> null
+        }
+        if (key != null) {
+            if (trackControls.sendRemoteKey(key)) return true
+            if (key == KeyEvent.KEYCODE_BACK) { finish(); return true }
+            val down = dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
+            return dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key)) || down
+        }
+        val p = player ?: return false
+        if (request.optInt("streamId", -1) != streamId) return false
+        when (action) {
+            "play" -> p.play()
+            "pause" -> p.pause()
+            "playPause" -> if (p.playWhenReady) p.pause() else p.play()
+            "rewind10" -> p.seekBack()
+            "forward10" -> p.seekForward()
+            "seek" -> p.seekTo((request.getDouble("seconds") * 1000).toLong())
+            "volumeUp" -> p.volume = (p.volume + 0.1f).coerceAtMost(1f)
+            "setVolume" -> p.volume = request.getDouble("volume").toFloat().coerceIn(0f, 1f)
+            "volumeDown" -> p.volume = (p.volume - 0.1f).coerceAtLeast(0f)
+            "audioTracks" -> trackControls.showAudio()
+            "subtitles" -> trackControls.showSubtitles()
+            else -> return false
+        }
+        report()
+        return true
+    }
     private lateinit var view: PlayerView
     private lateinit var trackControls: PlaybackTrackControls
     private var subtitlePickerStream: Int? = null

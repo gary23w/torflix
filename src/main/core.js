@@ -7,6 +7,7 @@
 
 import path from 'node:path';
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import fsp from 'node:fs/promises';
 import { checkFolder, SettingsStore, STORE_LOCKS } from './settings.js';
 import { Library } from './library.js';
@@ -31,6 +32,7 @@ import { MediaTools } from './media-tools.js';
 import { ShareServer } from './share.js';
 import { Social } from './social.js';
 import { JsonStore } from './store.js';
+import { PhoneRemote } from './phone-remote.js';
 
 async function openDownloadStorage(dataDir, savedDir, { recoverFolder, desktop, chosenFolder }) {
   let downloadDir = savedDir;
@@ -83,7 +85,7 @@ async function openDownloadStorage(dataDir, savedDir, { recoverFolder, desktop, 
 export async function createCore({
   dataDir, defaultDownloadDir, send, version = '0', platform = null, share: shareOpts = {},
   storeEdition = false, recoverFolder, fallbackDownloadVolume = false,
-  resumeDirFor = () => path.join(dataDir, 'resume'),
+  resumeDirFor = () => path.join(dataDir, 'resume'), phoneAssets,
 }) {
   // On a computer Torflix keeps sharing what was watched (until the ratio in Settings):
   // Torflix in a browser tab can get a film only from a computer that still has it. It is
@@ -164,9 +166,14 @@ export async function createCore({
   const cache = new Cache({ managedDir: cacheDir, engine, library, settings, offline });
   const social = new Social({ store: new JsonStore(path.join(dataDir, 'account.json'), () => ({})), serviceOf: () => settings.settings.community.service });
   const share = new ShareServer({ dataDir, settings, library, browse, titles, streams, version, ...shareOpts });
+  const phoneRemote = new PhoneRemote({ dataDir, streams, library, downloads, metadata, send, platform,
+    thumbnail: (hash) => prefetch.snapshot([hash]).thumbnails[hash],
+    assets: phoneAssets ?? fileURLToPath(new URL('../renderer/phone/', import.meta.url)) });
+
   await Promise.all([engine.start(), server.listen()]);
   // Sharing to TVs starts in the background; Settings turns it on and off.
   share.apply();
+  if (settings.settings.network.phoneRemote) phoneRemote.apply(true);
 
   search.setSink((searchId, progress) => send('search-progress', { searchId, progress }));
   library.on('expired-playback-row', (id) => send('expired-playback-row', id));
@@ -186,6 +193,7 @@ export async function createCore({
   settings.on('change', (_now, _before, changed) => {
     send('settings-changed', settings.view());
     if (changed.includes('network.shareOnLan')) share.apply();
+    if (changed.includes('network.phoneRemote')) phoneRemote.apply(_now.network.phoneRemote);
   });
   share.on('status', () => share.status().then((status) => send('share-status', status)));
 
@@ -198,7 +206,7 @@ export async function createCore({
   const bridge = new Bridge({ engine, settings, store: new JsonStore(path.join(dataDir, 'bridge.json'), () => ({})), serviceOf, trackers: WEB_TRACKERS, pipes, remote: onTv });
   const quic = onComputer ? new Quic({ bridge, settings, serviceOf }) : null;
 
-  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, dataDir, downloadDir, browse, titles, metadata, media, share, offline, social, bridge, pipes, quic };
+  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, dataDir, downloadDir, browse, titles, metadata, media, share, phoneRemote, offline, social, bridge, pipes, quic };
 
   ctx.verifyDownloadFolder = (folder) => verifyDownloadFolder(dataDir, folder);
   ctx.startBackground = () => {
@@ -228,6 +236,7 @@ export async function createCore({
         await prefetch.reset();
         await preloader.destroy();
         await share.close();
+        await phoneRemote.apply(false);
         await server.close();
         await engine.destroy();
         await releaseNative();

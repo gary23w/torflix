@@ -391,6 +391,8 @@ Torflix has no telemetry. Its traffic is:
   once a day while its window is visible. If you choose to download an update it also contacts GitHub.
 - With Share to TVs on, the players on the local network: it answers their searches (SSDP,
   UDP 1900) and serves its folders and videos to them on port 8327, to their addresses only.
+- With the phone remote on, paired remotes on the local network can see playback and library
+  details and control the app.
 
 FFmpeg, when used on the desktop, runs locally and reads only from the loopback stream server.
 
