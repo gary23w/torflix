@@ -50,12 +50,169 @@ test('a Knaben hit becomes a result with Torznab categories', () => {
   assert.equal(fromKnaben(knabenHit({ title: ' ' })), null);
 });
 
+test('catalogue pages respect release language, enabled providers and provider-specific genre evidence', async () => {
+  const calls = [];
+  const settings = { settings: defaultSettings() };
+  settings.settings.search.audioLanguage = 'en';
+  settings.settings.search.thePirateBay = false;
+  settings.settings.search.theRarBg = true;
+  const search = new SearchService({ settings, fetchImpl: async (url, opts) => {
+    const u = new URL(url);
+    calls.push(u.host);
+    if (u.host === 'api.knaben.org') {
+      assert.equal(u.pathname, '/v2/search');
+      assert.deepEqual(['f', 's', 'q', 'c', 'o'].map((key) => u.searchParams.get(key)), ['24', '24', '1995', '3000000', 'seeders']);
+      return Response.json({ hits: [knabenHit({ title: 'Fixture.1995.1080p.FRENCH' })], total: 25 });
+    }
+    assert.equal(u.searchParams.get('page'), '2');
+    assert.equal(u.searchParams.get('sort'), 'seeders');
+    assert.equal(u.searchParams.get('genre'), 'drama');
+    assert.equal(u.searchParams.get('year_min'), '1995');
+    assert.equal(u.searchParams.get('year_max'), '1995');
+    return Response.json({ page: 2, pages: 3, results: [{ name: 'Another.1995.1080p.English', infoHash: HASH_A, category: 'Movies' }] });
+  } });
+  const opts = { categories: [2000], year: '1995', genre: 'drama', page: 1, signal: new AbortController().signal };
+  const batch = await search.catalogue(opts);
+  assert.deepEqual(batch.results.map((r) => [r.infoHash, r.catalogueYear, r.catalogueGenre]), [[HASH_A.toLowerCase(), 1995, 'drama']]);
+  assert.equal(batch.hasMore, true);
+  settings.settings.search.theRarBg = false;
+  assert.equal((await search.catalogue(opts)).results.length, 0);
+  assert.equal(calls.filter((host) => host === 'therarbg.com').length, 1);
+});
+
+test('Browse reads native video categories and genres, caches the lists and honours provider preferences', async () => {
+  const urls = [], settings = { settings: defaultSettings() };
+  settings.settings.search.thePirateBay = false;
+  const search = new SearchService({ settings, fetchImpl: async (url) => {
+    urls.push(url);
+    if (new URL(url).host === 'knaben.org') return new Response(
+      '<div><input class="catCheck" value="003006000" id="good"><label for="good">Bollywood</label></div>' +
+      '<div><input class="catCheck" value="005001000" id="other"><label for="other">Other</label></div>');
+    return Response.json({ paths: { '/api/v1/search/': { get: { parameters: [{ name: 'genre', description: 'Choose up to 3: Drama' }] } } } });
+  } });
+  assert.deepEqual(await search.catalogueOptions(), { categories: [[3006000, 'Films · Bollywood']], genres: [] });
+  settings.settings.search.theRarBg = true;
+  const [one, two] = await Promise.all([search.catalogueOptions(), search.catalogueOptions()]);
+  assert.deepEqual(one.genres, ['Drama']);
+  assert.deepEqual(one, two);
+  settings.settings.search.theRarBg = false;
+  assert.deepEqual((await search.catalogueOptions()).genres, []);
+  assert.equal(urls.length, 2);
+});
+
+test('a native category searches that index category and unsupported genres and years cannot certify unrelated releases', async () => {
+  const settings = { settings: defaultSettings() }, urls = [];
+  settings.settings.search.thePirateBay = false;
+  settings.settings.search.theRarBg = true;
+  const search = new SearchService({ settings, fetchImpl: async (url) => {
+    const u = new URL(url); urls.push(u);
+    if (u.host === 'api.knaben.org') return Response.json({ hits: [knabenHit({ categoryId: [3000000, 3006000] }), knabenHit({ hash: HASH_A })] });
+    return Response.json({ results: [{ name: 'Fixture.1995.1080p', category: 'Movies', infoHash: HASH_A }], pages: 1 });
+  } });
+  const opts = { categories: [2000], page: 0, year: '', genre: '', signal: new AbortController().signal };
+  const category = await search.catalogue({ ...opts, category: 3006000 });
+  assert.deepEqual(category.results.map((r) => r.infoHash), [HASH_B.toLowerCase()]);
+  assert.deepEqual(urls.map((u) => [u.pathname, u.searchParams.get('c')]), [['/v2/browse', '3006000']]);
+  const unsupported = await search.catalogue({ ...opts, genre: 'biography' });
+  assert.equal(unsupported.results.some((r) => r.catalogueGenre), false);
+  assert.equal(urls.find((u) => u.host === 'therarbg.com').searchParams.has('genre'), false);
+  const early = await search.catalogue({ ...opts, year: '1899' });
+  const rarbgYear = urls.filter((u) => u.host === 'therarbg.com').at(-1);
+  assert.equal(rarbgYear.searchParams.get('q'), '1899');
+  assert.equal(rarbgYear.searchParams.has('year_min'), false);
+  assert.ok(early.results.every((r) => !r.catalogueYear));
+});
+
+test('each selected provider serves its own filtered catalogue and only certifies the fields it supports', async (t) => {
+  for (const { key } of INDEX_PROVIDERS) await t.test(key, async () => {
+    const settings = { settings: defaultSettings() }, calls = [];
+    for (const provider of INDEX_PROVIDERS) settings.settings.search[provider.key] = provider.key === key;
+    const named = key === 'theRarBg' || key === 'kickassTorrents';
+    const expectedOrigin = named ? (key === 'theRarBg' ? 'therarbg.com' : 'kickasstorrents.xyz') :
+      (key === 'thePirateBay' ? 'apibay.org' : 'api.knaben.org');
+    const search = new SearchService({ settings, fetchImpl: async (url) => {
+      const u = new URL(url); calls.push(u);
+      if (named) return Response.json({ results: [{ name: 'Fixture.1995.1080p', infoHash: HASH_A, category: 'Movies', url: '/post-detail/fixture/' }] });
+      if (key === 'thePirateBay') return Response.json([tpbRow(), tpbRow({ category: 208, info_hash: HASH_B })]);
+      return Response.json({ hits: [knabenHit({ hash: HASH_A, trackerId: '1337x' }), knabenHit({ trackerId: 'other' })] });
+    } });
+    const batch = await search.catalogue({ categories: [2000], category: 3001000, genre: 'drama', year: '1995', page: 0 });
+    assert.deepEqual(calls.map((u) => u.host), [expectedOrigin]);
+    assert.equal(batch.partial, false);
+    assert.equal(batch.results.length, key === 'knaben' ? 2 : 1);
+    const [row] = batch.results, params = calls[0].searchParams;
+    if (named) {
+      assert.deepEqual(['category', 'year_min', 'year_max', 'resolution', 'genre', 'sort'].map((k) => params.get(k)),
+        ['movies', '1995', '1995', '720p,1080p', 'drama', 'seeders']);
+      assert.equal(row.catalogueYear, 1995);
+      assert.equal(row.catalogueGenre, 'drama');
+      assert.equal(new URL(row.detailsUrl).host, expectedOrigin);
+    } else {
+      assert.equal(params.get('q'), '1995');
+      assert.equal(row.catalogueYear, undefined);
+      assert.equal(row.catalogueGenre, undefined);
+      if (key === 'thePirateBay') assert.equal(params.get('cat'), '207');
+      else {
+        assert.equal(params.get('c'), '3001000');
+        assert.equal(params.get('t'), key === 'knaben1337x' ? '1337x' : null);
+        if (key === 'knaben1337x') assert.deepEqual(row.indexers, ['1337x via Knaben']);
+      }
+    }
+  });
+});
+
+test('Pirate Bay category charts are ranked together, paged without repeat requests, and isolated by native category', async () => {
+  const settings = { settings: defaultSettings() }, calls = [];
+  settings.settings.search.knaben = false;
+  const sources = SOURCES.map((s) => ({ ...s, gapMs: 0 }));
+  const service = new SearchService({ settings, sources, fetchImpl: async (url) => {
+    const cat = Number(new URL(url).pathname.match(/_(\d+)\.json$/)[1]); calls.push(cat);
+    const rows = Array.from({ length: 30 }, (_, i) => tpbRow({ category: cat, info_hash: (cat * 100 + i).toString(16).padStart(40, '0'), seeders: (cat === 211 ? 500 : 40) - i }));
+    return Response.json([...rows, tpbRow({ category: '208', seeders: '999' })]);
+  } });
+  const opts = { categories: [2000], category: 0, year: '', genre: '', page: 0 };
+  const first = await service.catalogue(opts);
+  const next = await service.catalogue({ ...opts, page: 1 });
+  const onlyUhd = await service.catalogue({ ...opts, category: 3003000, page: 1 });
+  assert.deepEqual(calls.sort(), [201, 202, 207, 209, 210, 211]);
+  assert.equal(first.results[0].seeders, 500);
+  assert.ok(next.results.every((r) => !first.results.some((old) => old.infoHash === r.infoHash)));
+  assert.deepEqual([onlyUhd.results.length, onlyUhd.hasMore], [6, false]);
+  assert.equal((await service.catalogue({ ...opts, category: 3006000 })).results.length, 0);
+});
+
+test('Pirate Bay pages surviving charts and includes the front of a recovered chart', async () => {
+  const settings = { settings: defaultSettings() };
+  settings.settings.search.knaben = false;
+  let recovered = false;
+  const sources = SOURCES.map((s) => ({ ...s, gapMs: 0 }));
+  const search = new SearchService({ settings, sources, fetchImpl: async (url) => {
+    const category = Number(new URL(url).pathname.match(/_(\d+)\.json$/)[1]);
+    if (category === 211 && !recovered) return new Response('', { status: 503 });
+    const count = category === 207 ? 55 : category === 211 ? 1 : 0;
+    return Response.json(Array.from({ length: count }, (_, i) => tpbRow({
+      category, info_hash: (category * 100 + i).toString(16).padStart(40, '0'),
+      seeders: (recovered && category === 211 ? 1_000 : 100) - i,
+    })));
+  } });
+  const opts = { categories: [2000], category: 0, year: '', genre: '', page: 0 };
+  const first = await search.catalogue(opts);
+  const second = await search.catalogue({ ...opts, page: 1, cursor: first.cursor });
+  assert.deepEqual([first.partial, first.hasMore, second.partial, second.hasMore], [true, true, true, true]);
+  recovered = true;
+  const third = await search.catalogue({ ...opts, page: 2, cursor: second.cursor });
+  assert.deepEqual([third.partial, third.hasMore, third.results[0].seeders], [false, false, 1_000]);
+  assert.equal(new Set([...first.results, ...second.results, ...third.results].map((r) => r.infoHash)).size, 56);
+});
+
 test('turning every provider off leaves both Search and Browse idle', async () => {
   const settings = { settings: defaultSettings() }, calls = [];
   for (const { key } of INDEX_PROVIDERS) settings.settings.search[key] = false;
   const search = new SearchService({ settings, fetchImpl: (...args) => { calls.push(args); throw Error('unexpected request'); } });
   assert.throws(() => search.start('example'), /Enable a search index/);
   await assert.rejects(search.quick('example'), /Enable a search index/);
+  assert.deepEqual(await search.catalogueOptions(), { categories: [], genres: [] });
+  assert.deepEqual(await search.catalogue({ categories: [2000], page: 0 }), { results: [], hasMore: false, partial: false, cursor: {} });
   assert.equal(calls.length, 0);
 });
 

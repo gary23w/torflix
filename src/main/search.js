@@ -16,6 +16,7 @@ import { magnetHash, SOURCES } from './indexers.js';
 const PROGRESS_INTERVAL_MS = 150;
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_QUERY_LENGTH = 200;
+const MAX_CATALOGUE_HASHES = 1_000;
 /** Least time between the starts of two requests to one host. */
 const HOST_GAP_MS = 350;
 
@@ -255,6 +256,8 @@ export class SearchService {
     this.current = null;
     /** @type {Map<string, {at:number, search:Search}>} */
     this.cache = new Map();
+    this.browseOptionCache = new Map();
+    this.catalogueListings = new Map();
     this.scopeController = new AbortController();
     settings?.on?.('change', (current, previous) => {
       if (indexScope(current?.search) === indexScope(previous?.search)) return;
@@ -262,6 +265,7 @@ export class SearchService {
       this.scopeController.abort();
       this.scopeController = new AbortController();
       this.quickPending.clear();
+      for (const [key, entry] of this.browseOptionCache) if (entry.pending) this.browseOptionCache.delete(key);
     });
     /** When a request to each host last started, and the turn the next one waits for. */
     this.lastRequest = new Map();
@@ -372,6 +376,86 @@ export class SearchService {
   #evict() {
     const now = Date.now();
     for (const [k, v] of this.cache) if (now - v.at > CACHE_TTL_MS) this.cache.delete(k);
+  }
+
+  /** One page from indexes that support category browsing. It shares their normal pacing and release filters. */
+  async catalogue({ categories, category, year, genre, page, cursor, signal }) {
+    const prefs = this.settings?.settings.search ?? {};
+    const eligible = this.activeSources.filter((s) => s.catalogue && (!s.supports || s.supports({ category, year })));
+    const sources = eligible.filter(({ id }) => cursor?.[id] !== null);
+    const next = Object.fromEntries(eligible.filter(({ id }) => cursor?.[id] === null).map(({ id }) => [id, null]));
+    if (!sources.length) return { results: [], hasMore: false, partial: false, cursor: next };
+    signal = signal ? AbortSignal.any([signal, this.scopeController.signal]) : this.scopeController.signal;
+    const limit = 24;
+    const hideAdult = prefs.hideAdult !== false;
+    const found = new Search({ id: 0, query: year, categories, limit: limit * sources.length,
+      hideAdult, audioConverts: this.audioConverts, browser: this.browser });
+    const positions = sources.map(({ id }) => {
+      const position = cursor?.[id];
+      if (Array.isArray(position)) return position.slice(-MAX_CATALOGUE_HASHES)
+        .filter((hash) => typeof hash === 'string' && HASH_RE.test(hash));
+      return Number.isSafeInteger(position) && position >= 0 && position <= 10000 ? position : page;
+    });
+    const pages = await Promise.allSettled(sources.map(async (source, i) => source.catalogue({
+      categories, category, year, genre, page: Number.isInteger(positions[i]) ? positions[i] : page,
+      cursor: Array.isArray(positions[i]) ? positions[i] : undefined, limit, hideAdult, userAgent: this.userAgent, signal,
+      fetchImpl: (url, init) => this.#paced({ host: source.catalogueHost ?? source.host, gapMs: source.gapMs },
+        () => this.fetchImpl(url, init), init.signal ?? signal),
+      listingCache: this.catalogueListings, options: this.browseOptionCache.get(source.browseOptions)?.data ?? source.defaultOptions,
+    })));
+    signal.throwIfAborted();
+    const genreMatches = new Set(), yearMatches = new Set();
+    let hasMore = false;
+    let partial = false;
+    let answered = 0;
+    for (const [i, response] of pages.entries()) {
+      const { id, name } = sources[i];
+      next[id] = positions[i];
+      if (response.status !== 'fulfilled') continue;
+      answered++;
+      const { results, hasMore: more, verifiedGenre, verifiedYear, cursor: position } = response.value;
+      const incomplete = Boolean(response.value.partial);
+      hasMore ||= more && (!incomplete || position !== undefined);
+      partial ||= incomplete;
+      // A provider can advance incomplete pages when it accounts for the results
+      // it has already sent. Otherwise, retry at the same offset.
+      if (position !== undefined) next[id] = more || incomplete ? position.slice(-MAX_CATALOGUE_HASHES) : null;
+      else if (!incomplete) next[id] = more ? (Number.isInteger(positions[i]) ? positions[i] : page) + 1 : null;
+      found.absorb(results, name);
+      for (const r of results) {
+        if (verifiedGenre) genreMatches.add(r.infohash);
+        if (verifiedYear) yearMatches.add(r.infohash);
+      }
+    }
+    if (!answered) throw new SearchError(describeError(pages[0]?.reason ?? 'No catalogue index is available.'));
+    const results = found.response(prefs.audioLanguage).results;
+    for (const r of results) {
+      if (yearMatches.has(r.infoHash)) r.catalogueYear = Number(year);
+      if (genreMatches.has(r.infoHash)) r.catalogueGenre = genre;
+    }
+    return { results, hasMore, partial: partial || answered < sources.length, cursor: next };
+  }
+
+  /** The enabled indexes' published filter choices. Reuse concurrent requests and keep a good list for a day. */
+  async catalogueOptions() {
+    const sources = this.activeSources.filter((s) => s.browseOptions || s.defaultOptions);
+    const signal = this.scopeController.signal;
+    const options = await Promise.all(sources.map((source) => {
+      if (!source.browseOptions) return source.defaultOptions;
+      let entry = this.browseOptionCache.get(source.browseOptions);
+      if (entry && entry.until > Date.now()) return entry.pending ?? entry.data;
+      entry = { data: entry?.data ?? source.defaultOptions, until: Infinity };
+      this.browseOptionCache.set(source.browseOptions, entry);
+      entry.pending = this.#paced(source, () => source.browseOptions({ userAgent: this.userAgent, signal, fetchImpl: this.fetchImpl }), signal)
+        .then((data) => { entry.data = data; entry.until = Date.now() + 86_400_000; })
+        .catch(() => { entry.until = signal.aborted ? 0 : Date.now() + 60_000; })
+        .then(() => { entry.pending = null; return entry.data; });
+      return entry.pending;
+    }));
+    signal.throwIfAborted();
+    const categories = new Map(options.flatMap((o) => o?.categories ?? []));
+    const genres = new Set(options.flatMap((o) => o?.genres ?? []));
+    return { categories: [...categories], genres: [...genres] };
   }
 
   /** Runs `fn` once a request to `host` may start: starts are spaced, requests may overlap. */

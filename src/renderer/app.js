@@ -323,7 +323,7 @@ function applySettings(view, message) {
   settingsView.setView(view);
   updateRail();
   browseView.setEnabled(view.settings.browse.enabled);
-  browseView.setFilterSettings(view.settings);
+  browseView.setCatalogueSettings(view.settings);
   if (indexesChanged) {
     titleSeeds.clear();
     titleView.invalidate();
@@ -916,6 +916,7 @@ api.on('preload-status', (status) => {
 api.on('thumbnail', (payload) => searchView.handleThumbnail(payload));
 api.on('prefetched', (payload) => searchView.handlePrefetched(payload));
 api.on('browse-rows', (view) => browseView.setRows(view));
+api.on('catalogue-progress', (payload) => browseView.handleCatalogueProgress(payload));
 api.on('title-meta', (payload) => {
   browseView.handleMeta(payload);
   titleView.handleMeta(payload);

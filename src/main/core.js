@@ -175,6 +175,7 @@ export async function createCore({
   prefetch.on('thumbnail', (payload) => send('thumbnail', payload));
   prefetch.on('prefetched', (payload) => send('prefetched', payload));
   browse.on('rows', (payload) => send('browse-rows', payload));
+  browse.on('catalogue-progress', (payload) => send('catalogue-progress', payload));
   browse.on('title-meta', (payload) => send('title-meta', payload));
   engine.on('torrent-error', (entry, err) => send('torrent-error', { torrentId: entry.id, message: err?.message ?? String(err) }));
   engine.on('client-error', (payload) => send('engine-error', payload));

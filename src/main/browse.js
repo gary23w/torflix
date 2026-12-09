@@ -15,6 +15,7 @@ import { pickable } from '../shared/quality.js';
 import { META_VERSION } from '../shared/meta/resolve.js';
 import { editionMeta, hasSeasonYear } from '../shared/meta/tvmaze.js';
 import { describeError } from './search.js';
+import { FIRST_RELEASE_YEAR, genreKey, indexCategoryKind, matchesBrowseFilters } from '../shared/browse-filters.js';
 import { indexScope, INDEX_PROVIDERS, indexEnabled } from '../shared/index-providers.js';
 
 const ROWS_TTL_MS = 30 * 60 * 1000;
@@ -83,6 +84,8 @@ function mergeGroup(into, from) {
     into.title = from.title;
   }
   into.year ??= from.year;
+  if (from.catalogueYear) into.catalogueYear = from.catalogueYear;
+  if (from.catalogueGenres) into.catalogueGenres = [...new Set([...(into.catalogueGenres ?? []), ...from.catalogueGenres])];
 }
 
 /**
@@ -102,7 +105,7 @@ export function groupResults(results, kind, { perTitle = TORRENTS_PER_TITLE, ser
     const tkey = titleKey(parsed.title);
     if (!tkey) continue;
     const editions = seriesYears?.get(tkey);
-    const year = parsed.year ?? (editions?.size === 1 ? editions.values().next().value : null);
+    const year = r.catalogueYear ?? parsed.year ?? (editions?.size === 1 ? editions.values().next().value : null);
     const key = kind === 'tv' ? seriesKey(parsed.title, year) : `movie:${tkey}:${year ?? ''}`;
     let g = groups.get(key);
     if (!g) {
@@ -114,6 +117,8 @@ export function groupResults(results, kind, { perTitle = TORRENTS_PER_TITLE, ser
       g.title = parsed.title;
     }
     g.year ??= parsed.year;
+    if (r.catalogueYear) g.catalogueYear = r.catalogueYear;
+    if (r.catalogueGenre && !g.catalogueGenres?.includes(r.catalogueGenre)) (g.catalogueGenres ??= []).push(r.catalogueGenre);
     g.seeders += r.seeders ?? 0;
     g.peers += r.peers ?? 0;
     g.torrents.push({
@@ -221,9 +226,20 @@ export class Browse extends EventEmitter {
     }
     this.building = null;
     this.controller = null;
+    this.catalogueController = null;
+    this.catalogueAhead = null;
+    this.catalogueTitles = new Map();
+    this.catalogueRetry = null;
     this.visible = false;
     settings.on?.('change', (current, previous) => {
       const scopeChanged = indexScope(current?.search) !== indexScope(previous?.search);
+      if (current?.browse?.enabled !== previous?.browse?.enabled || current?.browse?.fetchInfo !== previous?.browse?.fetchInfo ||
+          scopeChanged) {
+        this.cancelCatalogue();
+        this.catalogueRetry = null;
+        for (const key of this.catalogueTitles.keys()) this.titles.delete(key);
+        this.catalogueTitles.clear();
+      }
       if (scopeChanged) {
         this.titles.clear();
         this.enriching.clear();
@@ -246,6 +262,7 @@ export class Browse extends EventEmitter {
 
   setVisible(visible) {
     this.visible = Boolean(visible);
+    if (!this.visible) this.cancelCatalogue();
     // Back on screen after an error, with no retry waiting (it came due while the page was away): ask now.
     if (this.visible && this.enabled && this.#hasMatchingRows() && this.cachedRows.error && !this.building && !this.retryTimer) {
       this.#refreshInBackground();
@@ -266,6 +283,168 @@ export class Browse extends EventEmitter {
 
   get hasIndexes() {
     return INDEX_PROVIDERS.some(({ key }) => indexEnabled(this.settings.settings.search, key));
+  }
+
+  cancelCatalogue(id) {
+    if (id !== undefined && id !== this.catalogueId) return;
+    this.catalogueController?.abort();
+    this.catalogueController = null;
+    this.#stopCatalogueAhead();
+  }
+
+  #stopCatalogueAhead() {
+    this.catalogueAhead?.controller.abort();
+    this.catalogueAhead = null;
+  }
+
+  /** A requested catalogue page is independent of the featured rows and never opens a torrent. */
+  async catalogue({ kind = '', category = 0, year = '', genre = '', page = 0, id, cursor, prefetch = false } = {}) {
+    if (!this.enabled) throw new Error('Browse is turned off.');
+    const nativeKind = indexCategoryKind(category);
+    if ((id !== undefined && (typeof id !== 'string' || id.length > 80)) ||
+        !['', 'movie', 'tv'].includes(kind) || (category !== 0 && (!nativeKind || kind !== '')) || typeof genre !== 'string' || genre.length > 80 ||
+        !Number.isSafeInteger(page) || page < 0 || page > 10000 || typeof year !== 'string' ||
+        (year && (!/^\d{4}$/.test(year) || +year < FIRST_RELEASE_YEAR || +year > new Date().getFullYear() + 1))) {
+      throw new Error('Invalid catalogue filter.');
+    }
+    const filters = { kind, category, genre, year };
+    const pageKey = (at, positions) => JSON.stringify([filters, at, positions]);
+    const key = pageKey(page, cursor);
+    const retry = this.catalogueRetry?.key === key ? this.catalogueRetry : null;
+    const ahead = !retry && this.catalogueAhead?.key === key ? this.catalogueAhead : null;
+    if (ahead) this.catalogueAhead = null;
+    this.cancelCatalogue();
+    const controller = ahead?.controller ?? new AbortController();
+    const { signal } = controller;
+    this.catalogueController = controller;
+    this.catalogueId = id;
+    try {
+      const kinds = nativeKind ? [nativeKind] : kind ? [kind] : ['movie', 'tv'];
+      const prepared = ahead ? await ahead.promise : null;
+      signal.throwIfAborted();
+      const listing = retry ?? prepared ?? await this.#cataloguePage(kinds, { ...filters, page, cursor, signal });
+      signal.throwIfAborted();
+      const { items, hasMore, partial, next } = listing;
+      const nextPageKey = pageKey(page + 1, next);
+      if (prefetch === true && genre && hasMore && !partial && page < 10000) {
+        // Look up the next page while this page's genre checks run, using each
+        // provider's cursor to keep its place in the results.
+        const nextController = new AbortController();
+        const promise = this.#cataloguePage(kinds, { ...filters, page: page + 1, cursor: next, signal: nextController.signal })
+          .catch(() => null);
+        this.catalogueAhead = { key: nextPageKey, controller: nextController, promise };
+      }
+      const publish = (matches) => {
+        if (!genre || !id || signal.aborted || !matches.length) return;
+        this.#rememberCatalogue(matches);
+        this.emit('catalogue-progress', { id, page, items: matches });
+      };
+      const unchecked = [];
+      if (this.settings.settings.browse.fetchInfo) {
+        const pending = [];
+        for (const item of items) {
+          item.meta = cardMeta(editionMeta(item, this.metadata.peek(item)));
+          if (!item.meta) pending.push(item);
+        }
+        if (genre && id) {
+          const confirmed = new Set(items.filter((item) =>
+            (!year || item.catalogueYear || item.meta) && matchesBrowseFilters(item, filters)));
+          publish([...confirmed]);
+          // Artwork for already confirmed titles can wait behind genre checks.
+          pending.sort((a, b) => Number(confirmed.has(a)) - Number(confirmed.has(b)));
+        }
+        // Bound work on a TV and stop scheduling lookups as soon as a filter is replaced.
+        let metadataUnavailable = false;
+        const enrich = async () => {
+          while (pending.length && !signal.aborted && !metadataUnavailable) {
+            const item = pending.shift();
+            try {
+              item.meta = cardMeta(editionMeta(item, await this.metadata.title(item, { lane: 'card' })));
+              if (genre && id && matchesBrowseFilters(item, filters)) publish([item]);
+            }
+            catch {
+              unchecked.push(item);
+              metadataUnavailable = true;
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(4, pending.length) }, enrich));
+        unchecked.push(...pending);
+      }
+      signal.throwIfAborted();
+      // Index cursors already account for these releases. Hold the titles whose metadata
+      // is needed by the current filter so a retry can finish this page, even at the end.
+      const unverified = unchecked.filter((item) => !matchesBrowseFilters(item, filters));
+      this.catalogueRetry = unverified.length ? { key: nextPageKey, items: unverified, hasMore, partial, next } : null;
+      if (unchecked.length) this.#stopCatalogueAhead();
+      const matches = items.filter((item) => matchesBrowseFilters(item, filters));
+      this.#rememberCatalogue(matches);
+      matches.sort((a, b) => b.seeders - a.seeders);
+      return { items: matches, hasMore, partial: partial || unchecked.length > 0, cursor: next };
+    } finally {
+      if (this.catalogueController === controller) this.catalogueController = null;
+    }
+  }
+
+  /** Keep the copies known for titles that can already be opened from the catalogue. */
+  #rememberCatalogue(items) {
+    for (const item of items) {
+      if (this.titles.has(item.key) && !this.catalogueTitles.has(item.key)) continue;
+      const previous = this.catalogueTitles.get(item.key);
+      if (previous && previous !== item) {
+        const copies = new Map([...previous.torrents, ...item.torrents].map((t) => [t.key, t]));
+        item.torrents = [...copies.values()].sort((a, b) => bestScore(b) - bestScore(a)).slice(0, TORRENTS_PER_TITLE);
+        item.best = item.torrents[0];
+      }
+      this.catalogueTitles.delete(item.key);
+      this.catalogueTitles.set(item.key, item);
+      this.titles.set(item.key, item);
+    }
+    while (this.catalogueTitles.size > 300) {
+      const oldest = this.catalogueTitles.keys().next().value;
+      this.titles.delete(oldest);
+      this.catalogueTitles.delete(oldest);
+    }
+  }
+
+  async #cataloguePage(kinds, { category, year, genre, page, cursor, signal }) {
+    const pages = await Promise.allSettled(kinds.map((type) => {
+      const position = cursor?.[type];
+      return this.search.catalogue({
+        categories: type === 'anime' ? [5070] : type === 'tv' ? SERIES : MOVIES, category, year, genre: genreKey(genre),
+        page: Number.isSafeInteger(position) && position >= 0 && position <= 10000 ? position : page,
+        cursor: position && typeof position === 'object' ? position : undefined, signal,
+      });
+    }));
+    signal.throwIfAborted();
+    if (pages.every((p) => p.status === 'rejected')) throw pages[0].reason;
+    const items = [];
+    const next = {};
+    let hasMore = false;
+    let partial = false;
+    for (const [i, response] of pages.entries()) {
+      const type = kinds[i];
+      if (response.status === 'rejected') {
+        partial = true;
+        next[type] = cursor?.[type] ?? page;
+        continue;
+      }
+      const { results, hasMore: more, partial: incomplete } = response.value;
+      next[type] = response.value.cursor ?? (incomplete ? page : page + 1);
+      hasMore ||= more;
+      partial ||= incomplete;
+      let grouped;
+      if (type === 'anime') {
+        const films = [], series = [];
+        for (const release of results) (parseRelease(release.title)?.kind === 'movie' ? films : series).push(release);
+        grouped = [...groupResults(series, 'tv'), ...groupResults(films, 'movie')];
+      } else grouped = groupResults(results, type);
+      for (const t of grouped) {
+        if (category) t.catalogueCategories = [category];
+        items.push(t);
+      }
+    }
+    return { items, hasMore, partial, next };
   }
 
   #hasMatchingRows() {
@@ -390,6 +569,7 @@ export class Browse extends EventEmitter {
     const put = (t) => {
       if (seen.has(t.key)) return;
       seen.add(t.key);
+      this.catalogueTitles.delete(t.key);
       const old = this.titles.get(t.key);
       if (old && old !== t) {
         t.meta ??= old.meta ?? null;
