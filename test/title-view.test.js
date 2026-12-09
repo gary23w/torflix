@@ -30,6 +30,21 @@ function titleFixture(overrides = {}, episodes = [episode(1, 1), episode(1, 2)],
   return { view, plays, lookups, warm };
 }
 
+test('revisiting a title retries its failed banner artwork', async () => {
+  const { view } = titleFixture({}, []);
+  const entry = { key: 'movie:fixture:2020', kind: 'movie', title: 'Fixture', year: 2020 };
+  const poster = 'https://upload.wikimedia.org/fixture.jpg';
+  await view.show(entry, { meta: { title: entry.title, year: entry.year, imdbId: 'tt1234567', poster } });
+  const image = view.art.element.firstChild;
+  const backdrop = image.getAttribute('src');
+  assert.match(backdrop, /metahub/);
+  image.events.error();
+  assert.equal(view.art.element.firstChild.getAttribute('src'), poster);
+  view.hide();
+  await view.show(entry);
+  assert.equal(view.art.element.firstChild.getAttribute('src'), backdrop);
+});
+
 test('Back is available while a title loads and returns through related titles to the original search', async () => {
   const search = { view: 'search', searchId: 7 };
   const series = { ...title, view: 'title' };

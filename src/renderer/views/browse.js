@@ -6,6 +6,7 @@
 // as they arrive. A card opens the title's own page (title.js).
 
 import { h, icon, ICONS, replace, clear, prefersReducedMotion } from '../lib/dom.js';
+import { BannerArt } from '../lib/banner-art.js';
 import { ChoiceField } from '../lib/choice-menu.js';
 import { posterCard, fillCard, rankCard } from './poster-card.js';
 import { seriesKey, titleKey } from '../../shared/release.js';
@@ -127,6 +128,7 @@ export class BrowseView {
 
   render() {
     this.hero = h('section.hero');
+    this.heroArt = new BannerArt('hero-back', () => this.fetchInfo !== false);
     this.rowsEl = h('div.rows');
     this.status = h('p.browse-status', { 'aria-live': 'polite' });
     this.continueEl = h('div.rows.continue-rows');
@@ -233,6 +235,7 @@ export class BrowseView {
     this.hasIndexes = INDEX_PROVIDERS.some(({ key }) => indexEnabled(settings.search, key));
     this.canCheckGenres = settings.browse.fetchInfo || indexEnabled(settings.search, 'theRarBg') || indexEnabled(settings.search, 'kickassTorrents');
     this.fetchInfo = settings.browse.fetchInfo;
+    this.heroArt.refresh();
     this.indexOptions = null;
     this.optionsRequest++;
     this.clearCatalogue();
@@ -368,6 +371,7 @@ export class BrowseView {
 
   async load({ refresh = false } = {}) {
     if (!this.enabled) return;
+    if (refresh) this.heroArt.retry();
     const request = ++this.loadRequest;
     this.loading = true;
     if (!this.view || refresh) replace(this.status, h('span.pending', null, h('span.pulse'), 'Reading the swarm for the best-seeded films and series…'));
@@ -590,16 +594,14 @@ export class BrowseView {
   renderHero(t) {
     const series = t.kind === 'tv';
     const openTitle = () => this.onOpenTitle(this.titles.get(t.key) ?? t);
-    const image = t.meta?.backdrop ?? t.meta?.image ?? t.meta?.poster ?? null;
+    this.heroArt.set(t.meta);
     const focusedKey = this.hero.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     const primary = series
       ? h('button.btn.primary', { type: 'button', dataset: { key: 'hero-episodes', autofocus: '' }, onclick: openTitle }, 'Choose episode')
       : t.best && h('button.btn.primary', { type: 'button', dataset: { key: 'hero-play', autofocus: '' }, onclick: () => this.onPlay(t.best, t) }, icon(ICONS.play, { size: 16, cls: 'fill' }), 'Play');
-    const back = h('div.hero-back');
-    if (image) back.style.backgroundImage = `url("${image.replace(/["\\]/g, '')}")`;
     replace(
       this.hero,
-      back,
+      this.heroArt.element,
       h('div.hero-shade'),
       h(
         'div.hero-body',

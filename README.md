@@ -265,7 +265,9 @@ Torflix has no telemetry. Its traffic is:
   keeps nothing of its own (Vercel's platform keeps its usual request logs). With it off
   (Settings → Browse), or when it cannot be reached, Torflix asks those sources itself, paced.
   Every request names Torflix and its repository in its User-Agent.
-- Posters load from TVmaze and Wikimedia image hosts. Turn them off in Settings → Browse.
+- Posters load from `static.tvmaze.com` and `*.wikimedia.org`. For wide artwork, the app may
+  ask `images.metahub.space` for a backdrop by IMDb ID. Information can be turned off in
+  Settings → Browse.
 - On a TV, this repository's latest release on GitHub, once per start, for updates.
 - With Share to TVs on, the players on the local network: it answers their searches (SSDP,
   UDP 1900) and serves its folders and videos to them on port 8327, to their addresses only.
