@@ -30,6 +30,7 @@ import { JsonStore } from './shims/store.js';
 import { StreamServer } from './stream-server.js';
 import { indexFetch } from './index-fetch.js';
 import { watchReach } from './patience.js';
+import { Reach, onlyPlayable } from './reach.js';
 import { WEB_TRACKERS } from '../shared/web-trackers.js';
 
 /** Where the documents are named after; nothing is on a disk. */
@@ -141,6 +142,8 @@ export async function createCore({ send, version = '0', base }) {
     sign: async (bytes) => (await provider().signMessage(bytes, 'utf8')).signature,
   };
   const social = new Social({ store: new JsonStore(`${DATA_DIR}/account.json`, () => ({})), serviceOf: () => settings.settings.community.service, wallet });
+  // A tab plays only what WebRTC peers have: the community's lists carry nothing else.
+  onlyPlayable(social, new Reach({ trackers: WEB_TRACKERS }));
   const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, downloadDir: null, browse, titles, metadata, media, share: noShare, social };
   ctx.startBackground = () => downloads.start();
   return ctx;

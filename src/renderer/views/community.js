@@ -192,19 +192,21 @@ export class CommunityView {
         return;
       }
       const view = tab === 'top' ? await this.call('top') : await this.call('feed', { tab });
-      if (this.tab === tab) this.renderFeed(view.posts, tab);
+      if (this.tab === tab) this.renderFeed(view.posts, tab, view.unplayable ?? 0);
     } catch (err) {
       replace(this.body, h('p.community-empty', null, h('span.error', { role: 'alert' }, err.message), ' ', h('button.btn.secondary.small', { type: 'button', onclick: () => this.load() }, 'Try again')));
     }
   }
 
-  renderFeed(posts, tab) {
+  renderFeed(posts, tab, unplayable = 0) {
     this.composerEl = h('div.composer-slot');
     replace(
       this.body,
       this.composerEl,
       tab === 'top' ? h('p.hint', null, 'The newest hundred posts, first in, first out. Paying for a place in this list comes next.') : null,
-      posts.length === 0 ? h('p.community-empty', null, EMPTY[tab]) : h('ol.post-list', { class: tab === 'top' ? 'ranked' : '' }, posts.map((p, i) => this.card(p, tab === 'top' ? i + 1 : null))),
+      posts.length === 0 ? h('p.community-empty', null, unplayable > 0 ? 'Nothing here can be played in a browser right now.' : EMPTY[tab]) : h('ol.post-list', { class: tab === 'top' ? 'ranked' : '' }, posts.map((p, i) => this.card(p, tab === 'top' ? i + 1 : null))),
+      // In a browser, posts nobody reachable is sharing are left out (src/web/reach.js).
+      unplayable > 0 ? h('p.hint', null, `${plural(unplayable, 'more post')} can be played with the Torflix app, which reaches the whole swarm.`) : null,
     );
     this.renderComposer();
   }
@@ -307,7 +309,8 @@ export class CommunityView {
           h(
             'div.post-actions',
             null,
-            h('button.btn.primary.small', { type: 'button', onclick: () => this.onPlay(post) }, 'Play'),
+            // A member's own post stays listed in a browser even when nobody reachable shares it.
+            h('button.btn.primary.small', { type: 'button', disabled: post.playable === false, title: post.playable === false ? 'Nobody a browser can reach is sharing this yet. The Torflix app can play it.' : null, onclick: () => this.onPlay(post) }, 'Play'),
             stars,
             h('button.btn.secondary.small', { type: 'button', onclick: act(() => this.toggleThread(post, thread, draw)) }, `Comments ${post.comments}`),
             h(

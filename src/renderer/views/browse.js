@@ -111,8 +111,10 @@ export class BrowseView {
         h('section.browse-row', { 'aria-label': 'What people are watching' }, heading, h('p.watching-gate', null, 'Members of the Torflix community see here what other members are playing. ', h('button.btn.secondary.small', { type: 'button', onclick: () => this.onCommunity() }, 'Join the community'))),
       );
     }
-    const posts = (await this.api.social('watching').catch(() => null))?.posts ?? null;
-    if (!posts) return;
+    const listed = (await this.api.social('watching').catch(() => null))?.posts ?? null;
+    if (!listed) return;
+    // Only what this device can play (in a browser, what WebRTC peers have).
+    const posts = listed.filter((p) => p.playable !== false);
     const signature = posts.map((p) => `${p.id}|${p.plays}`).join(',');
     if (signature === this.watchingSignature) return;
     this.watchingSignature = signature;
