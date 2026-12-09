@@ -112,7 +112,6 @@ export function pickShow(results, want) {
   return candidates.sort((a, b) => (num(b.weight) ?? 0) - (num(a.weight) ?? 0))[0] ?? null;
 }
 
-/** The artwork of a given type, the main one first, preferring one no wider than `maxWidth`. */
 function pickImage(images, type, maxWidth) {
   const list = (Array.isArray(images) ? images : []).filter((i) => i?.type === type && i.resolutions?.original?.url);
   if (list.length === 0) return null;
@@ -134,7 +133,7 @@ export function showInfo(raw) {
       episodeCount: num(s.episodeOrder),
       premiereDate: str(s.premiereDate, 10),
       endDate: str(s.endDate, 10),
-      poster: str(s.image?.medium, 500),
+      poster: str(s.image?.medium, 500) ?? str(s.image?.original, 500),
     }));
   return {
     ...t,

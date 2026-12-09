@@ -255,10 +255,7 @@ export function createCommands(ctx, platform) {
   handle('previewFrame', () => preloader.frame());
 
   // ----- browse -----
-  handle('browseRows', (opts) => {
-    if (!settings.settings.browse.enabled) return { fetchedAt: 0, error: null, hero: null, rows: [], disabled: true };
-    return browse.rows({ refresh: opts?.refresh === true });
-  });
+  handle('browseRows', (opts) => browse.rows({ refresh: opts?.refresh === true }));
   handle('titlePage', (req) => titles.page(requireTitle(req)));
   handle('titleInfo', (req) => titles.info(requireTitle(req)));
   handle('titleById', (qid) => {

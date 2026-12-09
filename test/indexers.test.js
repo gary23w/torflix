@@ -9,6 +9,10 @@ import assert from 'node:assert/strict';
 import { SOURCES, fromKickassSearch, fromKnaben, fromKnaben1337xFeed, fromRarbg, fromTpb, knabenCategories, knabenFilter, tpbCategories, tpbFilter, wanted } from '../src/main/indexers.js';
 import { SearchService, SearchError, describeError } from '../src/main/search.js';
 import { defaultSettings } from '../src/main/settings.js';
+import { groupResults } from '../src/main/browse.js';
+import { Titles } from '../src/main/titles.js';
+import { releaseAudioLanguages } from '../src/shared/languages.js';
+import { INDEX_PROVIDERS } from '../src/shared/index-providers.js';
 
 const HASH_A = 'C39FE3EEFBDB62DA9C27EB6398FF4A7D2E26E7AB';
 const HASH_B = '9EE38ECC0105ED61B0EF93A875325AFE784B6FB5';
@@ -44,6 +48,15 @@ test('a Knaben hit becomes a result with Torznab categories', () => {
   assert.equal(fromKnaben(knabenHit({ hash: null, magnetUrl: null, link: null })), null, 'no way to get the torrent');
   assert.equal(fromKnaben(knabenHit({ hash: null, magnetUrl: null, link: 'https://knaben.eu/live/dl/1337x/?path=x' })).download, 'https://knaben.eu/live/dl/1337x/?path=x');
   assert.equal(fromKnaben(knabenHit({ title: ' ' })), null);
+});
+
+test('turning every provider off leaves both Search and Browse idle', async () => {
+  const settings = { settings: defaultSettings() }, calls = [];
+  for (const { key } of INDEX_PROVIDERS) settings.settings.search[key] = false;
+  const search = new SearchService({ settings, fetchImpl: (...args) => { calls.push(args); throw Error('unexpected request'); } });
+  assert.throws(() => search.start('example'), /Enable a search index/);
+  await assert.rejects(search.quick('example'), /Enable a search index/);
+  assert.equal(calls.length, 0);
 });
 
 test("Knaben's categories: anime is TV and never a film, adult wins over everything", () => {
@@ -132,7 +145,7 @@ test('one index failing still gives the other one\'s results, and says which fai
   assert.equal(done.done, true);
   assert.equal(done.error, null);
   assert.equal(done.response.results.length, 1);
-  assert.equal(done.total, SOURCES.filter((source) => !source.option).length);
+  assert.equal(done.total, 2);
   assert.equal(done.response.indexers.find((i) => i.name === 'Knaben').error, 'The torrent indexes could not be reached. Check your connection.');
 });
 
@@ -225,7 +238,7 @@ test('optional sources use only their named origin and filter categories', async
     'therarbg.com': { results: [rarbgRow({ category: 'Apps' }), rarbgRow({ category: 'XXX' }), rarbgRow({ category: 'unknown' })] },
     'kickasstorrents.xyz': kickassPage(kickassRow(HASH_A, 'Apps'), kickassRow(HASH_B, 'XXX')),
   });
-  const [rarbg, kickass] = SOURCES.filter((source) => source.option);
+  const [rarbg, kickass] = ['therarbg', 'kickass'].map((id) => SOURCES.find((s) => s.id === id));
   const opts = { query: 'synthetic & sample', categories: [4000], limit: 100, hideAdult: true, fetchImpl: f.impl, userAgent: 'Torflix test' };
   assert.equal((await rarbg.search(opts)).length, 1);
   assert.equal((await kickass.search(opts)).length, 1);
@@ -363,4 +376,49 @@ test('magnet-only Knaben entries keep their own identities and merge equivalent 
   const service = new SearchService({ sources: [{ id: 'fixture', name: 'Fixture', host: 'fixture', search: async () => hits.map(fromKnaben) }] });
   const { results } = await service.quick('example');
   assert.deepEqual(results.map((r) => r.key).sort(), [HASH_A, HASH_B, 'f'.repeat(40)].map((v) => v.toLowerCase()).sort());
+});
+
+test('audio tags describe the release, including dual audio, and exclude subtitle-only labels and title words', () => {
+  const examples = [
+    ['[ONLY POLISH AUDIO] Fixture 2026 1080p', ['pl']],
+    ['Fixture.S01E01.1080p.[JPN/ENG Dual Audio]', ['ja', 'en']],
+    ['Fixture 2026 1080p [Japanese audio + English subtitles]', ['ja']],
+    ['Fixture 2026 1080p [Subs: English / French]', []],
+    ['The English Patient 1996 1080p MULTi', []],
+    ['Fixture_2026_1080p_PT-BR', ['pt']],
+    ['Fixture 2026 1080p [Français]', ['fr']],
+  ];
+  for (const [title, languages] of examples) assert.deepEqual(releaseAudioLanguages(title), languages, title);
+});
+
+test('the preferred language filters before ranking and merges language tags from duplicate listings', async () => {
+  const settings = { settings: defaultSettings() };
+  settings.settings.search.resultsPerSearch = 1;
+  const row = (title, char, seeders) => ({ title, infohash: char.repeat(40), seeders, categories: [2000] });
+  const fixtures = [
+    [row('Film 2026 1080p [French]', 'a', 100), row('Film 2026 1080p', 'b', 30), row('Film 2026 1080p [English Subs]', 'c', 70)],
+    [row('Film 2026 1080p [English Audio]', 'b', 20)],
+  ];
+  const sources = fixtures.map((hits, id) => ({ id, host: String(id), name: String(id), gapMs: 0, search: async () => hits }));
+  const service = new SearchService({ settings, sources });
+  const search = () => new Promise((resolve) => {
+    service.setSink((_id, progress) => { if (progress.done) resolve(progress.response); });
+    service.start('Film');
+  });
+  assert.equal((await search()).results[0].key, 'a'.repeat(40));
+  settings.settings.search.audioLanguage = 'en';
+  const english = await search();
+  assert.deepEqual(english.results.map((r) => r.key), ['b'.repeat(40)]);
+  assert.deepEqual(english.results[0].audioLanguages, ['en']);
+  assert.equal(english.excludedAudioLanguage, 2);
+  assert.equal(english.audioLanguage, 'en');
+  const [film] = groupResults(english.results, 'movie');
+  const browse = { titles: new Map([[film.key, film]]) };
+  const titles = new Titles({ browse, search: service,
+    metadata: { peek: () => null }, library: { list: () => [] } });
+  assert.deepEqual(titles.page(film).torrents.map((copy) => copy.key), ['b'.repeat(40)]);
+  browse.titles.delete(film.key);
+  assert.deepEqual((await titles.findCopies(film)).torrents.map((copy) => copy.key), ['b'.repeat(40)]);
+  settings.settings.search.audioLanguage = '';
+  assert.equal((await search()).results[0].key, 'a'.repeat(40));
 });
