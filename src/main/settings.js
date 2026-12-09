@@ -56,6 +56,9 @@ export function defaultSettings() {
     },
     search: {
       hideAdult: true,
+      theRarBg: false,
+      kickassTorrents: false,
+      knaben1337x: false,
       preloadTopResult: false,
       prefetchResults: false,
       resultsPerSearch: 100,
@@ -138,7 +141,9 @@ export function problems(s) {
   if (!(isInt(s.bandwidth.maxDownloads) && s.bandwidth.maxDownloads >= 0 && s.bandwidth.maxDownloads <= MAX_DOWNLOADS)) {
     push('bandwidth.maxDownloads', 'Choose up to 100 downloads, or 0 for no limit.');
   }
-  if (!isBool(s.search.hideAdult)) push('search.hideAdult', 'On or off.');
+  for (const key of ['hideAdult', 'theRarBg', 'kickassTorrents', 'knaben1337x']) {
+    if (!isBool(s.search[key])) push(`search.${key}`, 'On or off.');
+  }
   if (!isBool(s.search.preloadTopResult)) push('search.preloadTopResult', 'On or off.');
   if (!isBool(s.search.prefetchResults)) push('search.prefetchResults', 'On or off.');
   if (!(isInt(s.search.resultsPerSearch) && inRange(s.search.resultsPerSearch, RESULTS_RANGE))) push('search.resultsPerSearch', 'Choose between 10 and 500 results.');
