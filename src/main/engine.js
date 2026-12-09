@@ -6,10 +6,12 @@
 
 import { EventEmitter } from 'node:events';
 import { Buffer } from 'node:buffer';
-import fs from 'node:fs';
-import path from 'node:path';
 import { fileKind, sortFiles } from '../shared/files.js';
 import { dialWide, PENDING_CONNECTS, quickConnect, quickKeys, quickRamp } from './swarm.js';
+import { TorrentStorage } from './torrent-storage.js';
+import { EngineError } from './engine-error.js';
+
+export { EngineError };
 
 /** Public trackers added to magnet links so sparse links still find peers. */
 export const EXTRA_TRACKERS = [
@@ -29,18 +31,11 @@ const MAX_ENTRIES = 200;
 const MAGNET_RE = /^magnet:\?/i;
 const HTTP_RE = /^https?:\/\//i;
 /** Torrents added for the app's own purposes, not the user's: never uploaded, dropped if unused. */
-const BACKGROUND_ORIGINS = new Set(['preload', 'prefetch']);
+const BACKGROUND_ORIGINS = new Set(['preload', 'prefetch', 'offline-probe']);
 /** Peers a torrent uploads to at once (WebTorrent's default). */
 const UPLOAD_SLOTS = 10;
 
 let nextId = 1;
-
-export class EngineError extends Error {
-  constructor(kind, message) {
-    super(message);
-    this.kind = kind;
-  }
-}
 
 /** One added torrent. */
 class Entry {
@@ -99,6 +94,11 @@ class Entry {
     this.pausedForSeeding = false;
     this.pausedForPrefetch = false;
     t.resume();
+    if (this.startDiscovery) {
+      this.startDiscovery();
+      this.startDiscovery = null;
+      return;
+    }
     try {
       t.discovery?.tracker?.update?.();
     } catch {
@@ -120,18 +120,23 @@ export class Engine extends EventEmitter {
    * @param {string[]} [opts.trackers] added to every torrent
    * @param {boolean} [opts.webrtc] meet peers over WebRTC too
    */
-  constructor({ downloadDir, settings, resume = null, trackers = EXTRA_TRACKERS, webrtc = false }) {
+  constructor({ downloadDir, legacyDir = null, legacyHashes = new Set(), settings, resume = null,
+    trackers = EXTRA_TRACKERS, webrtc = false }) {
     super();
     /** Trackers added to every torrent (the web app's are WebSocket trackers). */
     this.trackers = trackers;
     /** Whether peers are also met over WebRTC, through WebSocket trackers. */
     this.webrtc = webrtc;
     this.downloadDir = downloadDir;
+    this.legacyHashes = legacyHashes;
+    this.storage = TorrentStorage ? new TorrentStorage({ downloadDir, legacyDir, legacyHashes, resume }) : null;
     this.settings = settings;
     /** @type {import('./resume.js').ResumeStore|null} saved metadata and piece maps */
     this.resume = resume;
     /** Adds in progress, by info hash, so two adds of one torrent share one. */
     this.adding = new Map();
+    this.storageRemovals = new Map();
+    this.cacheRevision = 0;
     this.client = null;
     this.WebTorrent = null;
     this.parseTorrent = null;
@@ -142,6 +147,7 @@ export class Engine extends EventEmitter {
   }
 
   async start() {
+    await this.storage?.clearImportTemps();
     const [{ default: WebTorrent }, pt, { default: Peer }, { default: Wire }] = await Promise.all([
       import('webtorrent'),
       import('parse-torrent'),
@@ -256,28 +262,37 @@ export class Engine extends EventEmitter {
    * Adds a torrent (magnet link, http(s) link to a `.torrent` file, or `.torrent` bytes) and
    * resolves with its entry once the metadata is known. A torrent already added is reused.
    */
-  async add(source, { bytes = null, origin = 'user', infoHash = null, timeoutMs = METADATA_TIMEOUT_MS } = {}) {
+  async add(source, { bytes = null, origin = 'user', infoHash = null, timeoutMs = METADATA_TIMEOUT_MS, offlineOnly = false } = {}) {
     if (!this.client) throw new EngineError('engine', 'The torrent engine is not running.');
     if (this.client.destroyed || this.restarting) throw new EngineError('engine', 'The torrent engine is restarting after a network error; try again in a moment.');
     if (!bytes && !(MAGNET_RE.test(source) || HTTP_RE.test(source))) {
       throw new EngineError('invalidLink', 'Enter a magnet link or an http(s) link to a .torrent file.');
     }
-    // A torrent already open: no network, no disk.
-    const hint = infoHash?.toLowerCase() ?? null;
-    const open = this.#reuse(this.byInfoHash(hint), origin, timeoutMs);
-    if (open) return open;
-    if (hint && this.adding.has(hint)) return this.#afterAdding(hint, origin, timeoutMs);
-    const saved = hint ? (this.resume?.load(hint) ?? null) : null;
+    // Use the metadata or magnet's full hash for identity and storage, including when the
+    // caller supplied an indexer's hint. HTTP links may use a matching cached description.
+    const hint = typeof infoHash === 'string' ? infoHash.toLowerCase() : null;
+    const givenHash = bytes || MAGNET_RE.test(source) ? await this.infoHashOf(source, bytes) : null;
+    if (hint && givenHash && hint !== givenHash) throw new EngineError('torrent', 'This link names a different torrent.');
+    const lookupHash = givenHash ?? hint;
+    if (lookupHash) {
+      const removal = this.storageRemovals.get(lookupHash);
+      if (removal) await removal.catch(() => {});
+      const open = this.#reuse(this.byInfoHash(lookupHash), origin, timeoutMs);
+      if (open) return open;
+      if (this.adding.has(lookupHash)) return this.#afterAdding(lookupHash, origin, timeoutMs);
+    }
+    const saved = lookupHash ? this.resume?.load(lookupHash, { includeBitfield: false }) : null;
     if (!bytes && HTTP_RE.test(source)) {
       const known = this.bySource(source);
-      if (known) {
-        known.lastUsedAt = Date.now();
-        if (!BACKGROUND_ORIGINS.has(origin)) known.claim();
-        if (known.ready) return known;
+      if (known && (!hint || known.infoHash === hint)) {
+        const open = this.#reuse(known, origin, timeoutMs);
+        if (open) return open;
       }
-      if (saved?.torrentFile) {
-        // Its metadata was saved: the link's own lookup is not needed.
+      if (saved?.torrentFile && await this.infoHashOf(null, saved.torrentFile) === lookupHash) {
+        // Its matching metadata was saved: the link's own lookup is not needed.
         bytes = saved.torrentFile;
+      } else if (offlineOnly) {
+        throw new EngineError('notDownloaded', 'The torrent metadata is unavailable offline.');
       } else {
         // A link to a .torrent file, or (some indexes' download links) a redirect to a
         // magnet link. Resolved here: the engine's own fetch cannot follow a magnet redirect.
@@ -286,22 +301,27 @@ export class Engine extends EventEmitter {
         else bytes = resolved.bytes;
       }
     }
-    const hash = hint ?? (await this.infoHashOf(source, bytes));
-    const existing = this.#reuse(this.byInfoHash(hash) ?? (bytes ? null : this.bySource(source)), origin, timeoutMs);
+    const hash = givenHash ?? await this.infoHashOf(source, bytes);
+    const storage = this.storagePath(hash);
+    if (!hash || (this.storage && !storage)) throw new EngineError('torrent', 'This link has no supported torrent hash.');
+    if (hint && hint !== hash) throw new EngineError('torrent', 'This link names a different torrent.');
+    while (this.storageRemovals.has(hash)) await this.storageRemovals.get(hash).catch(() => {});
+    const existing = this.#reuse(this.byInfoHash(hash), origin, timeoutMs);
     if (existing) return existing;
-    if (hash && this.adding.has(hash)) return this.#afterAdding(hash, origin, timeoutMs);
+    if (this.adding.has(hash)) return this.#afterAdding(hash, origin, timeoutMs);
 
     const entry = new Entry({ source: bytes ? `magnet:?xt=urn:btih:${hash}` : source, origin });
     entry.infoHash = hash;
     const pending = (async () => {
-      const resume = await this.#resumeFor(hash, saved ?? (hash ? this.resume?.load(hash) : null));
-      const torrentId = resume.torrentFile ?? (bytes ? Buffer.from(bytes) : source);
-      return this.#create(entry, torrentId, timeoutMs, resume);
+      await this.storage?.prepare(storage);
+      const metadata = await this.#resumeMetadata(hash, storage, saved ?? this.resume?.load(hash, { includeBitfield: false }));
+      if (offlineOnly && !metadata) throw new EngineError('notDownloaded', 'The torrent metadata is unavailable offline.');
+      if (BACKGROUND_ORIGINS.has(origin)) entry.hadStoredFiles = await this.storage?.hasFiles(storage);
+      const torrentId = metadata ?? (bytes ? Buffer.from(bytes) : source);
+      return this.#create(entry, torrentId, timeoutMs, storage, offlineOnly);
     })();
-    if (hash) {
-      this.adding.set(hash, pending);
-      pending.catch(() => {}).finally(() => this.adding.get(hash) === pending && this.adding.delete(hash));
-    }
+    this.adding.set(hash, pending);
+    pending.catch(() => {}).finally(() => this.adding.get(hash) === pending && this.adding.delete(hash));
     return pending;
   }
 
@@ -325,30 +345,38 @@ export class Engine extends EventEmitter {
     return existing.readyPromise;
   }
 
-  /**
-   * How to add a torrent so data already on disk is not hashed again: its saved metadata and
-   * piece map, the map used only while its files are still there (a cleared cache makes it
-   * stale; WebTorrent also re-checks a sample piece of each file and rehashes a file that fails).
-   */
-  async #resumeFor(hash, saved) {
-    const none = { torrentFile: null, bitfield: null };
-    if (!saved?.torrentFile) return none;
-    let files;
-    try {
-      const parsed = await this.parseTorrent(saved.torrentFile);
-      if (parsed?.infoHash?.toLowerCase() !== hash) return none;
-      files = parsed.files ?? [];
-    } catch {
-      return none;
-    }
-    const onDisk = files.some((f) => fs.existsSync(path.join(this.downloadDir, f.path)));
-    return { torrentFile: saved.torrentFile, bitfield: onDisk ? saved.bitfield : null };
+  storagePath(infoHash) {
+    return this.storage?.storagePath(infoHash) ?? null;
   }
 
-  #create(entry, torrentId, timeoutMs, resume = { torrentFile: null, bitfield: null }) {
+  async flatCacheRoots(hash, metadataKnown = false) {
+    return this.storage?.flatCacheRoots(hash, metadataKnown) ?? [];
+  }
+
+  storageBusy(infoHash) {
+    return this.adding.has(infoHash) || this.storageRemovals.has(infoHash) || Boolean(this.byInfoHash(infoHash));
+  }
+
+  /** Reuse known metadata. Existing cached bytes always get a fresh piece check. */
+  async #resumeMetadata(hash, storage, saved) {
+    if (!saved?.torrentFile) return null;
+    let parsed;
+    try {
+      parsed = await this.parseTorrent(saved.torrentFile);
+      if (parsed?.infoHash?.toLowerCase() !== hash) return null;
+    } catch {
+      return null;
+    }
+    this.storage?.checkFiles(parsed.files ?? []);
+    await this.storage?.importFlatCache(hash, storage, parsed.files ?? []);
+    return saved.torrentFile;
+  }
+
+  #create(entry, torrentId, timeoutMs, storage, offlineOnly) {
     const opts = {
-      path: this.downloadDir,
+      ...(this.storage?.options(storage) ?? { path: this.downloadDir }),
       deselect: true,
+      paused: offlineOnly,
       strategy: 'sequential',
       maxWebConns: 4,
       announce: this.trackers,
@@ -356,20 +384,40 @@ export class Engine extends EventEmitter {
       destroyStoreOnDestroy: false,
       uploads: BACKGROUND_ORIGINS.has(entry.origin) ? false : UPLOAD_SLOTS,
     };
-    if (resume.bitfield) opts.bitfield = resume.bitfield;
     const torrent = this.client.add(torrentId, opts);
+    if (offlineOnly) {
+      // WebTorrent still announces paused torrents. Defer discovery until an online caller
+      // wakes the entry, while allowing the local piece check to run normally.
+      const start = torrent._startDiscovery;
+      torrent._startDiscovery = () => {
+        // The completion and teardown paths expect a discovery object.
+        torrent.discovery = { complete() {}, destroy: (done) => done() };
+      };
+      entry.startDiscovery = () => {
+        torrent.discovery = null;
+        torrent._startDiscovery = start;
+        torrent._startDiscovery();
+      };
+    }
     dialWide(torrent, () => this.settings.settings.bandwidth.peerLimit);
     torrent.on('wire', (wire) => quickRamp(wire));
     entry.torrent = torrent;
     this.resume?.track(torrent);
     // WebTorrent emits `metadata` right before it checks the data on disk, synchronously.
     torrent.once('metadata', () => {
+      try {
+        this.storage?.checkFiles(torrent.files);
+      } catch (err) {
+        torrent.emit('error', err);
+        if (!torrent.destroyed) torrent.destroy({ destroyStore: false });
+        return;
+      }
       entry.metadataKnown = true;
       clearTimeout(entry.timer);
       entry.timer = null;
       // Nothing of it on disk and no piece map: there is nothing to check. An empty startup
       // piece map makes WebTorrent skip hashing (else it reads every piece and fails each).
-      if (!opts.bitfield && !this.#anyFileOnDisk(torrent)) torrent._hasStartupBitfield = true;
+      if (!this.storage?.anyFileOnDisk(torrent)) torrent._hasStartupBitfield = true;
     });
     entry.addedAt = Date.now();
     this.entries.set(entry.id, entry);
@@ -461,15 +509,20 @@ export class Engine extends EventEmitter {
     const idle = [...this.entries.values()]
       .filter((e) => e.origin === 'preload' || (!e.claimed && e.bgSelected.size === 0))
       .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
-    for (const e of idle.slice(0, this.entries.size - MAX_ENTRIES)) this.remove(e, { destroyStore: !e.claimed }).catch(() => {});
+    for (const e of idle.slice(0, this.entries.size - MAX_ENTRIES)) {
+      this.remove(e, { destroyStore: !e.claimed && e.origin !== 'offline-probe' }).catch(() => {});
+    }
   }
 
-  /** Files of a torrent as `FileSummary`, videos first. */
-  files(entry) {
+  /** File summaries in the order used by torrent indices. */
+  #fileSummaries(entry) {
     if (!entry.ready) return [];
-    return sortFiles(
-      entry.torrent.files.map((f, index) => ({ index, path: f.path.replace(/\\/g, '/'), length: f.length, kind: fileKind(f.path) })),
-    );
+    return entry.torrent.files.map((f, index) => ({ index, path: f.path.replace(/\\/g, '/'), length: f.length, kind: fileKind(f.path) }));
+  }
+
+  /** Files for the picker, playable first and then in natural name order. */
+  files(entry) {
+    return sortFiles(this.#fileSummaries(entry));
   }
 
   file(entry, index) {
@@ -506,7 +559,7 @@ export class Engine extends EventEmitter {
     const created = t.created instanceof Date ? t.created.getTime() : null;
     return {
       infoHash: entry.infoHash,
-      files: this.files(entry).sort((a, b) => a.index - b.index),
+      files: this.#fileSummaries(entry),
       pieceLength: t.pieceLength,
       totalLength: t.length,
       udpTrackers: announce.filter((u) => u.startsWith('udp:')).length,
@@ -527,26 +580,40 @@ export class Engine extends EventEmitter {
       .map((e) => this.summary(e));
   }
 
-  /** Whether any file of a torrent already exists in the download folder. */
-  #anyFileOnDisk(torrent) {
-    const root = torrent.path ?? this.downloadDir;
-    return (torrent.files ?? []).some((f) => {
-      try {
-        return fs.existsSync(path.join(root, f.path));
-      } catch {
-        return false;
-      }
-    });
+  /** Cache cleanup and reopening the same hash must never run together. */
+  async #removeStorage(infoHash, action) {
+    const operation = Promise.resolve().then(action);
+    this.storageRemovals.set(infoHash, operation);
+    try {
+      return await operation;
+    } finally {
+      if (this.storageRemovals.get(infoHash) === operation) this.storageRemovals.delete(infoHash);
+    }
+  }
+
+  async removeCachedStorage(infoHash, beforeRemove = () => true, inspect = null) {
+    const directory = this.storagePath(infoHash);
+    if (!directory || this.storageBusy(infoHash)) return false;
+    return this.#removeStorage(infoHash, () => this.storage.remove(directory, beforeRemove, inspect, () => {
+      this.cacheRevision++;
+    }));
   }
 
   async remove(entry, { destroyStore = false } = {}) {
-    this.entries.delete(entry.id);
+    if (!this.entries.delete(entry.id)) return;
     entry.deadline(null);
     const t = entry.torrent;
     if (!t || t.destroyed) return;
-    if (destroyStore) await this.resume?.forget(t.infoHash);
-    else await this.resume?.saveBitfield(t).catch(() => {});
-    await new Promise((resolve) => this.client.remove(t, { destroyStore }, () => resolve()));
+    await this.#removeStorage(entry.infoHash, async () => {
+      // Metadata is shared across download folders. Another folder can still hold valid
+      // offline bytes even when this folder's copy goes away.
+      if (destroyStore) await this.resume?.saveMetadata(t).catch(() => {});
+      else await this.resume?.saveBitfield(t).catch(() => {});
+      if (destroyStore && BACKGROUND_ORIGINS.has(entry.origin) &&
+          (entry.hadStoredFiles || this.keepPreviewStorage?.(entry))) destroyStore = false;
+      await new Promise((resolve) => this.client.remove(t, { destroyStore }, () => resolve()));
+      if (destroyStore) this.cacheRevision++;
+    });
     this.emit('removed', entry);
   }
 
