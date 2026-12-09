@@ -8,6 +8,7 @@ import android.os.Build
 import android.provider.Settings
 import android.os.Handler
 import android.os.Looper
+import android.os.Process as AndroidProcess
 import android.os.SystemClock
 import android.util.Log
 import org.json.JSONObject
@@ -27,6 +28,7 @@ import kotlin.concurrent.thread
 object NodeBackend {
     private const val TAG = "TorflixNode"
     private const val READY = "TORFLIX_READY "
+    private const val PID = "TORFLIX_PID "
     /** `TORFLIX_MULTICAST on|off`: sharing to TVs started or stopped (share.js). */
     private const val MULTICAST = "TORFLIX_MULTICAST "
     private const val MAX_RESTARTS = 5
@@ -51,6 +53,7 @@ object NodeBackend {
     private val listeners = CopyOnWriteArraySet<Listener>()
     private val lastLines = ArrayDeque<String>()
     private var process: Process? = null
+    private var processPid: Int? = null
     /** Held while sharing to TVs: without it Android drops the players' searches on Wi-Fi. */
     private var multicastLock: WifiManager.MulticastLock? = null
     private var starting = false
@@ -99,8 +102,8 @@ object NodeBackend {
                 if (stalled != null) {
                     stalled.destroy()
                     var stopped = waitForExit(stalled)
-                    if (!stopped && Build.VERSION.SDK_INT >= 26) {
-                        stalled.destroyForcibly()
+                    if (!stopped) {
+                        killStalledProcess(stalled, run)
                         stopped = waitForExit(stalled)
                     }
                     if (!stopped) return@thread fail(run, app.getString(R.string.engine_stop_timeout))
@@ -112,10 +115,26 @@ object NodeBackend {
             synchronized(this) {
                 if (generation != run) return@thread
                 process = null
+                processPid = null
                 multicast(null, false)
             }
             launch(app, run)
         }
+    }
+
+    @Synchronized
+    private fun killStalledProcess(child: Process, run: Long) {
+        if (process !== child || generation != run) return
+        try {
+            child.exitValue()
+            return
+        } catch (_: IllegalThreadStateException) {
+            // This is still the same live child.
+        }
+        val pid = processPid
+        // Some Android Process implementations send SIGTERM even from destroyForcibly().
+        if (pid != null) AndroidProcess.killProcess(pid)
+        else if (Build.VERSION.SDK_INT >= 26) child.destroyForcibly()
     }
 
     /** Older Android releases only supply an untimed Process.waitFor. */
@@ -155,7 +174,12 @@ object NodeBackend {
             val root = unpack(app)
             val token = randomHex(16)
             val downloads = File(app.getExternalFilesDir(null) ?: File(app.filesDir, "downloads"), "Torflix")
-            val builder = ProcessBuilder(node.path, File(root, "backend.mjs").path).directory(root)
+            // Report the PID before Node starts. exec keeps it the same for the engine,
+            // including on Android versions where java.lang.Process has no pid() method.
+            val builder = ProcessBuilder(
+                "/system/bin/sh", "-c", "echo TORFLIX_PID \$\$; exec \"\$@\"",
+                "torflix-node", node.path, File(root, "backend.mjs").path,
+            ).directory(root)
             builder.environment().apply {
                 put("TORFLIX_TOKEN", token)
                 put("TORFLIX_DATA", File(app.filesDir, "data").path)
@@ -173,12 +197,22 @@ object NodeBackend {
                 if (generation != run) return
                 builder.start().also {
                     process = it
+                    processPid = null
                     starting = false
                 }
             }
             Log.i(TAG, "started ${node.path}")
             read(p.errorStream) { line -> keep(line); Log.w(TAG, line) }
+            var firstLine = true
             read(p.inputStream) { line ->
+                if (firstLine) {
+                    firstLine = false
+                    if (line.startsWith(PID)) {
+                        val pid = line.removePrefix(PID).toIntOrNull()?.takeIf { it > 1 && it != AndroidProcess.myPid() }
+                        synchronized(this) { if (process === p) processPid = pid }
+                        return@read
+                    }
+                }
                 if (line.startsWith(READY)) {
                     val port = JSONObject(line.removePrefix(READY)).getInt("port")
                     val b = Bridge(port, token)
@@ -209,6 +243,7 @@ object NodeBackend {
             if (process !== p) return
             // Even a child superseded by Retry may exit after the retry timed out.
             process = null
+            processPid = null
             bridge = null
             multicast(null, false)
             if (stopping) {
