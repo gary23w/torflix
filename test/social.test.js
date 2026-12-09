@@ -13,10 +13,21 @@ const magnet = (n) => `magnet:?xt=urn:btih:${String(n).padStart(40, '0')}&tr=${e
 function setup() {
   const clock = { at: Date.UTC(2026, 11, 9, 12) };
   const store = new MemoryStore({ now: () => clock.at });
-  const handle = createSocial({ store, now: () => clock.at, adminToken: 'moderator' });
+  const owners = [];
+  const handle = createSocial({ store, now: () => clock.at, adminToken: 'tools', owners });
   const member = async () => {
     const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
     const address = encode58(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)));
+    return signIn(pair, address);
+  };
+  /** A member whose address the service is configured with as an owner. */
+  const owner = async () => {
+    const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+    const address = encode58(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)));
+    owners.push(address);
+    return signIn(pair, address);
+  };
+  const signIn = async (pair, address) => {
     const { body } = await handle({ method: 'GET', path: '/challenge', query: new URLSearchParams({ address }) });
     const signature = encode58(new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, pair.privateKey, new TextEncoder().encode(body.message))));
     const session = await handle({ method: 'POST', path: '/session', body: { address, signature } });
@@ -24,7 +35,7 @@ function setup() {
     const call = (method, path, body = null, query = {}) => handle({ method, path, body, query: new URLSearchParams(query), token: session.body.token });
     return { address, call, pair };
   };
-  return { clock, store, handle, member };
+  return { clock, store, handle, member, owner };
 }
 
 test('base58 round-trips keys and knows an address', () => {
@@ -40,6 +51,8 @@ test('a magnet link is read to its info hash and a clean copy', () => {
   assert.equal(m.infoHash, '0000000000000000000000000000000000000007');
   assert.equal(m.magnet, `magnet:?xt=urn:btih:${m.infoHash}&dn=Sintel%20(2010)&tr=udp%3A%2F%2Ftracker.example%3A1337%2Fannounce`);
   assert.equal(readMagnet('magnet:?xt=urn:btih:MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U', 'x').infoHash, '6162636465666768696a6b6c6d6e6f7071727374');
+  // Web seeds over HTTPS are kept, two at most; anything else is dropped.
+  assert.equal(readMagnet(`${magnet(7)}&ws=https%3A%2F%2Fexample.org%2Ff.mp4&ws=http%3A%2F%2Fexample.org%2Fg.mp4`, 'x').magnet.split('&ws=').length, 2);
   assert.equal(readMagnet('https://example.org/a.torrent', 'x'), null);
   assert.equal(readMagnet('magnet:?xt=urn:btih:zz', 'x'), null);
 });
@@ -151,18 +164,153 @@ test('the top list holds the newest hundred, first in first out', async () => {
   assert.equal(await store.run('ZCARD', 'top'), 100);
 });
 
-test('removing and reporting', async () => {
-  const { member, handle } = setup();
+test('reports remove nothing: they fill a queue that a moderator settles', async () => {
+  const { member, handle, owner } = setup();
   const a = await member();
   const id = (await a.call('POST', '/posts', { magnet: magnet(1), title: 'Mine' })).body.post.id;
   const b = await member();
   assert.equal((await b.call('DELETE', `/posts/${id}`)).status, 403);
-  for (let i = 0; i < 5; i++) await (await member()).call('POST', `/posts/${id}/report`);
-  assert.deepEqual((await b.call('GET', '/feed', null, { tab: 'latest' })).body.posts, []);
-  assert.equal((await handle({ method: 'DELETE', path: `/posts/${id}`, token: 'moderator' })).status, 200);
+  // Twenty members report it, one of them twice: it stays where it was.
+  for (let i = 0; i < 20; i++) await (await member()).call('POST', `/posts/${id}/report`, { reason: 'spam', text: 'seen it everywhere' });
+  await b.call('POST', `/posts/${id}/report`, { reason: 'wrong' });
+  await b.call('POST', `/posts/${id}/report`, { reason: 'wrong' });
+  assert.equal((await b.call('GET', '/feed', null, { tab: 'latest' })).body.posts.length, 1);
+  assert.equal((await b.call('GET', '/top')).body.posts.length, 1);
+  // Members do not see the queue; the owner does, with what was said.
+  assert.equal((await b.call('GET', '/mod/queue')).status, 403);
+  const boss = await owner();
+  const queue = (await boss.call('GET', '/mod/queue')).body.items;
+  assert.equal(queue.length, 1);
+  assert.deepEqual([queue[0].kind, queue[0].reports, queue[0].reasons], ['post', 21, { spam: 20, wrong: 1 }]);
+  assert.equal(queue[0].item.title, 'Mine');
+  // Kept: out of the queue, still listed.
+  assert.equal((await boss.call('POST', '/mod/resolve', { kind: 'post', id, action: 'keep' })).status, 200);
+  assert.deepEqual((await boss.call('GET', '/mod/queue')).body.items, []);
+  assert.equal((await b.call('GET', '/feed', null, { tab: 'latest' })).body.posts.length, 1);
+  // Reported again and removed: gone, and its torrent can be posted again.
+  await b.call('POST', `/posts/${id}/report`, { reason: 'harmful' });
+  assert.equal((await boss.call('POST', '/mod/resolve', { kind: 'post', id, action: 'remove' })).status, 200);
   assert.equal((await a.call('GET', `/posts/${id}`)).status, 404);
-  // Its torrent can be posted again.
   assert.equal((await b.call('POST', '/posts', { magnet: magnet(1), title: 'Again' })).status, 201);
+  assert.deepEqual((await boss.call('GET', '/mod/log')).body.entries.map((e) => e.action), ['remove', 'keep']);
+  // The tools' token acts as an owner.
+  assert.equal((await handle({ method: 'GET', path: '/mod/queue', token: 'tools' })).status, 200);
+});
+
+test('owners name moderators; a moderator removes, bans and gives places', async () => {
+  const { member, owner } = setup();
+  const boss = await owner();
+  const mod = await member();
+  const troll = await member();
+  const a = await member();
+  assert.equal((await mod.call('POST', '/mod/moderators', { address: mod.address })).status, 403);
+  assert.equal((await boss.call('POST', '/mod/moderators', { address: mod.address })).status, 200);
+  assert.equal((await mod.call('GET', '/me')).body.user.role, 'moderator');
+  assert.equal((await mod.call('POST', '/mod/moderators', { address: a.address })).status, 403);
+
+  const bad = (await troll.call('POST', '/posts', { magnet: magnet(1), title: 'Junk one' })).body.post.id;
+  await troll.call('POST', '/posts', { magnet: magnet(2), title: 'Junk two' });
+  const good = (await a.call('POST', '/posts', { magnet: magnet(3), title: 'Good film' })).body.post.id;
+  const comment = (await troll.call('POST', `/posts/${good}/comments`, { text: 'rude' })).body.comments[0].id;
+  assert.equal((await a.call('DELETE', `/comments/${comment}`)).status, 403);
+  await a.call('POST', `/comments/${comment}/report`, { reason: 'abuse' });
+  assert.equal((await mod.call('GET', '/mod/queue')).body.items[0].item.text, 'rude');
+  assert.equal((await mod.call('POST', '/mod/resolve', { kind: 'comment', id: comment, action: 'remove' })).status, 200);
+  assert.equal((await a.call('GET', `/posts/${good}`)).body.post.comments, 0);
+  assert.equal((await mod.call('DELETE', `/posts/${bad}`)).status, 200);
+
+  // A ban stops writing, not reading; with removePosts the member's posts go too.
+  assert.equal((await mod.call('POST', '/mod/ban', { address: boss.address })).status, 403);
+  assert.equal((await mod.call('POST', '/mod/ban', { address: troll.address, reason: 'spam', removePosts: true })).status, 200);
+  assert.equal((await troll.call('GET', '/feed', null, { tab: 'latest' })).body.posts.length, 1);
+  assert.equal((await troll.call('POST', `/posts/${good}/comments`, { text: 'again' })).status, 403);
+  assert.equal((await troll.call('GET', '/me')).body.user.banned, true);
+  assert.equal((await mod.call('POST', '/mod/unban', { address: troll.address })).status, 200);
+  assert.equal((await troll.call('POST', `/posts/${good}/comments`, { text: 'sorry' })).status, 200);
+
+  // A place: the post leads the top list while it lasts.
+  const newer = (await mod.call('POST', '/posts', { magnet: magnet(4), title: 'Newer' })).body.post.id;
+  assert.deepEqual((await a.call('GET', '/top')).body.posts.map((p) => p.id), [newer, good]);
+  assert.equal((await a.call('POST', '/mod/feature', { id: good, days: 7 })).status, 403);
+  assert.equal((await mod.call('POST', '/mod/feature', { id: good, days: 7 })).body.post.featured, true);
+  assert.deepEqual((await a.call('GET', '/top')).body.posts.map((p) => p.id), [good, newer]);
+  assert.equal((await mod.call('POST', '/mod/feature', { id: good, days: 0 })).body.post.featured, false);
+  assert.deepEqual((await a.call('GET', '/places')).body, { paid: false, size: 100, offers: [] });
+});
+
+test('a place runs out by itself', async () => {
+  const { member, owner, clock } = setup();
+  const boss = await owner();
+  const a = await member();
+  const old = (await a.call('POST', '/posts', { magnet: magnet(1), title: 'Old' })).body.post.id;
+  clock.at += HOUR;
+  const fresh = (await a.call('POST', '/posts', { magnet: magnet(2), title: 'Fresh' })).body.post.id;
+  await boss.call('POST', '/mod/feature', { id: old, days: 1 });
+  assert.deepEqual((await a.call('GET', '/top')).body.posts.map((p) => p.id), [old, fresh]);
+  clock.at += 25 * HOUR;
+  assert.deepEqual((await a.call('GET', '/top')).body.posts.map((p) => p.id), [fresh, old]);
+});
+
+test('likes on posts and comments count once a member, and come off', async () => {
+  const { member } = setup();
+  const a = await member();
+  const b = await member();
+  const id = (await a.call('POST', '/posts', { magnet: magnet(1), title: 'Liked' })).body.post.id;
+  assert.deepEqual((await b.call('POST', `/posts/${id}/like`)).body, { liked: true, likes: 1 });
+  assert.deepEqual((await b.call('POST', `/posts/${id}/like`)).body, { liked: true, likes: 1 });
+  assert.deepEqual([(await b.call('GET', `/posts/${id}`)).body.post.liked, (await a.call('GET', `/posts/${id}`)).body.post.liked], [true, false]);
+  const c = (await a.call('POST', `/posts/${id}/comments`, { text: 'hello' })).body.comments[0];
+  assert.deepEqual([c.likes, c.mine], [0, true]);
+  await b.call('POST', `/comments/${c.id}/like`);
+  assert.deepEqual((await b.call('GET', `/posts/${id}`)).body.comments.map((x) => [x.likes, x.liked, x.mine]), [[1, true, false]]);
+  assert.deepEqual((await b.call('DELETE', `/posts/${id}/like`)).body, { liked: false, likes: 0 });
+  // Its author takes a comment back.
+  assert.equal((await a.call('DELETE', `/comments/${c.id}`)).status, 200);
+  assert.deepEqual((await a.call('GET', `/posts/${id}`)).body.comments, []);
+});
+
+test('a torrent is found by its info hash, with its comments', async () => {
+  const { member } = setup();
+  const a = await member();
+  const hash = '0'.repeat(39) + '1';
+  assert.deepEqual((await a.call('GET', `/torrents/${hash}`)).body, { post: null, comments: [] });
+  const id = (await a.call('POST', '/posts', { magnet: magnet(1), title: 'Found' })).body.post.id;
+  await a.call('POST', `/posts/${id}/comments`, { text: 'here' });
+  const found = (await a.call('GET', `/torrents/${hash}`)).body;
+  assert.deepEqual([found.post.id, found.comments.length], [id, 1]);
+  assert.equal((await a.call('GET', '/torrents/nothex')).status, 400);
+});
+
+test('reviews: one a member a title, averaged, liked, edited and removed', async () => {
+  const { member, owner } = setup();
+  const a = await member();
+  const b = await member();
+  const key = 'sintel';
+  assert.deepEqual((await a.call('GET', '/title', null, { key })).body, { title: { key, name: '', stars: 0, ratings: 0 }, mine: null, reviews: [] });
+  assert.equal((await a.call('PUT', '/title/review', { key: 'Not A Key!', stars: 5 })).status, 400);
+  assert.equal((await a.call('PUT', '/title/review', { key, stars: 6 })).status, 400);
+  await a.call('PUT', '/title/review', { key, name: 'Sintel', stars: 5, text: 'A short film that earns its ending.' });
+  // Stars alone count in the average, and are not listed as a review to read.
+  const page = (await b.call('PUT', '/title/review', { key, name: 'Sintel', stars: 2 })).body;
+  assert.deepEqual(page.title, { key, name: 'Sintel', stars: 7, ratings: 2 });
+  assert.deepEqual(page.reviews.map((r) => [r.stars, r.mine]), [[5, false]]);
+  assert.equal(page.mine.stars, 2);
+  // Writing again changes the member's review.
+  const again = (await b.call('PUT', '/title/review', { key, stars: 4, text: 'Better the second time.' })).body;
+  assert.deepEqual([again.title.stars, again.title.ratings, again.reviews.length], [9, 2, 2]);
+  // A liked review leads.
+  const mine = again.reviews.find((r) => r.mine);
+  await a.call('POST', `/reviews/${mine.id}/like`);
+  assert.equal((await a.call('GET', '/title', null, { key })).body.reviews[0].id, mine.id);
+  // A member's reviews are on their profile.
+  assert.deepEqual((await a.call('GET', `/users/${b.address}`)).body.reviews.map((r) => r.name), ['Sintel']);
+  // Reported, then removed by the owner: the average follows.
+  await a.call('POST', `/reviews/${mine.id}/report`, { reason: 'abuse' });
+  const boss = await owner();
+  assert.equal((await boss.call('GET', '/mod/queue')).body.items[0].kind, 'review');
+  assert.equal((await boss.call('DELETE', `/reviews/${mine.id}`)).status, 200);
+  assert.deepEqual((await boss.call('GET', '/mod/queue')).body.items, []);
+  assert.deepEqual((await a.call('GET', '/title', null, { key })).body.title, { key, name: 'Sintel', stars: 5, ratings: 1 });
 });
 
 test('ranking: engagement, age, who you follow, and not one member only', () => {

@@ -31,7 +31,9 @@ const MAX_NATIVE_SUBTITLES = 4;
 const rateLabel = (r) => `${r}×`;
 
 export class Player {
-  constructor(stage, { api, settings, onEnded, onNext, onPrev, onToggleQueue, onError, nextItem, onNoData = null, native = null, onLeave = null }) {
+  constructor(stage, { api, settings, onEnded, onNext, onPrev, onToggleQueue, onError, nextItem, onNoData = null, native = null, onLeave = null, onTop = null }) {
+    /** Adds the app's own buttons to the bar over the video (`(bar, info) => void`). */
+    this.onTop = onTop;
     /** The TV's own player (Android TV), or null for the `<video>` here. */
     this.native = native;
     /** Called when the viewer leaves the TV's player before the end. */
@@ -270,6 +272,7 @@ export class Player {
       replace(this.nowPlaying, h('div.disc', null, h('div.art', null, icon(ICONS.music, { size: 48 })), h('h2', null, info.fileName), h('p', null, info.torrentName)));
     }
     replace(this.top, h('span.title', { title: info.fileName }, info.fileName), info.torrentName && info.torrentName !== info.fileName ? h('span.torrent-name', null, '· ', info.torrentName) : null, h('span.spacer'));
+    this.onTop?.(this.top, info);
     if (this.native) return this.loadNative(info);
     this.video.playbackRate = this.settings().playback.defaultSpeed;
     this.video.src = info.url;

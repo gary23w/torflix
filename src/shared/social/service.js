@@ -17,17 +17,37 @@
 //   POST   /users/<address>/follow  DELETE the same
 //   POST   /posts                   { magnet, title, note }
 //   GET    /posts/<id>              with its comments
-//   DELETE /posts/<id>              its author's (or the moderator's)
-//   POST   /posts/<id>/repost | rate { stars } | comments { text } | play | report
+//   DELETE /posts/<id>              its author's (or a moderator's)
+//   POST   /posts/<id>/repost | rate { stars } | comments { text } | play
+//   POST   /posts/<id>/like         DELETE the same; also /comments/<id>/like, /reviews/<id>/like
+//   DELETE /comments/<id>           DELETE /reviews/<id>: their author's (or a moderator's)
+//   POST   /posts|comments|reviews/<id>/report { reason, text }
+//   GET    /torrents/<info hash>    the post of a torrent, with its comments, or none
+//   GET    /title?key=              members' reviews of a film or series
+//   PUT    /title/review            { key, name, stars, text }: one review a member a title
 //   GET    /feed?tab=foryou|following|latest
-//   GET    /top                     the top 100: for now the newest hundred posts, first in
-//                                   first out
+//   GET    /top                     the top 100: places a moderator gave first (later: places
+//                                   paid for), then the newest posts, first in first out
 //   GET    /watching                what members played today and yesterday
+//   GET    /places                  what a place in the top list costs: nothing is sold yet
+//
+// Moderation. A report removes nothing, however many there are: it puts the post, comment or
+// review in a queue that moderators read, and a moderator keeps it or removes it. Moderators
+// are members the owners name; owners are the addresses in the service's configuration.
+//
+//   GET    /mod/queue               what was reported, most reported first
+//   POST   /mod/resolve             { kind, id, action: keep | remove }
+//   POST   /mod/ban                 { address, reason, removePosts }   POST /mod/unban { address }
+//   POST   /mod/feature             { id, days }: a place at the head of the top list
+//   GET    /mod/moderators          POST { address, on } (owners only)
+//   GET    /mod/log                 what moderators did
 //
 // What is kept (Redis keys):  u:<address> profile · name:<name> -> address · sess:<hash> ->
 // address · p:<id> post · p:<id>:r ratings by member · p:<id>:c its comments · c:<id> comment ·
 // ih:<info hash> -> post · tl:latest, tl:u:<address>, top, watch:<day> ordered lists ·
-// fo:<address> follows · fr:<address> followers.
+// fo:<address> follows · fr:<address> followers · <thing>:l who liked it · t:<key> a title's
+// reviews · r:<id> review · rep:<kind>:<id> its reports · mod:queue, mod:log · mods · ban:<address>
+// · featured.
 
 import { decode58, encode58, isAddress } from './base58.js';
 import { rank } from './rank.js';
@@ -39,9 +59,17 @@ const FEED_SIZE = 50;
 const CANDIDATES = 200;
 const COMMENTS_SHOWN = 100;
 const WATCHING_SIZE = 24;
-/** A post reported by this many members leaves the lists until the moderator looks. */
-const REPORTS_TO_HIDE = 5;
-const LIMITS = { challenge: [20, 600], post: [10, 86400], comment: [60, 3600], action: [600, 3600] };
+const REVIEWS_SHOWN = 100;
+const QUEUE_SHOWN = 50;
+const LOG_KEPT = 500;
+const LIMITS = { challenge: [20, 600], post: [10, 86400], comment: [60, 3600], action: [600, 3600], review: [30, 86400], report: [30, 86400] };
+/** Why a member reports something. */
+export const REASONS = ['spam', 'wrong', 'harmful', 'abuse', 'other'];
+/** What can be liked, reported and removed, and where each is kept. */
+const KINDS = { post: 'p', comment: 'c', review: 'r' };
+/** A film or series, as src/shared/release.js keys its title. */
+const TITLE_KEY = /^[\p{L}\p{N}]{1,80}$/u;
+const ID = /^[0-9a-z]{1,12}$/;
 const NAME = /^[A-Za-z0-9_]{3,20}$/;
 const TRACKER = /^(udp|https?|wss?):\/\/[^\s"<>]{4,200}$/i;
 /** Titles this community does not list. */
@@ -51,6 +79,7 @@ const text = (v, max) => (typeof v === 'string' ? v.replace(/[\s\u0000-\u001f\u0
 const answer = (status, body) => ({ status, body });
 const refuse = (status, error, message) => answer(status, { error, message });
 const day = (ms) => new Date(ms).toISOString().slice(0, 10);
+const COLLECTIONS = ['users', 'posts', 'comments', 'reviews', 'torrents'];
 
 /** The text a wallet signs to sign in. */
 export function challengeText(address, nonce) {
@@ -70,7 +99,9 @@ export function readMagnet(link, title) {
   if (!xt) return null;
   const infoHash = xt.length === 40 ? xt.toLowerCase() : base32Hex(xt);
   const trackers = [...new Set(params.getAll('tr').filter((t) => TRACKER.test(t)))].slice(0, 8);
-  const magnet = `magnet:?xt=urn:btih:${infoHash}&dn=${encodeURIComponent(title)}${trackers.map((t) => `&tr=${encodeURIComponent(t)}`).join('')}`;
+  // Web seeds (the file over HTTPS) let a browser start a torrent no WebRTC peer has.
+  const seeds = [...new Set(params.getAll('ws').filter((t) => /^https:\/\//i.test(t) && TRACKER.test(t)))].slice(0, 2);
+  const magnet = `magnet:?xt=urn:btih:${infoHash}&dn=${encodeURIComponent(title)}${trackers.map((t) => `&tr=${encodeURIComponent(t)}`).join('')}${seeds.map((t) => `&ws=${encodeURIComponent(t)}`).join('')}`;
   return { infoHash, magnet };
 }
 
@@ -104,10 +135,26 @@ async function signedBy(address, message, signature) {
  * @param {object} opts
  * @param {{run: Function, many: Function}} opts.store
  * @param {() => number} [opts.now]
- * @param {string|null} [opts.adminToken] the moderator's token (may remove any post)
+ * @param {string|null} [opts.adminToken] a token that acts as an owner, for tools
+ * @param {string[]} [opts.owners] the addresses of the members who run the community
  */
-export function createSocial({ store, now = Date.now, adminToken = null }) {
+export function createSocial({ store, now = Date.now, adminToken = null, owners = [] }) {
   const token = () => encode58(crypto.getRandomValues(new Uint8Array(24)));
+  const short = (address) => `${address.slice(0, 4)}…${address.slice(-4)}`;
+
+  /** owner, moderator or member. */
+  async function roleOf(address) {
+    if (owners.includes(address)) return 'owner';
+    return (await store.run('SISMEMBER', 'mods', address)) ? 'moderator' : 'member';
+  }
+
+  /** Writes one line of what a moderator did. */
+  async function log(by, action, what, note = '') {
+    await store.many([
+      ['ZADD', 'mod:log', now(), JSON.stringify({ at: now(), by, action, what, note })],
+      ['ZREMRANGEBYRANK', 'mod:log', 0, -(LOG_KEPT + 1)],
+    ]);
+  }
 
   /** Counts one more of a member's actions of a kind; true when over its limit. */
   async function over(kind, who) {
@@ -120,7 +167,7 @@ export function createSocial({ store, now = Date.now, adminToken = null }) {
 
   const userOf = (address, u) => ({
     address,
-    name: u.name || `${address.slice(0, 4)}…${address.slice(-4)}`,
+    name: u.name || short(address),
     bio: u.bio ?? '',
     createdAt: Number(u.createdAt ?? 0),
     posts: Number(u.posts ?? 0),
@@ -128,8 +175,8 @@ export function createSocial({ store, now = Date.now, adminToken = null }) {
     following: Number(u.following ?? 0),
   });
 
-  /** Posts by id, in the order given, as a reader sees them; removed and hidden ones left out. */
-  async function posts(ids, viewer, { hidden = false } = {}) {
+  /** Posts by id, in the order given, as a reader sees them; removed ones left out. */
+  async function posts(ids, viewer) {
     if (ids.length === 0) return [];
     const rows = await store.many(ids.map((id) => ['HGETALL', `p:${id}`]));
     const originalIds = [...new Set(rows.map((r) => r.repostOf).filter(Boolean))].filter((id) => !ids.includes(id));
@@ -138,12 +185,13 @@ export function createSocial({ store, now = Date.now, adminToken = null }) {
     const shown = [...byId.values()].filter((p) => p.id);
     const authors = [...new Set(shown.map((p) => p.author))];
     const targets = [...new Set(shown.map((p) => p.repostOf || p.id))];
-    const [names, mine, reposted] = await Promise.all([
+    const [names, mine, reposted, liked] = await Promise.all([
       store.many(authors.map((a) => ['HGET', `u:${a}`, 'name'])),
       store.many(targets.map((id) => ['HGET', `p:${id}:r`, viewer])),
       store.many(targets.map((id) => ['GET', `rp:${id}:${viewer}`])),
+      store.many(targets.map((id) => ['SISMEMBER', `p:${id}:l`, viewer])),
     ]);
-    const nameOf = new Map(authors.map((a, i) => [a, names[i] || `${a.slice(0, 4)}…${a.slice(-4)}`]));
+    const nameOf = new Map(authors.map((a, i) => [a, names[i] || short(a)]));
     const one = (p) => {
       const i = targets.indexOf(p.id);
       return {
@@ -160,12 +208,15 @@ export function createSocial({ store, now = Date.now, adminToken = null }) {
         ratings: Number(p.ratings ?? 0),
         comments: Number(p.comments ?? 0),
         reposts: Number(p.reposts ?? 0),
+        likes: Math.max(0, Number(p.likes ?? 0)),
+        liked: Boolean(liked[i]),
         myRating: Number(mine[i] ?? 0),
         reposted: Boolean(reposted[i]),
         mine: p.author === viewer,
+        featured: Number(p.featuredUntil ?? 0) > now(),
       };
     };
-    const usable = (p) => p?.id && !p.deleted && (hidden || !p.hidden);
+    const usable = (p) => p?.id && !p.deleted;
     const out = [];
     for (const id of ids) {
       const p = byId.get(id);
@@ -178,9 +229,83 @@ export function createSocial({ store, now = Date.now, adminToken = null }) {
 
   /** An original post that can still be acted on, or null. */
   async function original(id) {
-    if (!/^[0-9a-z]{1,12}$/.test(id)) return null;
+    if (!ID.test(id)) return null;
     const p = await store.run('HGETALL', `p:${id}`);
     return p.id && !p.deleted && !p.repostOf ? p : null;
+  }
+
+  /** A post's comments as a reader sees them, oldest first. */
+  async function commentsOf(id, viewer) {
+    const ids = await store.run('ZREVRANGE', `p:${id}:c`, 0, COMMENTS_SHOWN - 1);
+    const rows = (await store.many(ids.map((c) => ['HGETALL', `c:${c}`]))).filter((c) => c.id && !c.deleted);
+    const [names, liked] = await Promise.all([store.many(rows.map((c) => ['HGET', `u:${c.author}`, 'name'])), store.many(rows.map((c) => ['SISMEMBER', `c:${c.id}:l`, viewer]))]);
+    return rows.map((c, i) => ({ id: c.id, author: c.author, authorName: names[i] || short(c.author), text: c.text, createdAt: Number(c.createdAt), likes: Math.max(0, Number(c.likes ?? 0)), liked: Boolean(liked[i]), mine: c.author === viewer })).reverse();
+  }
+
+  /** Reviews by id as a reader sees them. */
+  async function reviews(ids, viewer) {
+    const rows = (await store.many(ids.map((r) => ['HGETALL', `r:${r}`]))).filter((r) => r.id && !r.deleted);
+    const [names, liked] = await Promise.all([store.many(rows.map((r) => ['HGET', `u:${r.author}`, 'name'])), store.many(rows.map((r) => ['SISMEMBER', `r:${r.id}:l`, viewer]))]);
+    return rows.map((r, i) => ({ id: r.id, key: r.key, name: r.name, author: r.author, authorName: names[i] || short(r.author), stars: Number(r.stars), text: r.text ?? '', createdAt: Number(r.createdAt), likes: Math.max(0, Number(r.likes ?? 0)), liked: Boolean(liked[i]), mine: r.author === viewer }));
+  }
+
+  /** A post, comment or review that is still there, or null. */
+  async function thing(kind, id) {
+    if (!Object.hasOwn(KINDS, kind) || !ID.test(id)) return null;
+    const row = await store.run('HGETALL', `${KINDS[kind]}:${id}`);
+    return row.id && !row.deleted ? row : null;
+  }
+
+  async function like(kind, id, me, on) {
+    const row = await thing(kind, id);
+    if (!row || row.repostOf) return refuse(404, 'unknown', 'That is no longer there.');
+    if (await over('action', me)) return refuse(429, 'slowDown', 'Slow down a little.');
+    const key = `${KINDS[kind]}:${id}`;
+    const changed = await store.run(on ? 'SADD' : 'SREM', `${key}:l`, me);
+    const likes = changed ? await store.run('HINCRBY', key, 'likes', on ? 1 : -1) : Number(row.likes ?? 0);
+    return answer(200, { liked: on, likes: Math.max(0, Number(likes)) });
+  }
+
+  /** A report goes to the moderators' queue. It hides nothing: only a moderator removes. */
+  async function report(kind, id, me, body) {
+    const row = await thing(kind, id);
+    if (!row || row.repostOf) return refuse(404, 'unknown', 'That is no longer there.');
+    if (await over('report', me)) return refuse(429, 'slowDown', 'That is enough reports for one day.');
+    const reason = REASONS.includes(body.reason) ? body.reason : 'other';
+    const key = `rep:${kind}:${id}`;
+    const first = (await store.run('HGET', key, me)) === null;
+    await store.run('HSET', key, me, JSON.stringify({ reason, text: text(body.text, 200), at: now() }));
+    if (first) await store.run('ZINCRBY', 'mod:queue', 1, `${kind}:${id}`);
+    return answer(200, { reported: true });
+  }
+
+  async function removeComment(c) {
+    await store.many([['HSET', `c:${c.id}`, 'deleted', '1'], ['ZREM', `p:${c.post}:c`, c.id], ['HINCRBY', `p:${c.post}`, 'comments', -1]]);
+  }
+
+  async function removeReview(r) {
+    await store.many([
+      ['HSET', `r:${r.id}`, 'deleted', '1'],
+      ['ZREM', `t:${r.key}:r`, r.id],
+      ['ZREM', `rv:u:${r.author}`, r.id],
+      ['HDEL', `t:${r.key}:by`, r.author],
+      ['HINCRBY', `t:${r.key}`, 'stars', -Number(r.stars)],
+      ['HINCRBY', `t:${r.key}`, 'ratings', -1],
+    ]);
+  }
+
+  /** Takes a reported thing out of the queue. */
+  async function settle(kind, id) {
+    await store.many([['ZREM', 'mod:queue', `${kind}:${id}`], ['DEL', `rep:${kind}:${id}`]]);
+  }
+
+  /**
+   * Gives a post a place at the head of the top list until `until`. A moderator does this
+   * today; a paid place will call the same thing once its payment is seen (source 'paid').
+   */
+  async function place(id, until, source) {
+    if (until > now()) await store.many([['HSET', `p:${id}`, 'featuredUntil', until, 'featuredBy', source], ['ZADD', 'featured', until, id]]);
+    else await store.many([['HSET', `p:${id}`, 'featuredUntil', 0], ['ZREM', 'featured', id]]);
   }
 
   async function nextId(kind) {
@@ -192,6 +317,7 @@ export function createSocial({ store, now = Date.now, adminToken = null }) {
       ['HSET', `p:${p.id}`, 'deleted', '1'],
       ['ZREM', 'tl:latest', p.id],
       ['ZREM', 'top', p.id],
+      ['ZREM', 'featured', p.id],
       ['ZREM', `tl:u:${p.author}`, p.id],
       ['HINCRBY', `u:${p.author}`, 'posts', -1],
       ...(p.repostOf ? [['DEL', `rp:${p.repostOf}:${p.author}`], ['HINCRBY', `p:${p.repostOf}`, 'reposts', -1]] : [['DEL', `ih:${p.infoHash}`]]),
@@ -199,8 +325,8 @@ export function createSocial({ store, now = Date.now, adminToken = null }) {
   }
 
   const routes = {
-    async 'GET /me'({ me }) {
-      return answer(200, { user: userOf(me, await store.run('HGETALL', `u:${me}`)) });
+    async 'GET /me'({ me, role, banned }) {
+      return answer(200, { user: { ...userOf(me, await store.run('HGETALL', `u:${me}`)), role, banned } });
     },
 
     async 'PUT /me'({ me, body }) {
@@ -212,15 +338,21 @@ export function createSocial({ store, now = Date.now, adminToken = null }) {
         if (u.name) await store.run('DEL', `name:${u.name.toLowerCase()}`);
       }
       await store.run('HSET', `u:${me}`, 'name', name, 'bio', text(body.bio ?? u.bio, 160));
-      return routes['GET /me']({ me });
+      return routes['GET /me']({ me, role: await roleOf(me), banned: false });
     },
 
     async 'GET /users/:id'({ me, id }) {
       if (!isAddress(id)) return refuse(404, 'unknown', 'No such member.');
       const u = await store.run('HGETALL', `u:${id}`);
       if (!u.createdAt) return refuse(404, 'unknown', 'No such member.');
-      const [ids, following] = await Promise.all([store.run('ZREVRANGE', `tl:u:${id}`, 0, FEED_SIZE - 1), store.run('SISMEMBER', `fo:${me}`, id)]);
-      return answer(200, { user: userOf(id, u), following: Boolean(following), mine: id === me, posts: await posts(ids, me) });
+      const [ids, following, reviewIds, role, banned] = await Promise.all([
+        store.run('ZREVRANGE', `tl:u:${id}`, 0, FEED_SIZE - 1),
+        store.run('SISMEMBER', `fo:${me}`, id),
+        store.run('ZREVRANGE', `rv:u:${id}`, 0, 19),
+        roleOf(id),
+        store.run('GET', `ban:${id}`),
+      ]);
+      return answer(200, { user: { ...userOf(id, u), role, banned: banned !== null }, following: Boolean(following), mine: id === me, posts: await posts(ids, me), reviews: await reviews(reviewIds, me) });
     },
 
     async 'POST /users/:id/follow'({ me, id }) {
@@ -263,24 +395,183 @@ export function createSocial({ store, now = Date.now, adminToken = null }) {
     async 'GET /posts/:id'({ me, id }) {
       const p = await original(id);
       if (!p) return refuse(404, 'unknown', 'No such post.');
-      const ids = await store.run('ZREVRANGE', `p:${id}:c`, 0, COMMENTS_SHOWN - 1);
-      const rows = (await store.many(ids.map((c) => ['HGETALL', `c:${c}`]))).filter((c) => c.id);
-      const names = await store.many(rows.map((c) => ['HGET', `u:${c.author}`, 'name']));
-      const comments = rows.map((c, i) => ({ id: c.id, author: c.author, authorName: names[i] || `${c.author.slice(0, 4)}…${c.author.slice(-4)}`, text: c.text, createdAt: Number(c.createdAt) })).reverse();
-      return answer(200, { post: (await posts([id], me, { hidden: true }))[0], comments });
+      return answer(200, { post: (await posts([id], me))[0], comments: await commentsOf(id, me) });
     },
 
-    async 'DELETE /posts/:id'({ me, id, admin }) {
-      const p = /^[0-9a-z]{1,12}$/.test(id) ? await store.run('HGETALL', `p:${id}`) : {};
-      if (!p.id || p.deleted) return refuse(404, 'unknown', 'No such post.');
-      if (p.author !== me && !admin) return refuse(403, 'notYours', 'Only its author can remove a post.');
+    async 'GET /torrents/:id'({ me, id }) {
+      if (!/^[0-9a-f]{40}$/.test(id)) return refuse(400, 'infoHash', 'That is not an info hash.');
+      const pid = await store.run('GET', `ih:${id}`);
+      const p = pid ? await original(pid) : null;
+      if (!p) return answer(200, { post: null, comments: [] });
+      return routes['GET /posts/:id']({ me, id: pid });
+    },
+
+    async 'DELETE /posts/:id'({ me, id, role }) {
+      const p = await thing('post', id);
+      if (!p) return refuse(404, 'unknown', 'No such post.');
+      if (p.author !== me && role === 'member') return refuse(403, 'notYours', 'Only its author can remove a post.');
       await removePost(p);
+      if (p.author !== me) await Promise.all([log(me, 'remove', `post:${id}`, p.title ?? ''), settle('post', id)]);
       return answer(200, { removed: true });
+    },
+
+    'POST /posts/:id/like': ({ me, id }) => like('post', id, me, true),
+    'DELETE /posts/:id/like': ({ me, id }) => like('post', id, me, false),
+    'POST /comments/:id/like': ({ me, id }) => like('comment', id, me, true),
+    'DELETE /comments/:id/like': ({ me, id }) => like('comment', id, me, false),
+    'POST /reviews/:id/like': ({ me, id }) => like('review', id, me, true),
+    'DELETE /reviews/:id/like': ({ me, id }) => like('review', id, me, false),
+    'POST /posts/:id/report': ({ me, id, body }) => report('post', id, me, body),
+    'POST /comments/:id/report': ({ me, id, body }) => report('comment', id, me, body),
+    'POST /reviews/:id/report': ({ me, id, body }) => report('review', id, me, body),
+
+    async 'DELETE /comments/:id'({ me, id, role }) {
+      const c = await thing('comment', id);
+      if (!c) return refuse(404, 'unknown', 'No such comment.');
+      if (c.author !== me && role === 'member') return refuse(403, 'notYours', 'Only its author can remove a comment.');
+      await removeComment(c);
+      if (c.author !== me) await Promise.all([log(me, 'remove', `comment:${id}`, c.text), settle('comment', id)]);
+      return answer(200, { removed: true });
+    },
+
+    async 'DELETE /reviews/:id'({ me, id, role }) {
+      const r = await thing('review', id);
+      if (!r) return refuse(404, 'unknown', 'No such review.');
+      if (r.author !== me && role === 'member') return refuse(403, 'notYours', 'Only its author can remove a review.');
+      await removeReview(r);
+      if (r.author !== me) await Promise.all([log(me, 'remove', `review:${id}`, r.text ?? ''), settle('review', id)]);
+      return answer(200, { removed: true });
+    },
+
+    async 'GET /title'({ me, query }) {
+      const key = query.get('key') ?? '';
+      if (!TITLE_KEY.test(key)) return refuse(400, 'title', 'That is not a title.');
+      const [t, ids, mine] = await store.many([['HGETALL', `t:${key}`], ['ZREVRANGE', `t:${key}:r`, 0, REVIEWS_SHOWN - 1], ['HGET', `t:${key}:by`, me]]);
+      const list = await reviews(ids, me);
+      // The reviews members found useful first, then the newest.
+      list.sort((a, b) => b.likes - a.likes || b.createdAt - a.createdAt);
+      return answer(200, {
+        title: { key, name: t.name ?? '', stars: Math.max(0, Number(t.stars ?? 0)), ratings: Math.max(0, Number(t.ratings ?? 0)) },
+        mine: mine ? ((await reviews([mine], me))[0] ?? null) : null,
+        reviews: list.filter((r) => r.text),
+      });
+    },
+
+    async 'PUT /title/review'({ me, body }) {
+      const key = typeof body.key === 'string' ? body.key : '';
+      const stars = Number(body.stars);
+      if (!TITLE_KEY.test(key)) return refuse(400, 'title', 'That is not a title.');
+      if (!Number.isInteger(stars) || stars < 1 || stars > 5) return refuse(400, 'stars', 'A review has 1 to 5 stars.');
+      const said = text(body.text, 2000);
+      if (UNLISTED.test(said)) return refuse(400, 'unlisted', 'This community does not list adult videos.');
+      if (await over('review', me)) return refuse(429, 'slowDown', 'That is enough reviews for one day.');
+      const name = text(body.name, 150) || key;
+      const at = now();
+      const had = await store.run('HGET', `t:${key}:by`, me);
+      const before = had ? await thing('review', had) : null;
+      if (before) {
+        await store.many([['HSET', `r:${before.id}`, 'stars', stars, 'text', said, 'editedAt', at], ['HINCRBY', `t:${key}`, 'stars', stars - Number(before.stars)]]);
+      } else {
+        const rid = await nextId('review');
+        await store.many([
+          ['HSET', `r:${rid}`, 'id', rid, 'key', key, 'name', name, 'author', me, 'stars', stars, 'text', said, 'createdAt', at],
+          ['HSET', `t:${key}:by`, me, rid],
+          ['HSET', `t:${key}`, 'name', name],
+          ['ZADD', `t:${key}:r`, at, rid],
+          ['ZADD', `rv:u:${me}`, at, rid],
+          ['HINCRBY', `t:${key}`, 'stars', stars],
+          ['HINCRBY', `t:${key}`, 'ratings', 1],
+        ]);
+      }
+      return routes['GET /title']({ me, query: new URLSearchParams({ key }) });
+    },
+
+    async 'GET /places'() {
+      // Nothing is sold yet. When places are, this says the price and where to pay, and a
+      // payment seen on the chain calls place(id, until, 'paid').
+      return answer(200, { paid: false, size: TOP_SIZE, offers: [] });
+    },
+
+    async 'GET /mod/queue'({ me }) {
+      const keys = await store.run('ZREVRANGE', 'mod:queue', 0, QUEUE_SHOWN - 1);
+      const items = [];
+      for (const entry of keys) {
+        const [kind, id] = entry.split(':');
+        const row = await thing(kind, id);
+        if (!row) {
+          await settle(kind, id);
+          continue;
+        }
+        const reports = Object.values(await store.run('HGETALL', `rep:${kind}:${id}`)).map((r) => JSON.parse(r));
+        const reasons = {};
+        for (const r of reports) reasons[r.reason] = (reasons[r.reason] ?? 0) + 1;
+        const item = kind === 'post' ? (await posts([id], me))[0] : kind === 'comment' ? { id, author: row.author, authorName: (await store.run('HGET', `u:${row.author}`, 'name')) || short(row.author), text: row.text, createdAt: Number(row.createdAt), post: row.post } : (await reviews([id], me))[0];
+        if (item) items.push({ kind, id, reports: reports.length, reasons, notes: reports.map((r) => r.text).filter(Boolean).slice(0, 5), item });
+      }
+      return answer(200, { items });
+    },
+
+    async 'POST /mod/resolve'({ me, body }) {
+      const { kind, id, action } = body;
+      const row = await thing(kind, String(id ?? ''));
+      if (!row) return refuse(404, 'unknown', 'That is no longer there.');
+      if (action !== 'keep' && action !== 'remove') return refuse(400, 'action', 'Keep it or remove it.');
+      if (action === 'remove') await (kind === 'post' ? removePost(row) : kind === 'comment' ? removeComment(row) : removeReview(row));
+      await Promise.all([settle(kind, id), log(me, action, `${kind}:${id}`, row.title ?? row.text ?? '')]);
+      return answer(200, { resolved: true });
+    },
+
+    async 'POST /mod/ban'({ me, body }) {
+      const address = body.address;
+      if (!isAddress(address) || !(await store.run('HGET', `u:${address}`, 'createdAt'))) return refuse(404, 'unknown', 'No such member.');
+      if ((await roleOf(address)) !== 'member') return refuse(403, 'moderator', 'A moderator cannot be banned; an owner removes them first.');
+      await store.run('SET', `ban:${address}`, text(body.reason, 200) || 'banned');
+      if (body.removePosts === true) {
+        for (const pid of await store.run('ZREVRANGE', `tl:u:${address}`, 0, 499)) {
+          const p = await thing('post', pid);
+          if (p) await removePost(p);
+        }
+      }
+      await log(me, body.removePosts === true ? 'ban+remove' : 'ban', `member:${address}`, text(body.reason, 200));
+      return answer(200, { banned: true });
+    },
+
+    async 'POST /mod/unban'({ me, body }) {
+      if (!isAddress(body.address)) return refuse(404, 'unknown', 'No such member.');
+      await Promise.all([store.run('DEL', `ban:${body.address}`), log(me, 'unban', `member:${body.address}`)]);
+      return answer(200, { banned: false });
+    },
+
+    async 'POST /mod/feature'({ me, body }) {
+      const p = await original(String(body.id ?? ''));
+      const days = Number(body.days);
+      if (!p) return refuse(404, 'unknown', 'No such post.');
+      if (!(days >= 0 && days <= 90)) return refuse(400, 'days', 'A place lasts up to 90 days.');
+      await Promise.all([place(p.id, days > 0 ? now() + days * 86400_000 : 0, 'moderator'), log(me, days > 0 ? 'feature' : 'unfeature', `post:${p.id}`, p.title)]);
+      return answer(200, { post: (await posts([p.id], me))[0] });
+    },
+
+    async 'GET /mod/moderators'() {
+      const list = await store.run('SMEMBERS', 'mods');
+      const names = await store.many([...owners, ...list].map((a) => ['HGET', `u:${a}`, 'name']));
+      return answer(200, { members: [...owners, ...list].map((address, i) => ({ address, name: names[i] || short(address), role: i < owners.length ? 'owner' : 'moderator' })) });
+    },
+
+    async 'POST /mod/moderators'({ me, role, body }) {
+      if (role !== 'owner') return refuse(403, 'owner', 'Only an owner names moderators.');
+      if (!isAddress(body.address) || !(await store.run('HGET', `u:${body.address}`, 'createdAt'))) return refuse(404, 'unknown', 'No such member.');
+      const on = body.on !== false;
+      await Promise.all([store.run(on ? 'SADD' : 'SREM', 'mods', body.address), log(me, on ? 'moderator' : 'unmoderator', `member:${body.address}`)]);
+      return routes['GET /mod/moderators']();
+    },
+
+    async 'GET /mod/log'() {
+      return answer(200, { entries: (await store.run('ZREVRANGE', 'mod:log', 0, 99)).map((line) => JSON.parse(line)) });
     },
 
     async 'POST /posts/:id/repost'({ me, id, body }) {
       const p = await original(id);
-      if (!p || p.hidden) return refuse(404, 'unknown', 'No such post.');
+      if (!p) return refuse(404, 'unknown', 'No such post.');
       if (p.author === me) return refuse(400, 'own', 'That post is already yours.');
       if (await over('post', me)) return refuse(429, 'slowDown', 'That is enough posts for one day.');
       const rid = await nextId('post');
@@ -302,7 +593,7 @@ export function createSocial({ store, now = Date.now, adminToken = null }) {
       if (await over('action', me)) return refuse(429, 'slowDown', 'Slow down a little.');
       const before = Number((await store.run('HGET', `p:${id}:r`, me)) ?? 0);
       await store.many([['HSET', `p:${id}:r`, me, stars], ['HINCRBY', `p:${id}`, 'stars', stars - before], ...(before ? [] : [['HINCRBY', `p:${id}`, 'ratings', 1]])]);
-      return answer(200, { post: (await posts([id], me, { hidden: true }))[0] });
+      return answer(200, { post: (await posts([id], me))[0] });
     },
 
     async 'POST /posts/:id/comments'({ me, id, body }) {
@@ -326,16 +617,6 @@ export function createSocial({ store, now = Date.now, adminToken = null }) {
       return answer(200, { counted: true });
     },
 
-    async 'POST /posts/:id/report'({ me, id }) {
-      const p = await original(id);
-      if (!p) return refuse(404, 'unknown', 'No such post.');
-      await store.run('SADD', `p:${id}:rep`, me);
-      if ((await store.run('SCARD', `p:${id}:rep`)) >= REPORTS_TO_HIDE && !p.hidden) {
-        await store.many([['HSET', `p:${id}`, 'hidden', '1'], ['ZREM', 'tl:latest', id], ['ZREM', 'top', id]]);
-      }
-      return answer(200, { reported: true });
-    },
-
     async 'GET /feed'({ me, query }) {
       const tab = query.get('tab') ?? 'foryou';
       if (tab === 'latest') return answer(200, { tab, posts: await posts(await store.run('ZREVRANGE', 'tl:latest', 0, FEED_SIZE - 1), me) });
@@ -350,7 +631,11 @@ export function createSocial({ store, now = Date.now, adminToken = null }) {
     },
 
     async 'GET /top'({ me }) {
-      return answer(200, { posts: await posts(await store.run('ZREVRANGE', 'top', 0, TOP_SIZE - 1), me) });
+      const [featured, newest] = await store.many([['ZREVRANGE', 'featured', 0, TOP_SIZE - 1], ['ZREVRANGE', 'top', 0, TOP_SIZE - 1]]);
+      // Places given (or, later, paid for) lead while they last; the rest is first in, first out.
+      const head = (await posts(featured, me)).filter((p) => p.featured);
+      const tail = (await posts(newest.filter((id) => !head.some((p) => p.id === id)), me));
+      return answer(200, { posts: [...head, ...tail].slice(0, TOP_SIZE) });
     },
 
     async 'GET /watching'({ me }) {
@@ -391,12 +676,14 @@ export function createSocial({ store, now = Date.now, adminToken = null }) {
       const session = token();
       await store.many([['DEL', `ch:${address}`], ['SET', `sess:${await sha256Hex(session)}`, address, 'EX', SESSION_SECS]]);
       if (!(await store.run('HGET', `u:${address}`, 'createdAt'))) await store.run('HSET', `u:${address}`, 'createdAt', now());
-      return answer(200, { token: session, user: userOf(address, await store.run('HGETALL', `u:${address}`)) });
+      return answer(200, { token: session, user: { ...userOf(address, await store.run('HGETALL', `u:${address}`)), role: await roleOf(address) } });
     }
 
     const me = bearer ? await store.run('GET', `sess:${await sha256Hex(bearer)}`) : null;
     const admin = Boolean(adminToken) && bearer === adminToken;
     if (!me && !admin) return refuse(401, 'signIn', 'Sign in to Torflix to see the community.');
+    const role = admin ? 'owner' : await roleOf(me);
+    const banned = me ? (await store.run('GET', `ban:${me}`)) !== null : false;
 
     if (method === 'DELETE' && path === '/session') {
       await store.run('DEL', `sess:${await sha256Hex(bearer)}`);
@@ -404,9 +691,12 @@ export function createSocial({ store, now = Date.now, adminToken = null }) {
     }
 
     const parts = path.split('/').filter(Boolean);
-    const pattern = parts.length >= 2 && (parts[0] === 'users' || parts[0] === 'posts') ? `/${parts[0]}/:id${parts.length > 2 ? `/${parts.slice(2).join('/')}` : ''}` : path;
+    const pattern = parts.length >= 2 && COLLECTIONS.includes(parts[0]) ? `/${parts[0]}/:id${parts.length > 2 ? `/${parts.slice(2).join('/')}` : ''}` : path;
     const route = Object.hasOwn(routes, `${method} ${pattern}`) ? routes[`${method} ${pattern}`] : null;
     if (!route) return refuse(404, 'unknownPath', 'No such address.');
-    return route({ me: me ?? '', admin, id: parts[1] ?? '', query, body });
+    if (parts[0] === 'mod' && role === 'member') return refuse(403, 'moderators', 'That is for moderators.');
+    // A banned member still reads, and writes nothing.
+    if (banned && method !== 'GET') return refuse(403, 'banned', 'This account can no longer post, rate or comment here.');
+    return route({ me: me ?? '', role, banned, id: parts[1] ?? '', query, body });
   };
 }

@@ -119,6 +119,8 @@ export class MemoryStore {
         return this.#get(key)?.get(String(a[0])) ?? null;
       case 'HGETALL':
         return Object.fromEntries(this.#get(key) ?? []);
+      case 'HDEL':
+        return this.#get(key)?.delete(String(a[0])) ? 1 : 0;
       case 'HINCRBY': {
         const hash = this.#make(key, () => new Map());
         const n = Number(hash.get(String(a[0])) ?? 0) + Number(a[1]);

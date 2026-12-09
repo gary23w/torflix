@@ -30,7 +30,9 @@ console.log('[social] social/lib: the community service code');
 if (process.argv.includes('--serve')) {
   const { createSocial } = await import(pathToFileURL(path.join(lib, 'service.js')));
   const { MemoryStore } = await import(pathToFileURL(path.join(lib, 'store.js')));
-  const handle = createSocial({ store: new MemoryStore() });
+  // SOCIAL_OWNERS (or --owner <address>, repeated): who moderates this copy.
+  const owners = [...(process.env.SOCIAL_OWNERS ?? '').split(','), ...process.argv.flatMap((a, i, all) => (a === '--owner' ? [all[i + 1]] : []))].map((a) => String(a ?? '').trim()).filter(Boolean);
+  const handle = createSocial({ store: new MemoryStore(), owners });
   const port = Number(process.env.PORT ?? 8788);
   http
     .createServer(async (req, res) => {

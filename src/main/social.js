@@ -54,7 +54,7 @@ export class Social {
     return {
       available: Boolean(this.serviceOf()),
       walletAvailable: Boolean(this.wallet?.available()),
-      account: this.account ? { address: this.account.address, name: this.account.name ?? null, wallet: !this.account.secret, signedIn: Boolean(this.account.token) } : null,
+      account: this.account ? { address: this.account.address, name: this.account.name ?? null, role: this.account.role ?? 'member', wallet: !this.account.secret, signedIn: Boolean(this.account.token) } : null,
     };
   }
 
@@ -138,6 +138,7 @@ export class Social {
     const session = await this.#request('POST', '/session', { address, signature: encode58(signature) }, { auth: false });
     this.account.token = session.token;
     this.account.name = session.user.name;
+    this.account.role = session.user.role ?? 'member';
     await this.#save();
   }
 
@@ -176,6 +177,10 @@ export class Social {
       if (typeof v !== 'string' || !/^[0-9a-zA-Z]{1,44}$/.test(v)) throw new SocialError('bad', 'That is not something the community has.');
       return v;
     };
+    const kind = (v) => {
+      if (!['post', 'comment', 'review'].includes(v ?? 'post')) throw new SocialError('bad', 'That is not something the community has.');
+      return `${v ?? 'post'}s`;
+    };
     switch (action) {
       case 'status':
         return this.status();
@@ -189,8 +194,16 @@ export class Social {
         return this.exportKey();
       case 'signOut':
         return this.signOut({ forget: a.forget === true });
-      case 'me':
-        return this.#request('GET', '/me');
+      case 'me': {
+        // Who the service says this member is now: a name, and whether they moderate.
+        const out = await this.#request('GET', '/me');
+        if (out.user.name !== this.account.name || out.user.role !== this.account.role) {
+          this.account.name = out.user.name;
+          this.account.role = out.user.role;
+          await this.#save();
+        }
+        return out;
+      }
       case 'setProfile': {
         const out = await this.#request('PUT', '/me', { name: a.name, bio: a.bio });
         this.account.name = out.user.name;
@@ -221,8 +234,37 @@ export class Social {
         return this.#request('POST', `/posts/${id(a.id)}/comments`, { text: a.text });
       case 'play':
         return this.#request('POST', `/posts/${id(a.id)}/play`);
+      case 'like':
+        return this.#request(a.on === false ? 'DELETE' : 'POST', `/${kind(a.kind)}/${id(a.id)}/like`);
       case 'report':
-        return this.#request('POST', `/posts/${id(a.id)}/report`);
+        return this.#request('POST', `/${kind(a.kind)}/${id(a.id)}/report`, { reason: a.reason, text: a.text ?? '' });
+      case 'removeComment':
+        return this.#request('DELETE', `/comments/${id(a.id)}`);
+      case 'removeReview':
+        return this.#request('DELETE', `/reviews/${id(a.id)}`);
+      case 'torrent':
+        if (typeof a.infoHash !== 'string' || !/^[0-9a-f]{40}$/i.test(a.infoHash)) throw new SocialError('bad', 'That is not a torrent.');
+        return this.#request('GET', `/torrents/${a.infoHash.toLowerCase()}`);
+      case 'title':
+        return this.#request('GET', `/title?key=${encodeURIComponent(String(a.key ?? ''))}`);
+      case 'review':
+        return this.#request('PUT', '/title/review', { key: a.key, name: a.name, stars: a.stars, text: a.text ?? '' });
+      case 'places':
+        return this.#request('GET', '/places');
+      case 'modQueue':
+        return this.#request('GET', '/mod/queue');
+      case 'modResolve':
+        return this.#request('POST', '/mod/resolve', { kind: a.kind, id: a.id, action: a.action });
+      case 'modBan':
+        return this.#request('POST', a.on === false ? '/mod/unban' : '/mod/ban', { address: a.address, reason: a.reason ?? '', removePosts: a.removePosts === true });
+      case 'modFeature':
+        return this.#request('POST', '/mod/feature', { id: a.id, days: a.days });
+      case 'moderators':
+        return this.#request('GET', '/mod/moderators');
+      case 'setModerator':
+        return this.#request('POST', '/mod/moderators', { address: a.address, on: a.on !== false });
+      case 'modLog':
+        return this.#request('GET', '/mod/log');
       default:
         throw new SocialError('bad', 'No such community action.');
     }

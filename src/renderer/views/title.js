@@ -26,7 +26,9 @@ const SUMMARY_CHARS = 160;
 const genreKey = (g) => String(g ?? '').toLowerCase().replace(/[^a-z]/g, '');
 
 export class TitleView {
-  constructor(root, { api, onPlay, onSearch, onOpenTitle, browseTitles, onError }) {
+  constructor(root, { api, onPlay, onSearch, onOpenTitle, browseTitles, onError, onDiscussion = () => {} }) {
+    /** Draws what members say about a title into an element (`(el, titleName) => void`). */
+    this.onDiscussion = onDiscussion;
     this.root = root;
     this.api = api;
     this.onPlay = onPlay;
@@ -200,6 +202,8 @@ export class TitleView {
     e.copiesNote = h('p.muted.copies-note');
     e.copies = h('ul.copy-list');
     e.copiesSection = h('section.title-section', null, h('h2', null, 'Copies on the swarm'), e.copiesNote, e.copies);
+    e.socialBody = h('div.discussion');
+    e.social = h('section.title-section.title-social', null, h('h2', null, 'Members’ reviews'), e.socialBody);
     e.relatedRow = h('ul.poster-row', { role: 'list', dataset: { row: 'title-related' } });
     e.related = h('section.title-section', { hidden: true }, h('h2', null, 'Before and after'), e.relatedRow);
     e.likeRow = h('ul.poster-row', { role: 'list', dataset: { row: 'title-like' } });
@@ -219,6 +223,7 @@ export class TitleView {
         ),
         e.seasons,
         e.copiesSection,
+        e.social,
         e.related,
         e.like,
       ),
@@ -236,6 +241,10 @@ export class TitleView {
     e.backdrop.style.backgroundImage = backdrop ? `url("${backdrop.replace(/["\\]/g, '')}")` : '';
     e.backdrop.classList.toggle('poster-only', !info?.backdrop);
     const title = info?.title ?? req?.title ?? '';
+    if (title && e.socialFor !== title) {
+      e.socialFor = title;
+      this.onDiscussion(e.socialBody, title);
+    }
     if (info?.poster) {
       if (e.poster.querySelector('img')?.getAttribute('src') !== info.poster) replace(e.poster, h('img', { src: info.poster, alt: '' }));
       e.poster.classList.remove('typo');

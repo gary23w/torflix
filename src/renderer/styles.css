@@ -3349,69 +3349,88 @@ select {
 .tv .toast {
   font-size: 1rem;
 }
-/* ---- community: feeds, posts, profiles ---- */
+
+/* ---- social: feeds, posts, profiles, reviews, moderation ---- */
+
+/* The page is one column, the width of the Library's lists. */
+.community-head,
+.community-tabs,
+.composer-slot,
+.community-body {
+  max-width: 56rem;
+}
 
 .community-head {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 0.75rem 1.25rem;
-  margin-bottom: 1rem;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.25rem;
 }
 
 .community-head h2 {
   margin: 0;
 }
 
-.community-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem;
-  flex: 1;
+.community-tabs .segmented {
+  display: inline-grid;
+  margin: 0 0 1.25rem;
 }
 
-.community-tabs .tab {
-  background: none;
-  border: 0;
-  border-bottom: 2px solid transparent;
+.community-tabs .segmented button {
+  padding: 0.4rem 0.9rem;
+  white-space: nowrap;
+}
+
+.community-empty {
+  margin: 1.5rem 0;
   color: var(--text-muted);
-  font: inherit;
-  font-weight: 600;
-  padding: 0.4rem 0.7rem;
-  cursor: pointer;
 }
 
-.community-tabs .tab:hover,
-.community-tabs .tab:focus-visible {
-  color: var(--text);
+.community-note {
+  margin: 0 0 1rem;
 }
 
-.community-tabs .tab.active {
-  color: var(--text);
-  border-bottom-color: var(--accent);
+.community .hint,
+.discussion .hint {
+  color: var(--text-dim);
+  font-size: 0.85rem;
 }
 
-.community-body {
-  max-width: 46rem;
+.page h3.community-section {
+  margin: 2rem 0 0.75rem;
 }
 
-.community-empty,
-.watching-gate {
-  color: var(--text-muted);
+/* A card: a post, a profile, the sign-up panel, the composer. */
+.community-card {
+  padding: 1rem 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
 }
 
 .community-gate {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 1.25rem 1.5rem;
+  max-width: 40rem;
+  padding: 1.4rem 1.5rem;
 }
 
-.community-gate h3 {
-  margin-top: 0;
+.page .community-gate h3,
+.page h3.post-title,
+.page h3.profile-name {
+  margin: 0;
+  color: var(--text);
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.page .community-gate h3 {
+  font-size: 1.25rem;
 }
 
 .community-gate p {
+  margin: 0.6rem 0 0;
   color: var(--text-muted);
   line-height: 1.5;
 }
@@ -3420,68 +3439,109 @@ select {
   display: flex;
   flex-wrap: wrap;
   gap: 0.6rem;
-  margin: 0.9rem 0;
+  margin: 1.1rem 0 0.9rem;
 }
 
 .gate-import summary {
-  cursor: pointer;
   color: var(--text-muted);
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.gate-import .inline-form {
+  margin-top: 0.6rem;
+}
+
+/* An input with its button on one line. */
+.inline-form {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.inline-form input {
+  flex: 1;
+  min-width: 0;
+}
+
+.community input[type='password'],
+.community textarea,
+.discussion textarea {
+  padding: 0.6rem 0.8rem;
+  border: 1px solid #333333;
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.community textarea,
+.discussion textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+.community textarea:focus,
+.community input[type='password']:focus,
+.discussion textarea:focus {
+  outline: 2px solid rgb(229 9 20 / 50%);
+  outline-offset: 1px;
+}
+
+/* Inputs inside a card sit one step darker than the card. */
+.community-card input[type='text'],
+.community-card input[type='password'],
+.community-card textarea,
+.community-card select {
+  background: var(--bg);
 }
 
 .composer {
   display: grid;
-  gap: 0.5rem;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 0.9rem 1rem;
-  margin-bottom: 1rem;
+  gap: 0.6rem;
+  margin-bottom: 1.25rem;
 }
 
-.composer input,
-.composer textarea,
-.profile-tools input,
-.thread input,
-.community-gate input {
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  border-radius: 0.4rem;
-  color: var(--text);
-  font: inherit;
-  padding: 0.5rem 0.65rem;
-  min-width: 0;
-}
-
-.composer textarea {
-  resize: vertical;
-}
-
-.composer-actions {
+.composer-actions,
+.review-form-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.75rem;
+  gap: 0.6rem;
 }
 
-.post-list {
-  list-style: none;
+/* ---- posts ---- */
+
+.post-list,
+.reviews,
+.comments,
+.mod-list,
+.mod-log,
+.report-notes {
   margin: 0;
   padding: 0;
+  list-style: none;
+}
+
+.post-list,
+.reviews {
+  display: grid;
+  gap: 0.6rem;
 }
 
 .post {
   display: flex;
-  gap: 0.9rem;
-  padding: 0.95rem 0;
-  border-bottom: 1px solid var(--line);
+  gap: 1rem;
 }
 
 .post-rank {
   flex: none;
-  width: 2.2rem;
-  text-align: right;
-  font-size: 1.4rem;
-  font-weight: 700;
+  min-width: 2rem;
   color: var(--text-dim);
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.2;
+  text-align: right;
 }
 
 .post-main {
@@ -3489,44 +3549,114 @@ select {
   min-width: 0;
 }
 
-.post-title {
-  margin: 0 0 0.2rem;
-  font-size: 1.1rem;
-  font-weight: 700;
-  color: var(--text);
-  text-transform: none;
-  letter-spacing: normal;
+.page h3.post-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 1.05rem;
+  line-height: 1.3;
   overflow-wrap: anywhere;
+}
+
+.page h3.profile-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 1.35rem;
+}
+
+.post-badge {
+  font-family: var(--font-ui);
+  font-size: 0.7rem;
+  font-weight: 600;
 }
 
 .post-repost,
 .post-meta,
+.comment-by,
 .comment-age {
-  margin: 0 0 0.3rem;
+  margin: 0;
   color: var(--text-muted);
-  font-size: 0.85rem;
+  font-size: 0.82rem;
 }
 
-.post-note {
-  margin: 0.2rem 0 0.5rem;
+.post-repost {
+  margin-bottom: 0.35rem;
+}
+
+.post-meta {
+  margin-top: 0.2rem;
+}
+
+.post-note,
+.comment-text {
+  margin: 0.5rem 0 0;
+  color: var(--text);
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
-.post-actions {
+.comment-text {
+  margin-top: 0.2rem;
+}
+
+.post-actions,
+.comment-actions,
+.mod-tools {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.45rem;
-  margin-top: 0.5rem;
+  gap: 0.4rem;
+  margin-top: 0.75rem;
+}
+
+.comment-actions {
+  margin-top: 0.4rem;
+}
+
+.post-actions .spacer {
+  flex: 1;
+}
+
+.post-actions .chip,
+.comment-actions .chip,
+.mod-tools .chip,
+.mod-list .chip {
+  cursor: pointer;
+}
+
+.chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.chip.danger,
+.btn.small.danger {
+  color: #f0a197;
+}
+
+.chip.like {
+  font-variant-numeric: tabular-nums;
+}
+
+.mod-tools {
+  padding-top: 0.75rem;
+  border-top: 1px dashed var(--line);
+}
+
+.mod-label {
+  color: var(--text-dim);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
 
 .member {
-  background: none;
-  border: 0;
   padding: 0;
   color: var(--text);
-  font: inherit;
   font-weight: 600;
   cursor: pointer;
 }
@@ -3536,17 +3666,35 @@ select {
   text-decoration: underline;
 }
 
+/* "Report…": a select that reads as a quiet chip. */
+select.report-menu {
+  flex: none;
+  width: 6.2rem;
+  padding: 0.25rem 1.5rem 0.25rem 0.65rem;
+  border: 1px solid transparent;
+  border-radius: 1rem;
+  background-color: transparent;
+  color: var(--text-dim);
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+select.report-menu:hover,
+select.report-menu:focus {
+  border-color: #333333;
+  color: var(--text);
+}
+
 .stars {
   display: inline-flex;
+  align-items: center;
 }
 
 .star {
-  background: none;
-  border: 0;
-  padding: 0 0.1rem;
-  font-size: 1.15rem;
-  line-height: 1;
+  padding: 0 0.08rem;
   color: var(--surface-3);
+  font-size: 1.1rem;
+  line-height: 1;
   cursor: pointer;
 }
 
@@ -3556,47 +3704,192 @@ select {
   color: var(--yellow);
 }
 
-.thread {
-  margin-top: 0.6rem;
+.review-stars,
+.review-score {
+  color: var(--yellow);
 }
+
+/* ---- comments and reviews ---- */
 
 .thread:empty {
   display: none;
 }
 
-.comments {
-  list-style: none;
+.thread {
+  margin-top: 0.9rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--line);
+}
+
+.thread > .hint {
   margin: 0 0 0.6rem;
-  padding: 0 0 0 0.8rem;
-  border-left: 2px solid var(--line);
 }
 
-.comments li {
-  margin-bottom: 0.55rem;
+.comments {
+  display: grid;
+  gap: 0.9rem;
+  margin-bottom: 0.9rem;
 }
 
-.comments p {
-  margin: 0.1rem 0 0;
-  overflow-wrap: anywhere;
+.review-average {
+  margin: 0 0 0.9rem;
+  color: var(--text-muted);
 }
+
+.review-score {
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+
+.review-form {
+  display: grid;
+  gap: 0.6rem;
+  max-width: 44rem;
+  margin-bottom: 1.25rem;
+}
+
+.review-form-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.review-yours {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.review-form .star {
+  font-size: 1.4rem;
+}
+
+.reviews {
+  max-width: 44rem;
+}
+
+.discussion .review {
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.discussion-gate {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.discussion-part + .discussion-heading {
+  margin-top: 1.5rem;
+}
+
+.discussion-heading {
+  margin: 0 0 0.6rem;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* A title page whose discussion is empty (Social is off) shows no section for it. */
+.title-social:has(.discussion:empty) {
+  display: none;
+}
+
+/* ---- profiles and moderation ---- */
 
 .profile {
-  padding-bottom: 1rem;
-  border-bottom: 1px solid var(--line);
-}
-
-.profile h3 {
-  margin: 0 0 0.2rem;
-  font-size: 1.3rem;
+  margin-bottom: 1.25rem;
 }
 
 .profile-tools {
-  margin-top: 0.6rem;
+  margin-top: 1rem;
 }
 
-.profile h3,
-.community-gate h3 {
-  text-transform: none;
-  letter-spacing: normal;
-  color: var(--text);
+.mod-list {
+  display: grid;
+  gap: 0.4rem;
+  margin-bottom: 0.9rem;
+}
+
+.mod-list li {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.mod-log {
+  display: grid;
+  gap: 0.3rem;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.report-notes {
+  margin-top: 0.5rem;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  font-style: italic;
+}
+
+/* ---- the row on Browse ---- */
+
+.watching-gate {
+  margin: 0;
+  padding: 0.25rem clamp(1rem, 4vw, 3rem) 0.5rem;
+  color: var(--text-muted);
+}
+
+.watching-gate .btn {
+  margin-left: 0.5rem;
+}
+
+/* ---- beside the player ---- */
+
+.player-view.with-discussion {
+  grid-template-columns: minmax(0, 1fr) var(--queue-w);
+}
+
+.discussion-panel {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  min-height: 0;
+  border-left: 1px solid var(--line-soft);
+  background: var(--bg);
+}
+
+.discussion-panel[hidden] {
+  display: none;
+}
+
+.discussion-panel .discussion {
+  min-height: 0;
+  overflow: auto;
+  padding: 0.25rem 1rem 1.5rem;
+}
+
+.discussion-panel .inline-form {
+  flex-wrap: wrap;
+}
+
+.player-top .discussion-toggle {
+  flex: none;
+  background: rgb(0 0 0 / 35%);
+}
+
+@media (max-width: 720px) {
+  .player-view.with-discussion {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .discussion-panel {
+    border-left: 0;
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .post-actions .spacer {
+    display: none;
+  }
 }

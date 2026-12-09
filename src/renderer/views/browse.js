@@ -108,7 +108,7 @@ export class BrowseView {
       this.watchingSignature = 'gate';
       return replace(
         this.watchingEl,
-        h('section.browse-row', { 'aria-label': 'What people are watching' }, heading, h('p.watching-gate', null, 'Members of the Torflix community see here what other members are playing. ', h('button.btn.secondary.small', { type: 'button', onclick: () => this.onCommunity() }, 'Join the community'))),
+        h('section.browse-row', { 'aria-label': 'What people are watching' }, heading, h('p.watching-gate', null, 'Members of Torflix Social see here what other members are playing. ', h('button.btn.secondary.small', { type: 'button', onclick: () => this.onCommunity() }, 'Join'))),
       );
     }
     const listed = (await this.api.social('watching').catch(() => null))?.posts ?? null;
@@ -119,7 +119,7 @@ export class BrowseView {
     if (signature === this.watchingSignature) return;
     this.watchingSignature = signature;
     if (posts.length === 0) {
-      return replace(this.watchingEl, h('section.browse-row', { 'aria-label': 'What people are watching' }, heading, h('p.watching-gate', null, 'Nothing posted yet. ', h('button.btn.secondary.small', { type: 'button', onclick: () => this.onCommunity() }, 'Post the first'))));
+      return replace(this.watchingEl, h('section.browse-row', { 'aria-label': 'What people are watching' }, heading, h('p.watching-gate', null, 'Nothing here can be played on this device right now. ', h('button.btn.secondary.small', { type: 'button', onclick: () => this.onCommunity() }, 'Open Social'))));
     }
     const cards = posts.map((post) => {
       const parsed = parseRelease(post.title);

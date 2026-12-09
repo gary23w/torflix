@@ -14,7 +14,7 @@
 //
 // Every weight is a constant here, so the feed can be tuned in one place.
 
-export const WEIGHTS = { play: 0.2, rating: 0.5, repost: 1, comment: 2 };
+export const WEIGHTS = { play: 0.2, like: 0.5, rating: 0.5, repost: 1, comment: 2 };
 export const HALF_LIFE_HOURS = 12;
 export const FOLLOWING_BOOST = 1.5;
 export const SAME_AUTHOR_FACTOR = 0.6;
@@ -26,7 +26,7 @@ export function score(post, { now, following = new Set() }) {
   const ratings = post.ratings ?? 0;
   // A rating pulls with its stars: five stars count in full, one star counts against.
   const liked = ratings > 0 ? ((post.stars ?? 0) / ratings - 2.5) / 2.5 : 0;
-  const engagement = WEIGHTS.play * (post.plays ?? 0) + WEIGHTS.rating * ratings * liked + WEIGHTS.repost * (post.reposts ?? 0) + WEIGHTS.comment * Math.min(post.comments ?? 0, COMMENT_CAP);
+  const engagement = WEIGHTS.play * (post.plays ?? 0) + WEIGHTS.like * (post.likes ?? 0) + WEIGHTS.rating * ratings * liked + WEIGHTS.repost * (post.reposts ?? 0) + WEIGHTS.comment * Math.min(post.comments ?? 0, COMMENT_CAP);
   const ageHours = Math.max(0, now - post.createdAt) / 3_600_000;
   const fresh = 0.5 ** (ageHours / HALF_LIFE_HOURS);
   return Math.max(0.05, 1 + engagement) * fresh * (following.has(post.author) ? FOLLOWING_BOOST : 1);

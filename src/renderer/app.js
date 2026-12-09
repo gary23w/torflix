@@ -4,7 +4,7 @@
 // reached from the rail or with Back/Forward (Alt+←/→, the mouse's side buttons). The search
 // page keeps its results. Leaving the player keeps the stream open; coming back resumes it.
 
-import { h, replace } from './lib/dom.js';
+import { h, replace, icon, ICONS } from './lib/dom.js';
 import { Nav } from './lib/nav.js';
 import { toast } from './lib/toast.js';
 import { formatRate } from '../shared/format.js';
@@ -21,6 +21,7 @@ import { LibraryView } from './views/library.js';
 import { FilesView } from './views/files.js';
 import { SettingsView } from './views/settings.js';
 import { CommunityView } from './views/community.js';
+import { Discussion, titleNamed, titleOf } from './views/discussion.js';
 import { QueuePanel } from './views/queue-panel.js';
 import { Player } from './views/player.js';
 import { isTv, startTv } from './lib/tv.js';
@@ -96,6 +97,46 @@ const communityView = new CommunityView(views.community, {
   onNotice: (message) => toast(message),
 });
 
+/** What every discussion (a title page's, the player's) needs of the app. */
+const discussionOpts = {
+  api,
+  onError,
+  onNotice: (message) => toast(message),
+  onJoin: () => navigate('community'),
+  onMember: (address) => {
+    navigate('community');
+    communityView.openProfile(address);
+  },
+};
+
+// Beside the player: what members say about the video that is playing.
+const discussionBody = h('div.discussion');
+const discussionPanel = h(
+  'aside.discussion-panel',
+  { 'aria-label': 'Discussion', hidden: true },
+  h('div.queue-head', null, h('h2', null, 'Discussion'), h('button.btn.icon-btn', { type: 'button', title: 'Hide the discussion', 'aria-label': 'Hide the discussion', onclick: () => toggleDiscussion(false) }, icon(ICONS.close, { size: 16 }))),
+  discussionBody,
+);
+views.player.append(discussionPanel);
+const playerDiscussion = new Discussion(discussionBody, discussionOpts);
+
+function showPlayerDiscussion() {
+  const info = state.playing?.info;
+  if (!info || discussionPanel.hidden) return;
+  const source = state.queue.items.find((i) => i.id === state.playing.itemId)?.source;
+  const name = info.torrentName || info.fileName;
+  playerDiscussion.show({
+    title: titleOf(name),
+    copy: /^[0-9a-f]{40}$/i.test(info.infoHash ?? '') ? { infoHash: info.infoHash.toLowerCase(), magnet: typeof source === 'string' && source.startsWith('magnet:') ? source : null, name } : null,
+  });
+}
+
+function toggleDiscussion(on = discussionPanel.hidden) {
+  discussionPanel.hidden = !on;
+  views.player.classList.toggle('with-discussion', on);
+  if (on) showPlayerDiscussion();
+}
+
 const browseView = new BrowseView(views.browse, {
   api,
   onPlayPost: playPost,
@@ -113,6 +154,10 @@ const titleView = new TitleView(views.title, {
   onOpenTitle: (t) => openTitle(t, 'title'),
   browseTitles: () => browseView.allTitles(),
   onError,
+  onDiscussion: (el, name) => {
+    const title = titleNamed(name);
+    if (title) new Discussion(el, discussionOpts).show({ title, headings: false });
+  },
 });
 
 /** What the page that opened a title knew of it (a Browse title, a search result), by key. */
@@ -206,6 +251,10 @@ const player = new Player(stage, {
   onNext: () => playNext(),
   onPrev: () => playPrevious(),
   onToggleQueue: () => {},
+  onTop: (bar) => {
+    if (!settings().community?.service) return;
+    bar.append(h('button.btn.secondary.small.discussion-toggle', { type: 'button', title: 'Reviews and comments from Torflix Social', onclick: () => toggleDiscussion() }, 'Discussion'));
+  },
   onNoData: (info) => {
     const p = state.playing;
     if (!p || p.info.streamId !== info.streamId) return;
@@ -457,6 +506,8 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
     if (twins.length > 0) patched = Q.removeItems(patched, twins);
     // Playing is set before the queue redraws, so its row says Playing, not Last played.
     state.playing = { info, itemId: item.id, ended: false };
+    // The discussion panel, if open, follows the video.
+    showPlayerDiscussion();
     // The video first; the queue is saved meanwhile.
     replace(stage, player.el);
     player.load(info);

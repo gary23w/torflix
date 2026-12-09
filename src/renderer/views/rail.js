@@ -6,7 +6,7 @@ import { h, icon, ICONS, replace } from '../lib/dom.js';
 const ITEMS = [
   { view: 'browse', label: 'Browse', title: 'What performs best on the swarm (Ctrl+B)', icon: ICONS.browse },
   { view: 'search', label: 'Search', title: 'Search (Ctrl+F)', icon: ICONS.search },
-  { view: 'community', label: 'Community', title: 'What members post, rate and repost', icon: 'M8.5 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM16.5 11.5a2.5 2.5 0 1 0 0-5M3 19a5.5 5.5 0 0 1 11 0M16.5 14.5A4.5 4.5 0 0 1 21 19' },
+  { view: 'community', label: 'Social', title: 'Torflix Social: what members post, review and repost', icon: 'M8.5 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM16.5 11.5a2.5 2.5 0 1 0 0-5M3 19a5.5 5.5 0 0 1 11 0M16.5 14.5A4.5 4.5 0 0 1 21 19' },
   { view: 'open', label: 'Open', title: 'Open a link or .torrent file (Ctrl+O)', icon: ICONS.open },
   { view: 'library', label: 'Library', title: 'Library and watch progress', icon: ICONS.library },
   { view: 'files', label: 'Files', title: 'Files of the opened torrents', icon: ICONS.files },

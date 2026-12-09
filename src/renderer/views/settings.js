@@ -284,11 +284,11 @@ export class SettingsView {
           ),
         ),
         section(
-          'Community',
+          'Social',
           toggle(
             'community.service',
-            'Torflix community',
-            'Members post torrents, and rate, comment on and repost each other’s. An account is a Solana wallet address. The service (torflix-social.vercel.app, open source) sees a member’s address and what they do there; it is asked nothing until you make an account. Off: the Community page and its row on Browse are gone.',
+            'Torflix Social',
+            'Members post torrents, review films and series, and like, comment on and repost each other’s posts. An account is a Solana wallet address. The service (torflix-social.vercel.app, open source) sees a member’s address and what they do there; it is asked nothing until you make an account. Off: the Social page, its row on Browse and the reviews on title pages are gone.',
             Boolean(s.community.service),
             (v) => this.update({ community: { service: v ? DEFAULT_COMMUNITY_SERVICE : '' } }),
           ),
