@@ -2234,17 +2234,86 @@ select {
 /* ---------- settings ---------- */
 
 .settings-page {
-  max-width: 52rem;
+  max-width: 98rem;
+  margin-inline: auto;
+}
+
+.settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+  margin-bottom: 1rem;
+}
+
+.settings-head h2 {
+  margin: 0;
+}
+
+.settings-head input {
+  flex: 1 1 16rem;
+  width: 100%;
+  max-width: 25rem;
+  min-width: 0;
+}
+
+.settings-matches {
+  margin: 0.5rem 0 1rem;
+  color: var(--text-muted);
+}
+
+.settings-sections {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 27rem), 1fr));
+  gap: 1rem;
 }
 
 .settings-section {
-  padding: 1.25rem 0;
-  border-top: 1px solid var(--line-soft);
+  min-width: 0;
+  padding: clamp(0.85rem, 2vw, 1.3rem);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow-wrap: anywhere;
 }
 
-.settings-section:first-of-type {
-  border-top: none;
-  padding-top: 0;
+.settings-section[hidden],
+.settings-section .field[hidden] {
+  display: none;
+}
+
+.settings-section .settings-match {
+  margin-inline: -0.4rem;
+  padding-inline: 0.4rem;
+  border-radius: 0.35rem;
+  background: var(--accent-soft);
+}
+
+.settings-section .field:not(.block) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: clamp(0.5rem, 2vw, 1rem);
+}
+
+.settings-section .field .control input[type='number'] {
+  width: clamp(5.75rem, 8vw, 6.5rem);
+}
+
+.settings-section .field .control select {
+  min-width: 0;
+  max-width: min(10rem, 34vw);
+  color-scheme: dark;
+}
+
+@media (max-width: 460px) {
+  .settings-section .field .control {
+    gap: 0.3rem;
+  }
+
+  .settings-section .field .control input[type='number'] {
+    width: 5.25rem;
+    padding-inline: 0.45rem;
+  }
 }
 
 .settings-section h3 {
