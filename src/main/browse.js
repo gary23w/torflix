@@ -15,6 +15,7 @@ import { pickable } from '../shared/quality.js';
 import { META_VERSION } from '../shared/meta/resolve.js';
 import { editionMeta, hasSeasonYear } from '../shared/meta/tvmaze.js';
 import { describeError } from './search.js';
+import { indexScope, INDEX_PROVIDERS, indexEnabled } from '../shared/index-providers.js';
 
 const ROWS_TTL_MS = 30 * 60 * 1000;
 /** Rows built through an error (a search that failed, a source that did not answer) are trusted this long. */
@@ -58,8 +59,9 @@ export function cardMeta(info) {
     poster: info.poster ?? null,
     image: info.image ?? null,
     backdrop: info.backdrop ?? null,
+    imdbId: info.imdbId ?? info.ids?.imdb ?? null,
     rating: info.rating ?? null,
-    genres: (info.genres ?? []).slice(0, 4),
+    genres: info.genres ?? [],
     network: info.network ?? null,
     status: info.status ?? null,
     runtimeMins: info.runtimeMins ?? null,
@@ -125,6 +127,7 @@ export function groupResults(results, kind, { perTitle = TORRENTS_PER_TITLE, ser
       sizeBytes: r.sizeBytes,
       quality: r.quality,
       reason: r.reason,
+      audioLanguages: r.audioLanguages,
       indexers: r.indexers,
       published: r.published,
       year: parsed.year,
@@ -217,18 +220,60 @@ export class Browse extends EventEmitter {
       delete t.metaTried;
     }
     this.building = null;
+    this.controller = null;
     this.visible = false;
+    settings.on?.('change', (current, previous) => {
+      const scopeChanged = indexScope(current?.search) !== indexScope(previous?.search);
+      if (scopeChanged) {
+        this.titles.clear();
+        this.enriching.clear();
+        this.failures = 0;
+        if (this.#hasMatchingRows()) this.#index(this.cachedRows);
+      }
+      if (this.enabled && !scopeChanged) return;
+      this.controller?.abort();
+      this.building = null;
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+      if (this.enabled && this.visible && this.hasIndexes) this.#refreshInBackground();
+    });
     /** Keys whose information is being looked up. */
-    this.enriching = new Set();
+    this.enriching = new Map();
     /** Titles by key, across rows, so information is fetched once and found again for details. */
     this.titles = new Map();
-    if (this.cachedRows) this.#index(this.cachedRows);
+    if (this.#hasMatchingRows()) this.#index(this.cachedRows);
   }
 
   setVisible(visible) {
     this.visible = Boolean(visible);
     // Back on screen after an error, with no retry waiting (it came due while the page was away): ask now.
-    if (this.visible && this.cachedRows?.error && !this.building && !this.retryTimer) this.#refreshInBackground();
+    if (this.visible && this.enabled && this.#hasMatchingRows() && this.cachedRows.error && !this.building && !this.retryTimer) {
+      this.#refreshInBackground();
+    }
+  }
+
+  get enabled() {
+    return this.settings.settings.browse.enabled !== false;
+  }
+
+  get audioLanguage() {
+    return this.settings.settings.search?.audioLanguage ?? '';
+  }
+
+  get providerScope() {
+    return indexScope(this.settings.settings.search);
+  }
+
+  get hasIndexes() {
+    return INDEX_PROVIDERS.some(({ key }) => indexEnabled(this.settings.settings.search, key));
+  }
+
+  #hasMatchingRows() {
+    return this.cachedRows && this.#rowScope(this.cachedRows) === this.providerScope;
+  }
+
+  #rowScope(rows) {
+    return rows.indexScope ?? indexScope({ audioLanguage: rows.audioLanguage });
   }
 
   /**
@@ -236,15 +281,21 @@ export class Browse extends EventEmitter {
    * an error for a minute only, so one bad moment (offline at start-up, indexes that did not
    * answer) never leaves the page empty for long, or across a restart.
    */
-  #trusted(rows) {
-    return Boolean(rows) && Date.now() - (rows.checkedAt ?? rows.fetchedAt) < (rows.error ? ROWS_RETRY_MS : ROWS_TTL_MS);
+  #trusted() {
+    const rows = this.cachedRows;
+    return this.#hasMatchingRows() && Date.now() - (rows.checkedAt ?? rows.fetchedAt) < (rows.error ? ROWS_RETRY_MS : ROWS_TTL_MS);
   }
 
   /** The build in progress, started when there is none. */
   #start() {
     if (!this.building) {
-      this.building = this.#build().finally(() => {
-        this.building = null;
+      const controller = new AbortController();
+      this.controller = controller;
+      this.building = this.#build(controller.signal).finally(() => {
+        if (this.controller === controller) {
+          this.building = null;
+          this.controller = null;
+        }
       });
     }
     return this.building;
@@ -264,18 +315,19 @@ export class Browse extends EventEmitter {
     const before = this.cachedRows ? this.#signature(this.cachedRows) : null;
     this.#start()
       .then((rows) => {
-        if (!rows.error || this.#signature(rows) !== before) this.emit('rows', this.#view(rows));
+        if (rows && this.enabled && (!rows.error || this.#signature(rows) !== before)) this.emit('rows', this.#view(rows));
       })
       .catch(() => {});
   }
 
   /** The rows, from the cache when trusted (building in the background otherwise). */
   async rows({ refresh = false } = {}) {
-    if (this.#trusted(this.cachedRows) && !refresh) {
+    if (!this.enabled || !this.hasIndexes) return this.#view(null);
+    if (this.#trusted() && !refresh) {
       this.#enrichAll(this.cachedRows);
       return this.#view(this.cachedRows);
     }
-    if (this.cachedRows && !refresh) {
+    if (this.#hasMatchingRows() && !refresh) {
       // Stale rows now, fresh ones once built.
       const stale = this.#view(this.cachedRows);
       this.#refreshInBackground();
@@ -288,7 +340,7 @@ export class Browse extends EventEmitter {
   #watch(built) {
     clearTimeout(this.retryTimer);
     this.retryTimer = null;
-    if (!built.error) {
+    if (!built.error || !this.enabled) {
       this.failures = 0;
       return;
     }
@@ -296,15 +348,22 @@ export class Browse extends EventEmitter {
     this.failures += 1;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
-      if (this.visible && !this.building) this.#refreshInBackground();
+      if (this.visible && this.enabled && !this.building) this.#refreshInBackground();
     }, delay);
     this.retryTimer.unref?.();
   }
 
   #view(rows) {
+    const audioLanguage = this.audioLanguage;
+    const indexScope = this.providerScope;
+    if (!this.enabled || !this.hasIndexes || !rows || this.#rowScope(rows) !== indexScope) {
+      return { fetchedAt: 0, error: null, hero: null, rows: [], audioLanguage, indexScope, disabled: !this.enabled };
+    }
     return {
       fetchedAt: rows.fetchedAt,
       error: rows.error,
+      audioLanguage,
+      indexScope,
       hero: rows.hero ? this.#withMeta(rows.hero) : null,
       rows: rows.rows.map((r) => ({ id: r.id, title: r.title, items: r.items.map((t) => this.#withMeta(t)) })),
     };
@@ -342,15 +401,17 @@ export class Browse extends EventEmitter {
     for (const r of rows.rows) for (const t of r.items) put(t);
   }
 
-  async #build() {
+  async #build(signal) {
     const settings = this.settings.settings;
+    const audioLanguage = this.audioLanguage;
+    const indexScope = this.providerScope;
     const rows = [];
     let error = null;
     const byId = {};
     const results = await Promise.all(
       queries().map(async (spec) => {
         try {
-          const response = await this.search.quick(spec.q, { categories: spec.categories });
+          const response = await this.search.quick(spec.q, { categories: spec.categories, signal, audioLanguage });
           return { spec, hits: response.results };
         } catch (err) {
           error ??= describeError(err);
@@ -358,6 +419,7 @@ export class Browse extends EventEmitter {
         }
       }),
     );
+    if (signal.aborted || !this.enabled || indexScope !== this.providerScope) return null;
     // Undated copies can join one edition only if every shelf agrees on the premiered year.
     const seriesYears = seriesYearsOf(results.filter(({ spec }) => spec.kind === 'tv').flatMap(({ hits }) => hits));
     for (const { spec, hits } of results) byId[spec.id] = groupResults(hits, spec.kind, { seriesYears: spec.kind === 'tv' ? seriesYears : null });
@@ -389,7 +451,7 @@ export class Browse extends EventEmitter {
     row('new-series', `Series of ${year}`, (byId['series-year'] ?? []).filter((g) => g.year === year || g.torrents.some((t) => /\b(S0?1)\b/i.test(t.title))));
     row('films-4k', 'Films in 4K', byId['films-4k'] ?? []);
     row('complete-seasons', 'Complete seasons', (byId['series-s01'] ?? []).filter((g) => g.torrents.some((t) => t.episode === null)));
-    if (settings.browse.fetchInfo) {
+    if (this.enabled && settings.browse.fetchInfo) {
       try {
         const [web, tv] = await Promise.all([this.metadata.schedule('web').catch(() => []), this.metadata.schedule('tv').catch(() => [])]);
         const asTitle = (t) => ({ key: `tvmaze:${t.sourceId}`, title: t.title, year: t.year, kind: 'tv', seeders: null, peers: null, torrents: [], best: null, meta: t, scheduled: t.episode });
@@ -407,8 +469,9 @@ export class Browse extends EventEmitter {
         error ??= err?.message ?? String(err);
       }
     }
+    if (signal.aborted || !this.enabled || indexScope !== this.providerScope) return null;
     const hero = films[0] ?? series[0] ?? null;
-    const previous = this.cachedRows;
+    const previous = this.#hasMatchingRows() ? this.cachedRows : null;
     if (films.length + series.length === 0 && error !== null && previous && hasTorrents(previous)) {
       // The index gave nothing this time: the rows already read stay (with the error beside them,
       // and their own read time) instead of being replaced by a page without its torrents.
@@ -418,7 +481,7 @@ export class Browse extends EventEmitter {
       this.#watch(previous);
       return previous;
     }
-    const built = { fetchedAt: Date.now(), error, hero, rows };
+    const built = { fetchedAt: Date.now(), error, hero, rows, audioLanguage, indexScope };
     this.cachedRows = built;
     this.#index(built);
     this.store.save(built);
@@ -429,7 +492,7 @@ export class Browse extends EventEmitter {
 
   /** Asks for every title's information: the hero and first two rows first, the rest after. */
   #enrichAll(rows) {
-    if (!this.settings.settings.browse.fetchInfo) return;
+    if (!this.enabled || !this.settings.settings.browse.fetchInfo) return;
     const first = [rows.hero, ...(rows.rows[0]?.items ?? []), ...(rows.rows[1]?.items ?? [])].filter(Boolean);
     for (const t of first) this.#enrich(t.key, 'card');
     for (const r of rows.rows.slice(2)) for (const t of r.items) this.#enrich(t.key, 'background');
@@ -438,10 +501,11 @@ export class Browse extends EventEmitter {
   #enrich(key, lane) {
     const t = this.titles.get(key);
     if (!t || t.meta || t.metaTried || this.enriching.has(key)) return;
-    this.enriching.add(key);
+    this.enriching.set(key, t);
     this.metadata
       .title(t, { lane })
       .then((meta) => {
+        if (!this.enabled || this.titles.get(key) !== t) return;
         t.metaTried = true;
         if (!editionMeta(t, meta)) return;
         t.meta = meta;
@@ -449,7 +513,7 @@ export class Browse extends EventEmitter {
       })
       // Offline or a busy source: asked again when the rows are next shown.
       .catch(() => {})
-      .finally(() => this.enriching.delete(key));
+      .finally(() => { if (this.enriching.get(key) === t) this.enriching.delete(key); });
   }
 
   flush() {

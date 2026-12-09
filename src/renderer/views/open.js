@@ -28,10 +28,10 @@ export class OpenView {
     this.error = error;
     this.renderStatus();
     if (this.submit) {
-      const hadFocus = document.activeElement === this.submit;
-      this.submit.disabled = busy || this.input.value.trim() === '';
-      // Leave the remote on a control in the page while the request is pending.
-      if (busy && hadFocus) this.status.focus();
+      // Keep the remote on the button while the request is pending. The submit
+      // handler already rejects another submission until this one settles.
+      this.submit.disabled = !busy && this.input.value.trim() === '';
+      this.submit.setAttribute('aria-disabled', String(busy));
     }
   }
 
@@ -44,21 +44,23 @@ export class OpenView {
     this.input = h('input', { id: 'open-link', type: 'text', placeholder: 'magnet:?xt=… or https://…/file.torrent', autocomplete: 'off', spellcheck: 'false' });
     this.submit = h('button.btn.primary', { type: 'submit', disabled: true }, 'Open');
     this.input.addEventListener('input', () => {
-      this.submit.disabled = this.busy || this.input.value.trim() === '';
+      this.submit.disabled = !this.busy && this.input.value.trim() === '';
     });
     const form = h(
       'form.open-form',
       {
-        onsubmit: (e) => {
+        onsubmit: async (e) => {
           e.preventDefault();
+          if (this.busy) return;
           const link = this.input.value.trim();
           if (!looksLikeLink(link)) {
             this.setBusy(false, 'Enter a magnet link or an http(s) link to a .torrent file.');
             return;
           }
-          this.onLink(link);
-          this.input.value = '';
-          this.submit.disabled = true;
+          if (await this.onLink(link) && this.input.value.trim() === link) {
+            this.input.value = '';
+            this.submit.disabled = true;
+          }
         },
       },
       h('label.sr-only', { for: 'open-link' }, 'Magnet link or link to a .torrent file'),
@@ -69,12 +71,12 @@ export class OpenView {
       type: 'file',
       accept: '.torrent,application/x-bittorrent',
       hidden: true,
-      onchange: async () => {
+      onchange: () => {
         const file = fileInput.files?.[0];
         fileInput.value = '';
         if (!file) return;
         if (!isTorrentFile(file.name)) return this.setBusy(false, 'That is not a .torrent file.');
-        this.onFile(new Uint8Array(await file.arrayBuffer()), file.name);
+        this.onFile(file);
       },
     });
     this.status = h('p.status-line', { 'aria-live': 'polite', tabindex: '-1' });

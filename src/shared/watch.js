@@ -19,3 +19,7 @@ export function watchCheckpoint(item) {
 }
 
 export const fileKey = (item) => item.infoHash.toLowerCase() + ':' + item.fileIndex;
+
+export function mergeLibraryItem(history, download) {
+  return { ...history, ...download, episode: download.episode ?? history?.episode };
+}

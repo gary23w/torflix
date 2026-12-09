@@ -1,86 +1,130 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // The Settings page: playback, storage, bandwidth and seeding, search, network, advanced, about.
 
-import { h, replace } from '../lib/dom.js';
+import { h, replace, prefersReducedMotion } from '../lib/dom.js';
+import { ChoiceField, choosingWithin } from '../lib/choice-menu.js';
 import { formatBytes } from '../../shared/format.js';
 import { AUDIO_LANGUAGE_CHOICES } from '../../shared/languages.js';
+import { INDEX_PROVIDERS, indexEnabled } from '../../shared/index-providers.js';
 
 /** What turning the metadata service back on sets (the main process' default). */
 const DEFAULT_META_SERVICE = 'https://torflix-meta.vercel.app';
 const DEFAULT_COMMUNITY_SERVICE = 'https://torflix-social.vercel.app';
+const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+const fieldId = (field) => 'setting-' + field.replaceAll('.', '-');
+
+function settingFields(patch, prefix = '') {
+  return Object.entries(patch).flatMap(([key, value]) => {
+    const field = prefix + key;
+    return value && typeof value === 'object' ? settingFields(value, field + '.') : [field];
+  });
+}
+
+/** Validate the native number field before an automatic save. */
+export function readSettingNumber(input, { min, max, step = 1, optional = false, valid, hint }) {
+  if (input.validity.badInput) return { error: 'Enter a number.' };
+  if (input.value === '') return optional ? { value: null } : { error: 'Enter a value.' };
+  const value = input.valueAsNumber;
+  if (!Number.isFinite(value)) return { error: 'Enter a number.' };
+  if (value < min || value > max || (valid && !valid(value))) {
+    return { error: hint ?? `Enter a value from ${min} to ${max}.` };
+  }
+  if (step === 1 && !Number.isInteger(value)) return { error: 'Enter a whole number.' };
+  return { value };
+}
 
 export class SettingsView {
-  constructor(root, { api, onChanged, onError, onCheckUpdates }) {
+  constructor(root, { api, onChanged, onError, onCheckUpdates, onViewDownloads }) {
     this.root = root;
     this.api = api;
     this.onChanged = onChanged;
     this.onError = onError;
     this.onCheckUpdates = onCheckUpdates;
+    this.onViewDownloads = onViewDownloads;
     this.view = null;
     this.info = null;
     this.usage = null;
     /** Sharing to TVs: its name, addresses and any problem (shareStatus). */
     this.share = null;
     this.fieldErrors = new Map();
-    this.search = h('input#settings-search', {
-      type: 'search',
-      placeholder: 'Find a setting',
-      autocomplete: 'off',
-      oninput: () => this.#findSettings(),
-    });
-    this.matches = h('p.settings-matches', { role: 'status', hidden: true });
-    this.notices = h('div');
-    this.sections = h('div.settings-sections');
-    replace(this.root, h('section.page.settings-page', { 'aria-labelledby': 'settings-heading' },
-      h('header.settings-head', null,
-        h('h2#settings-heading', { tabindex: '-1' }, 'Settings'),
-        h('label.sr-only', { for: 'settings-search' }, 'Search settings'),
-        this.search,
-      ),
-      this.notices,
-      this.matches,
-      this.sections,
-    ));
+    this.draftErrors = new Map();
+    this.drafts = new Map();
+    this.renderPending = false;
+    this.refreshRequest = 0;
+    this.latestFieldWrites = new Map();
+    this.shareRevision = 0;
+    this.searchText = '';
+    this.searchIndex = 0;
+    this.searchNavigated = false;
     this.render();
   }
 
   setView(view) {
+    if (this.view && view.revision !== undefined && view.revision <= this.view.revision) return;
     this.view = view;
     this.render();
   }
 
   setShare(status) {
+    this.shareRevision++;
     this.share = status;
     this.render();
   }
 
   async refresh() {
+    const request = ++this.refreshRequest;
+    const before = this.view;
     try {
       const [view, info] = await Promise.all([this.api.getSettings(), this.info ?? this.api.appInfo()]);
+      if (request !== this.refreshRequest) return;
       this.info = info;
-      this.view = view;
+      const currentRead = view.revision === undefined ? this.view === before : view.revision >= (this.view?.revision ?? -1);
+      if (currentRead) this.view = view;
       this.render();
-      [this.usage, this.tools, this.share, this.bridgeStatus] = await Promise.all([this.api.cacheUsage(), this.api.mediaTools().catch(() => null), this.api.shareStatus().catch(() => null), Promise.resolve(this.api.bridge?.('status')).catch(() => null)]);
+      const dir = this.view?.settings.advanced.ffmpegDir;
+      const shareRevision = this.shareRevision;
+      const [usage, tools, share, bridgeStatus] = await Promise.all([this.api.cacheUsage(), this.api.mediaTools().catch(() => null), this.api.shareStatus().catch(() => null), Promise.resolve(this.api.bridge?.('status')).catch(() => null)]);
+      if (request !== this.refreshRequest) return;
+      this.usage = usage;
+      this.bridgeStatus = bridgeStatus;
+      if (dir === this.view?.settings.advanced.ffmpegDir) this.tools = tools;
+      if (shareRevision === this.shareRevision) this.share = share;
       this.render();
     } catch (err) {
-      this.onError(err);
+      if (request === this.refreshRequest) this.onError(err);
     }
   }
 
   async update(patch) {
+    const request = Symbol();
+    const fields = settingFields(patch);
+    for (const field of fields) {
+      this.latestFieldWrites.set(field, request);
+      this.fieldErrors.delete(field);
+    }
     try {
-      this.fieldErrors.clear();
-      this.view = await this.api.updateSettings(patch);
-      this.onChanged(this.view);
+      const view = await this.api.updateSettings(patch);
+      if (view.revision < this.view?.revision) return;
+      this.view = view;
+      this.onChanged(view);
       if (patch.advanced && 'ffmpegDir' in patch.advanced) {
         this.tools = null;
         this.render();
-        this.tools = await this.api.mediaTools().catch(() => null);
+        const tools = await this.api.mediaTools().catch(() => null);
+        if (this.view.settings.advanced.ffmpegDir === view.settings.advanced.ffmpegDir) this.tools = tools;
       }
-      if (patch.network && 'shareOnLan' in patch.network) this.share = await this.api.shareStatus().catch(() => null);
+      if (patch.network && 'shareOnLan' in patch.network) {
+        const revision = ++this.shareRevision;
+        const status = await this.api.shareStatus().catch(() => null);
+        if (revision === this.shareRevision) this.share = status;
+      }
     } catch (err) {
-      if (Array.isArray(err.fieldErrors)) for (const fe of err.fieldErrors) this.fieldErrors.set(fe.field, fe.message);
-      else this.onError(err);
+      if (!fields.some((field) => this.latestFieldWrites.get(field) === request)) return;
+      if (Array.isArray(err.fieldErrors)) {
+        for (const { field, message } of err.fieldErrors) {
+          if (this.latestFieldWrites.get(field) === request) this.fieldErrors.set(field, message);
+        }
+      } else this.onError(err);
     }
     this.render();
   }
@@ -88,7 +132,7 @@ export class SettingsView {
   /** Under the switch: how a TV finds this device, or why it cannot. */
   #shareStatus(on) {
     const share = this.share;
-    const line = (text, cls = 'p.help') => h(cls, { style: { margin: '0.25rem 0 0.5rem', color: 'var(--text-muted)', fontSize: '0.85rem' } }, text);
+    const line = (text) => h('p.settings-help', null, text);
     if (!on) return null;
     if (!share) return line('Starting…');
     const parts = [];
@@ -97,104 +141,167 @@ export class SettingsView {
     }
     if (share.error) parts.push(h('div.notice', null, share.error));
     // The system asks once whether Torflix may take connections; refused, no TV reaches it.
-    parts.push(h('p.help.desktop-only', { style: { margin: '0 0 0.5rem', color: 'var(--text-muted)', fontSize: '0.85rem' } }, 'The first time, your computer may ask whether Torflix may accept connections: allow it, on the kind of network your TV is on.'));
+    if (this.api.platform !== 'android-tv') parts.push(line('The first time, your computer may ask whether Torflix may accept connections: allow it, on the kind of network your TV is on.'));
     return parts;
   }
 
-  #findSettings() {
-    const terms = this.search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
-    const searching = terms.length > 0;
-    const tv = document.documentElement.classList.contains('tv');
-    let count = 0;
-    for (const section of this.sections.children) {
-      const rows = [...section.querySelectorAll('.field')];
-      const title = section.querySelector('h3').textContent;
-      const matches = (text) => terms.every((word) => text.toLowerCase().includes(word));
-      let visible = 0;
-      for (const row of rows) {
-        const shown = !(tv && row.classList.contains('desktop-only')) && matches(title + ' ' + row.textContent);
-        row.hidden = searching && !shown;
-        row.classList.toggle('settings-match', searching && shown);
-        if (shown) visible++;
-      }
-      if (!rows.length && matches(section.textContent)) visible = 1;
-      section.hidden = searching && visible === 0;
-      count += visible;
+  #setDraftError(key, input, message) {
+    this.fieldErrors.delete(key);
+    if (message) {
+      this.draftErrors.set(key, message);
+      input.setAttribute('aria-invalid', 'true');
+    } else {
+      this.draftErrors.delete(key);
+      input.removeAttribute('aria-invalid');
     }
-    this.matches.hidden = !searching;
-    this.matches.textContent = count ? `${count} ${count === 1 ? 'match' : 'matches'}` : 'No settings match';
+    const error = document.getElementById(fieldId(key) + '-error');
+    if (error) error.textContent = message;
+  }
+
+  applySearch({ navigate = false } = {}) {
+    const query = this.searchText.trim().toLocaleLowerCase();
+    const sections = [...this.root.querySelectorAll('.settings-section')];
+    const matches = [];
+    for (const section of sections) {
+      section.classList.remove('settings-search-section', 'settings-search-current');
+      for (const field of section.querySelectorAll('.field')) field.classList.remove('settings-search-match', 'settings-search-current');
+      if (!query) continue;
+      const heading = section.querySelector('h3');
+      const headingMatches = heading?.textContent.toLocaleLowerCase().includes(query);
+      const fields = [...section.querySelectorAll('.field')].filter((field) =>
+        field.textContent.toLocaleLowerCase().includes(query) || field.querySelector('.choice-trigger')?.dataset.choices?.includes(query));
+      if (headingMatches) {
+        section.classList.add('settings-search-section');
+        matches.push(section);
+      }
+      for (const field of fields) {
+        field.classList.add('settings-search-match');
+        matches.push(field);
+      }
+    }
+    this.searchIndex = matches.length ? ((this.searchIndex % matches.length) + matches.length) % matches.length : 0;
+    if (matches.length) {
+      matches[this.searchIndex].classList.add('settings-search-current');
+      if (navigate) matches[this.searchIndex].scrollIntoView({ block: 'center', behavior: prefersReducedMotion() ? 'instant' : 'smooth' });
+    }
+    this.searchStatus.textContent = query ? (matches.length ? `${this.searchIndex + 1} of ${matches.length} matches` : 'No matching settings') : '';
+    this.searchPrevious.disabled = this.searchNext.disabled = !matches.length;
   }
 
   render() {
-    if (!this.view) return replace(this.sections, h('p.empty', null, 'Loading…'));
+    if (!this.view) return replace(this.root, h('p.empty', null, 'Loading…'));
     const s = this.view.settings;
     const onComputer = this.api.platform === 'desktop' || this.api.platform === undefined || this.api.platform === null;
     const onTv = this.api.platform === 'android-tv';
-    const err = (field) => (this.fieldErrors.has(field) ? h('span.error', null, this.fieldErrors.get(field)) : null);
-
-    const toggle = (field, label, help, value, onchange) =>
-      h(
-        'div.field',
-        null,
-        h('span.label', null, label),
-        help ? h('span.help', null, help) : null,
-        h('span.control', null, h('label.toggle', null, h('input', { type: 'checkbox', checked: value, disabled: this.view.lockedFields?.includes(field) ?? false, 'aria-label': label, onchange: (e) => onchange(e.target.checked) }), h('span.track'))),
-        err(field),
+    if (choosingWithin(this.root)) { this.renderPending = true; return; }
+    const active = document.activeElement;
+    const focused = this.root.contains(active) ? active.id : null;
+    if (this.root.contains(active) && this.drafts.has(active?.dataset.settingNumber)) {
+      // Replacing a focused numeric input can fire change and save an unfinished edit.
+      this.renderPending = true;
+      return;
+    }
+    this.renderPending = false;
+    const errorFor = (field) => this.draftErrors.get(field) ?? this.fieldErrors.get(field);
+    const err = (field) => h('span.error', { id: fieldId(field) + '-error', 'aria-live': 'polite' }, errorFor(field));
+    const field = (key, label, help, renderControl, { unit = '', controlClass = '' } = {}) => {
+      const id = fieldId(key);
+      const descriptionIds = [help && id + '-help', unit && id + '-unit', id + '-error'].filter(Boolean).join(' ');
+      const attrs = { id, 'aria-describedby': descriptionIds, 'aria-invalid': errorFor(key) ? 'true' : null };
+      return h('div.field', { class: controlClass },
+        h('div.settings-field-copy', null,
+          h('label.label', { for: id }, label),
+          help ? h('span.help', { id: id + '-help' }, help) : null,
+          err(key),
+        ),
+        h('span.control', null, renderControl(attrs), unit ? h('span.muted.settings-unit', { id: id + '-unit' }, unit) : null),
       );
-    const number = (field, label, help, value, { min, max, step = 1, unit = '', blankMeans = null, onchange }) => {
-      const input = h('input', {
+    };
+    const toggle = (key, label, help, value, onchange) =>
+      field(key, label, help, (attrs) => h('label.toggle', null,
+        h('input', { ...attrs, type: 'checkbox', role: 'switch', checked: value,
+          disabled: this.view.lockedFields?.includes(key) ?? false, onchange: (e) => onchange(e.target.checked) }),
+        h('span.track', { 'aria-hidden': 'true' })),
+      );
+    const edit = (key, input) => {
+      this.drafts.set(key, input.value);
+      this.#setDraftError(key, input, '');
+    };
+    const number = (key, label, help, value, { min, max, step = 1, unit = '', placeholder = '', valid, hint, onchange }) =>
+      field(key, label, help, (attrs) => h('input.settings-number', {
+        ...attrs,
         type: 'number',
+        dataset: { settingNumber: key },
+        inputmode: step === 1 ? 'numeric' : 'decimal',
         min,
         max,
         step,
-        value: value === null ? '' : String(value),
-        placeholder: blankMeans ?? '',
-        'aria-label': label,
+        required: !placeholder,
+        value: this.drafts.get(key) ?? (value === null ? '' : String(value)),
+        placeholder,
+        oninput: (e) => edit(key, e.target),
+        onblur: () => { if (this.renderPending) queueMicrotask(() => this.render()); },
         onchange: (e) => {
-          const raw = e.target.value.trim();
-          if (raw === '' && blankMeans !== null) return onchange(null);
-          const n = Number(raw);
-          if (Number.isFinite(n)) onchange(n);
+          const result = readSettingNumber(e.target, { min, max, step, optional: Boolean(placeholder), valid, hint });
+          if (result.error) {
+            this.#setDraftError(key, e.target, result.error);
+            return;
+          }
+          this.drafts.delete(key);
+          this.#setDraftError(key, e.target, '');
+          if (result.value !== value) onchange(result.value);
         },
-      });
-      return h('div.field', null, h('span.label', null, label), help ? h('span.help', null, help) : null, h('span.control', null, input, unit ? h('span.muted', null, unit) : null), err(field));
-    };
-    const select = (field, label, help, value, options, onchange) =>
-      h(
-        'div.field',
-        null,
-        h('span.label', null, label),
-        help ? h('span.help', null, help) : null,
-        h(
-          'span.control',
-          null,
-          h(
-            'select',
-            { 'aria-label': label, onchange: (e) => onchange(e.target.value) },
-            options.map(([v, text]) => h('option', { value: v, selected: String(value) === v }, text)),
-          ),
-        ),
-        err(field),
-      );
+      }), { unit, controlClass: 'settings-field-input settings-field-number' });
+    const select = (key, label, help, value, options, onChange) =>
+      field(key, label, help, (attrs) => new ChoiceField(label, options, {
+        attrs: { ...attrs, dataset: { choices: options.map(([, label]) => label).join(' ').toLocaleLowerCase() } }, value, onChange,
+        onClose: () => { if (this.renderPending) queueMicrotask(() => this.render()); },
+      }).button, { controlClass: 'settings-field-input' });
+    const defaultSpeeds = [...new Set([...SPEEDS, s.playback.defaultSpeed])].sort((a, b) => a - b);
     const section = (title, ...children) => h('section.settings-section', null, h('h3', null, title), children);
 
     const warnings = this.view.warnings.length > 0 ? h('div.notice', null, this.view.warnings.map((w) => h('div', null, w))) : null;
     const restart = this.view.restartRequired.length > 0 ? h('div.notice', null, 'Some changes apply after Torflix restarts: ', this.view.restartRequired.join(', ')) : null;
     const usage = this.usage;
+    const android = this.api.platform === 'android-tv';
+    const chosenFolder = s.storage.downloadDir ?? this.view.defaultDownloadDir;
+    const pendingFolder = !android && chosenFolder !== this.view.activeDownloadDir;
 
-    replace(this.notices, warnings, restart);
     replace(
-      this.sections,
-      [
+      this.root,
+      h(
+        'section.page.settings-page',
+        { 'aria-labelledby': 'settings-heading' },
+        h('h2#settings-heading', { tabindex: '-1' }, 'Settings'),
+        h('div.settings-search', { role: 'search' },
+          h('label', { for: 'settings-search' }, 'Search settings'),
+          h('input', { id: 'settings-search', type: 'search', value: this.searchText, placeholder: 'Find a setting',
+            oninput: (event) => { this.searchText = event.target.value; this.searchIndex = 0; this.searchNavigated = false; this.applySearch(); },
+            onkeydown: (event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                if (this.searchNavigated) this.searchIndex += event.shiftKey ? -1 : 1;
+                this.searchNavigated = true;
+                this.applySearch({ navigate: true });
+              }
+            },
+          }),
+          this.searchPrevious = h('button.btn.small', { id: 'settings-previous-match', type: 'button', 'aria-label': 'Previous match', onclick: () => { this.searchIndex--; this.searchNavigated = true; this.applySearch({ navigate: true }); } }, 'Previous'),
+          this.searchNext = h('button.btn.small', { id: 'settings-next-match', type: 'button', 'aria-label': 'Next match', onclick: () => { this.searchIndex++; this.searchNavigated = true; this.applySearch({ navigate: true }); } }, 'Next'),
+          this.searchStatus = h('span.settings-search-status', { role: 'status', 'aria-live': 'polite' }),
+        ),
+        warnings,
+        restart,
         section(
           'Playback',
-          select('playback.defaultSpeed', 'Default speed', 'Speed new videos start at.', s.playback.defaultSpeed, [['0.75', '0.75×'], ['1', '1×'], ['1.25', '1.25×'], ['1.5', '1.5×'], ['1.75', '1.75×'], ['2', '2×'], ['2.5', '2.5×'], ['3', '3×']], (v) => this.update({ playback: { defaultSpeed: Number(v) } })),
+          select('playback.defaultSpeed', 'Default speed', 'Speed new videos start at.', s.playback.defaultSpeed, defaultSpeeds.map((speed) => [String(speed), `${speed}×`]), (v) => this.update({ playback: { defaultSpeed: Number(v) } })),
           toggle('playback.resumePosition', 'Resume where you left off', 'Reopening an unfinished video offers to continue from its last position.', s.playback.resumePosition, (v) => this.update({ playback: { resumePosition: v } })),
+          toggle('playback.autoplayNext', 'Autoplay next episode', 'Start the next queued item or aired episode after the countdown.', s.playback.autoplayNext, (v) => this.update({ playback: { autoplayNext: v } })),
           toggle('playback.subtitlesByDefault', 'Subtitles on by default', 'Turn on subtitles in your language when a video has them.', s.playback.subtitlesByDefault, (v) => this.update({ playback: { subtitlesByDefault: v } })),
           toggle(
             'playback.prebufferTitles',
             'Buffer a preview when opening a title',
-            'Fetch the start of the first available copy when its title opens.',
+            'Fetch a few MB from peers before you press Play to shorten startup.',
             s.playback.prebufferTitles,
             (v) => this.update({ playback: { prebufferTitles: v } }),
           ),
@@ -203,21 +310,33 @@ export class SettingsView {
         section(
           'Storage',
           h(
-            'div.field.block.desktop-only',
+            'div.field.block',
             null,
-            h('span.label', null, 'Download folder'),
-            h('span.help', null, 'Where videos are stored while they play and after. A change applies after a restart.'),
-            h(
+            h('span.label', null, 'Download location'),
+            h('div.settings-location', null,
+              h('span.help', null, 'In use'),
+              h('code.path', null, this.view.activeDownloadDir),
+            ),
+            pendingFolder ? h('div.settings-location', null,
+              h('span.help', null, this.verifiedFolder === chosenFolder ? 'Verified for next launch' : 'After restart'),
+              h('code.path', null, chosenFolder),
+            ) : null,
+            android ? (this.onViewDownloads ? h('button.btn.secondary.small', {
+              type: 'button', id: 'setting-manage-drives', onclick: this.onViewDownloads,
+            }, 'Manage drives') : null) : h(
               'span.control',
               null,
-              h('span.path', null, s.storage.downloadDir ?? this.view.defaultDownloadDir),
               h(
                 'button.btn.secondary.small',
                 {
                   type: 'button',
+                  id: 'setting-choose-download-dir',
                   onclick: async () => {
                     const dir = await this.api.chooseDownloadDir().catch(this.onError);
-                    if (dir) this.update({ storage: { downloadDir: dir } });
+                    if (dir) {
+                      this.verifiedFolder = dir;
+                      this.update({ storage: { downloadDir: dir } });
+                    }
                   },
                 },
                 'Choose…',
@@ -227,13 +346,23 @@ export class SettingsView {
             ),
             err('storage.downloadDir'),
           ),
-          number('storage.cacheLimitGb', 'Cache size limit', 'Oldest finished, unqueued downloads are removed when the folder grows past this.', s.storage.cacheLimitGb, { min: 1, max: 100000, unit: 'GB', blankMeans: 'unlimited', onchange: (v) => this.update({ storage: { cacheLimitGb: v } }) }),
-          number('storage.cleanupAfterDays', 'Remove downloads after', 'Finished, unqueued downloads older than this are removed.', s.storage.cleanupAfterDays, { min: 1, max: 3650, unit: 'days', blankMeans: 'never', onchange: (v) => this.update({ storage: { cleanupAfterDays: v } }) }),
+          usage?.cacheDirectory ? h('div.field.block', null,
+            h('span.label', null, 'Cache folder'),
+            h('span.help', null, 'Stores buffered stream data and the files you choose to download.'),
+            h('code.path', null, usage.cacheDirectory)) : null,
+          select('storage.offlineRetention', 'Download retention', 'For new downloads. Temporary uses the cache and expires after 7 days when no longer open. Permanent stays protected until removed.',
+            s.storage.offlineRetention, [['temporary', 'Temporary'], ['permanent', 'Permanent']], (v) => this.update({ storage: { offlineRetention: v } })),
+          toggle('storage.cleanWatchedOnLowSpace', 'Clear watched media when space is low',
+            'When space is needed, clear finished streams first, then watched temporary downloads, oldest first. Permanent downloads and watch history are kept. Automatic cleanup starts at 256 MiB free.',
+            s.storage.cleanWatchedOnLowSpace, (v) => this.update({ storage: { cleanWatchedOnLowSpace: v } })),
+          number('storage.cacheLimitGb', 'Cache size limit', 'Clear the oldest unused cache files when the cache exceeds this size.', s.storage.cacheLimitGb, { min: 1, max: 100000, unit: 'GB', placeholder: 'Unlimited', onchange: (v) => this.update({ storage: { cacheLimitGb: v } }) }),
+          number('storage.cleanupAfterDays', 'Clear unused cache after', 'Clear unused cache files older than this.', s.storage.cleanupAfterDays, { min: 1, max: 3650, unit: 'days', placeholder: 'Never', onchange: (v) => this.update({ storage: { cleanupAfterDays: v } }) }),
           h(
             'div.field',
             null,
             h('span.label', null, 'Space used'),
-            h('span.help', null, usage ? `${formatBytes(usage.bytes)} in ${usage.files} files${usage.complete ? '' : ' (at least)'} · ${formatBytes(usage.reclaimableBytes)} in ${usage.reclaimableDownloads} finished, unqueued downloads can be cleared.` : 'Measuring…'),
+            h('span.help', null, !usage ? 'Measuring…' : usage.device === null && !usage.complete ? 'The download drive could not be measured.'
+              : `${formatBytes(usage.bytes)} in ${usage.files} files${usage.complete ? '' : ' (at least)'} · ${formatBytes(usage.reclaimableBytes)} of unused cache can be cleared.`),
             h(
               'span.control',
               null,
@@ -241,6 +370,7 @@ export class SettingsView {
                 'button.btn.secondary.small',
                 {
                   type: 'button',
+                  id: 'setting-clear-cache',
                   disabled: !usage || usage.reclaimableDownloads === 0,
                   onclick: async () => {
                     const r = await this.api.clearCache().catch(this.onError);
@@ -260,23 +390,20 @@ export class SettingsView {
           number('bandwidth.uploadLimitKib', 'Upload limit', 'For every torrent together; 0 means unlimited.', s.bandwidth.uploadLimitKib, { min: 0, max: 1048576, unit: 'KiB/s', onchange: (v) => this.update({ bandwidth: { uploadLimitKib: v } }) }),
           number('bandwidth.peerLimit', 'Peers', 'Most connected peers at once.', s.bandwidth.peerLimit, { min: 5, max: 500, onchange: (v) => this.update({ bandwidth: { peerLimit: v } }) }),
           toggle('bandwidth.seedAfterWatching', 'Keep sharing after watching', 'Off: a torrent stops uploading as soon as nothing is playing it. On: keep uploading to other peers after watching, until the targets below.', s.bandwidth.seedAfterWatching, (v) => this.update({ bandwidth: { seedAfterWatching: v } })),
-          number('bandwidth.seedRatioTarget', 'Stop at ratio', 'Uploaded ÷ downloaded; 0 keeps sharing while Torflix runs.', s.bandwidth.seedRatioTarget, { min: 0, max: 100, step: 0.5, onchange: (v) => this.update({ bandwidth: { seedRatioTarget: v } }) }),
+          number('bandwidth.seedRatioTarget', 'Stop at ratio', 'Uploaded ÷ downloaded; 0 keeps sharing while Torflix runs.', s.bandwidth.seedRatioTarget, { min: 0, max: 100, step: 'any', onchange: (v) => this.update({ bandwidth: { seedRatioTarget: v } }) }),
           number('bandwidth.seedTimeLimitMinutes', 'Stop after', 'Minutes of sharing after a download finished; 0 for no time limit.', s.bandwidth.seedTimeLimitMinutes, { min: 0, max: 525600, unit: 'min', onchange: (v) => this.update({ bandwidth: { seedTimeLimitMinutes: v } }) }),
         ),
         section(
           'Search',
-          h('p.help', { style: { margin: '0 0 0.5rem', color: 'var(--text-muted)', fontSize: '0.85rem' } }, this.api.platform === 'web'
+          h('p.settings-help', null, this.api.platform === 'web'
             ? 'The metadata service passes search terms to Knaben and The Pirate Bay.'
-            : 'Searches go from this device straight to Knaben (api.knaben.org), The Pirate Bay (apibay.org) and any other enabled indexes, which see your search terms and IP address. Pasting a magnet link needs nothing but the swarm.'),
-          this.api.platform !== 'web' ? [
-            toggle('search.theRarBg', 'Search The RarBg', 'Include results from therarbg.com.', s.search.theRarBg, (v) => this.update({ search: { theRarBg: v } })),
-            toggle('search.kickassTorrents', 'Search KickassTorrents', 'Include results from kickasstorrents.xyz.', s.search.kickassTorrents, (v) => this.update({ search: { kickassTorrents: v } })),
-            toggle('search.knaben1337x', 'Search 1337x via Knaben', 'Include magnet links from the 1337x feed on rss.knaben.org.', s.search.knaben1337x, (v) => this.update({ search: { knaben1337x: v } })),
-          ] : null,
-          toggle('search.hideAdult', 'Hide adult categories', this.view.lockedFields?.includes('search.hideAdult') ? 'Adult categories stay hidden in this edition.' : null, s.search.hideAdult, (v) => this.update({ search: { hideAdult: v } })),
+            : 'Browse and Search use the indexes selected here. Each receives your request and IP address directly from this device.'),
           select('search.audioLanguage', 'Preferred audio language',
             'Hide videos explicitly tagged with other audio languages only. Search keeps videos whose release names give no audio language.',
             s.search.audioLanguage ?? '', [['', 'Any language'], ...AUDIO_LANGUAGE_CHOICES], (v) => this.update({ search: { audioLanguage: v } })),
+          ...(this.api.platform === 'web' ? [] : INDEX_PROVIDERS).map(({ key, name, location }) => toggle('search.' + key, 'Search ' + name, 'Include results from ' + location + '.',
+            indexEnabled(s.search, key), (v) => this.update({ search: { [key]: v } }))),
+          toggle('search.hideAdult', 'Hide adult categories', this.view.lockedFields?.includes('search.hideAdult') ? 'Adult categories stay hidden in this edition.' : null, s.search.hideAdult, (v) => this.update({ search: { hideAdult: v } })),
           toggle('search.preloadTopResult', 'Preload the best pick', 'Fetch the start of the best search result, and of the title opened on Browse, so Play starts at once. Uses your connection for videos you may not watch; never uploaded, deleted if unused.', s.search.preloadTopResult, (v) => this.update({ search: { preloadTopResult: v } })),
           toggle('search.prefetchResults', 'Fetch details and pictures from results', 'Joins the swarms of the results on screen for their file lists and a picture from inside each torrent. Posters from TVmaze and Wikipedia show either way.', s.search.prefetchResults, (v) => this.update({ search: { prefetchResults: v } })),
           number('search.resultsPerSearch', 'Results per search', null, s.search.resultsPerSearch, { min: 10, max: 500, onchange: (v) => this.update({ search: { resultsPerSearch: v } }) }),
@@ -297,43 +424,43 @@ export class SettingsView {
           h(
             'div.notice',
             null,
-            'This build connects directly. Keep a VPN app connected at the system level if you want your address hidden from peers; the built-in WireGuard tunnel and SOCKS5 modes of the original app are not part of this Electron rebuild.',
+            'This build connects directly. Keep a VPN app connected at the system level if you want your address hidden from peers; this build has no built-in VPN or proxy.',
           ),
           toggle('network.incomingPeers.enabled', 'Incoming peer connections', 'Listen on a fixed port for more peers and better uploads. Applies after a restart.', s.network.incomingPeers.enabled, (v) => this.update({ network: { incomingPeers: { enabled: v } } })),
-          number('network.incomingPeers.port', 'Port', '1024–65535, or 0 for a random port each run.', s.network.incomingPeers.port, { min: 0, max: 65535, onchange: (v) => this.update({ network: { incomingPeers: { port: v } } }) }),
+          number('network.incomingPeers.port', 'Port', '1024–65535, or 0 for a random port each run.', s.network.incomingPeers.port, { min: 0, max: 65535, valid: (v) => v === 0 || v >= 1024, hint: 'Enter 0 or a port from 1024 to 65535.', onchange: (v) => this.update({ network: { incomingPeers: { port: v } } }) }),
           toggle('network.incomingPeers.upnp', 'Map the port with UPnP / NAT-PMP', 'Ask the router to forward the port.', s.network.incomingPeers.upnp, (v) => this.update({ network: { incomingPeers: { upnp: v } } })),
         ),
         section(
           'Browse',
-          h('p.help', { style: { margin: '0 0 0.5rem', color: 'var(--text-muted)', fontSize: '0.85rem' } }, 'Browse ranks films and series by their seeders on the public index. Posters and information come from Wikipedia and Wikidata (films) and TVmaze (series), which see the titles asked for; none needs a key or an account.'),
+          h('p.settings-help', null, 'Featured titles are ranked by seeders. Browse queries your selected indexes and checks title information for filters they do not supply. Wikipedia and Wikidata receive film titles and TVmaze receives series titles when title information is enabled. MetaHub receives the IMDb ID when Torflix loads a widescreen banner from it.'),
           toggle('browse.enabled', 'Browse page', 'Read the index for the best-seeded films and series.', s.browse.enabled, (v) => this.update({ browse: { enabled: v } })),
           toggle('browse.fetchInfo', 'Posters and information', 'Look up the titles on Browse and in search results.', s.browse.fetchInfo, (v) => this.update({ browse: { fetchInfo: v } })),
           toggle(
             'browse.metaService',
             'Through the Torflix metadata service',
-            'Faster, and kind to the sources: every Torflix user shares one cached answer per title. The service (torflix-meta.vercel.app, open source, keeps no logs of its own) sees the titles asked for. Off: Torflix asks the sources itself.',
+            'The service at torflix-meta.vercel.app sees the titles you look up and shares cached answers. Torflix can contact the source directly if the service is unavailable or cannot identify the right edition. Turn this off to use the sources directly for new lookups.',
             Boolean(s.browse.metaService),
             (v) => this.update({ browse: { metaService: v ? DEFAULT_META_SERVICE : '' } }),
           ),
-          h(
-            'div.field',
-            null,
-            h('span.label', null, 'Country'),
-            h('span.help', null, 'For today’s streaming and TV schedules (two-letter code).'),
-            h(
-              'span.control',
-              null,
-              h('input', {
-                type: 'text',
-                value: s.browse.region,
-                maxlength: '2',
-                style: { width: '4.5rem', textTransform: 'uppercase' },
-                'aria-label': 'Country',
-                onchange: (e) => this.update({ browse: { region: e.target.value.trim().toUpperCase() } }),
-              }),
-            ),
-            err('browse.region'),
-          ),
+          field('browse.region', 'Country', 'For today’s streaming and TV schedules (two-letter code).',
+            (attrs) => h('input.settings-country', {
+              ...attrs,
+              type: 'text',
+              value: this.drafts.get('browse.region') ?? s.browse.region,
+              maxlength: 2,
+              oninput: (e) => edit('browse.region', e.target),
+              onchange: (e) => {
+                const code = e.target.value.trim().toUpperCase();
+                if (!/^[A-Z]{2}$/.test(code)) {
+                  this.#setDraftError('browse.region', e.target, 'Enter a two-letter country code, such as GB.');
+                  return;
+                }
+                e.target.value = code;
+                this.drafts.delete('browse.region');
+                this.#setDraftError('browse.region', e.target, '');
+                if (code !== s.browse.region) this.update({ browse: { region: code } });
+              },
+            }), { controlClass: 'settings-field-input' }),
         ),
         onComputer || onTv
           ? section(
@@ -376,7 +503,7 @@ export class SettingsView {
                   h('a', { href: '../licenses.html', target: '_blank', rel: 'noopener' }, 'Licences'),
                 ),
               )
-            : h(
+            : onTv ? null : h(
             'div.field.block.desktop-only',
             null,
             h('span.label', null, 'FFmpeg (for Dolby and DTS audio)'),
@@ -395,11 +522,12 @@ export class SettingsView {
             h(
               'span.control',
               null,
-              s.advanced.ffmpegDir ? h('span.path', null, s.advanced.ffmpegDir) : h('span.muted', { style: { fontSize: '0.85rem' } }, 'Looking on PATH'),
+              s.advanced.ffmpegDir ? h('span.path', null, s.advanced.ffmpegDir) : h('span.help', null, 'Looking on PATH'),
               h(
                 'button.btn.secondary.small',
                 {
                   type: 'button',
+                  id: 'setting-choose-ffmpeg-dir',
                   onclick: async () => {
                     const dir = await this.api.chooseFfmpegDir().catch(this.onError);
                     if (dir) this.update({ advanced: { ffmpegDir: dir } });
@@ -425,21 +553,28 @@ export class SettingsView {
               'dl',
               null,
               h('dt', null, 'Torflix'),
-              h('dd', null, `${this.info?.version ?? ''} (Electron)`),
+              h('dd', null, this.info?.version ?? '—'),
               h('dt', null, 'License'),
               h('dd', null, 'MIT OR Apache-2.0'),
               h('dt', null, 'Engine'),
               h('dd', null, 'WebTorrent'),
               h('dt', null, 'Runtime'),
-              h('dd', null, this.info ? `Electron ${this.info.electron} · Chromium ${this.info.chrome} · Node ${this.info.node}` : ''),
+              h('dd', null, this.info ? [
+                this.api.platform === 'android-tv' ? 'Android' : null,
+                this.info.electron ? `Electron ${this.info.electron}` : null,
+                this.info.chrome ? `Chromium ${this.info.chrome}` : null,
+                this.info.node ? `Node ${this.info.node}` : null,
+              ].filter(Boolean).join(' · ') : '—'),
               h('dt', null, 'Telemetry'),
               h('dd', null, 'none'),
             ),
           ),
         ),
-      ],
+      ),
     );
-    this.#findSettings();
+    this.applySearch();
+    const nextFocus = focused && document.getElementById(focused);
+    if (nextFocus && this.root.contains(nextFocus) && !nextFocus.disabled) nextFocus.focus({ preventScroll: true });
   }
 }
 

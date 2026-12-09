@@ -145,7 +145,7 @@ test('a season-folder episode resumes on its series page and Continue watching a
   const titles = new Titles({ library: restored, browse: { titles: new Map() }, metadata: { peek: () => null } });
   assert.equal(titles.page(req).progress.episodes.S2E3.resumeSecs, 90);
   assert.equal((await titles.episode(req, 2, 3)).fileIndex, 3);
-  assert.deepEqual(continueWatching(restored.list()).map((card) => [card.key, card.note]), [[req.key, 'S2 E3 · 13:30 left']]);
+  assert.deepEqual(continueWatching(restored.list()).map((card) => [card.key, card.note]), [[req.key, 'S2 E3 · Resume from 1:30']]);
 });
 
 test('a long magnet accepted by Search keeps its trackers when the queue reopens', async (t) => {
@@ -210,6 +210,29 @@ test('an episode plays from its own copy, else a season pack, else a complete pa
   assert.equal(episodeChoice([t('s2', 2, null)], 1, 3), null);
 });
 
+test('changing the preferred audio language keeps the checkpoint and selects a matching film or episode copy', async () => {
+  for (const kind of ['movie', 'tv']) {
+    const req = { kind, key: kind + ':fixture:2020', title: 'Fixture', year: 2020 };
+    const release = kind === 'tv' ? 'Fixture.2020.S01E01.1080p' : 'Fixture.2020.1080p';
+    const saved = { infoHash: 'a'.repeat(40), fileIndex: 0, source: 'saved-copy', title: release + '.English.mkv',
+      torrentName: release + '.English', positionSecs: 120, durationSecs: 600 };
+    const other = { key: 'other', title: release + '.French', infoHash: 'b'.repeat(40), link: 'matching-copy',
+      season: kind === 'tv' ? 1 : null, episode: kind === 'tv' ? 1 : null, year: 2020, quality: { kind: 'video' } };
+    const search = { audioLanguage: 'fr' };
+    const titles = new Titles({ browse: { titles: new Map([[req.key, { ...req, torrents: [other] }]]) },
+      metadata: { peek: () => null }, library: { list: () => [saved] }, search });
+    const action = () => titleActions({ ...titles.page(req), episodes: [{ season: 1, number: 1 }] }).primary.play;
+    assert.equal(action().positionSecs, 120);
+    if (kind === 'movie') assert.equal(action().torrent.link, other.link);
+    else {
+      assert.equal(action().item, null);
+      assert.equal((await titles.episode(req, 1, 1)).source, other.link);
+    }
+    search.audioLanguage = 'en';
+    assert.equal(action().item.source, saved.source);
+  }
+});
+
 test("a title page's main buttons follow what was watched", () => {
   const best = { link: 'magnet:x' };
   assert.deepEqual(titleActions({ kind: 'movie', progress: null, best, episodes: [] }).primary, { label: 'Play', play: { kind: 'torrent', torrent: best } });
@@ -222,10 +245,28 @@ test("a title page's main buttons follow what was watched", () => {
   assert.equal(titleActions({ kind: 'tv', progress: null, best, episodes }).primary.label, 'Play S1 E1');
   const finished = { last: { season: 1, episode: 2, completed: true, resumeSecs: null }, episodes: {} };
   assert.equal(titleActions({ kind: 'tv', progress: finished, best, episodes }).primary.label, 'Play S2 E1', 'on to the next season');
+  const started = { last: { season: 1, episode: 2, completed: false, resumeSecs: null, positionSecs: 3 } };
+  const replay = titleActions({ kind: 'tv', progress: started, best, episodes }).primary;
+  assert.equal(replay.play.item, started.last);
+  assert.equal(replay.play.fromStart, true);
+  assert.equal(replay.play.episode, 2);
   const midway = { last: { season: 1, episode: 2, completed: false, resumeSecs: 90 }, episodes: {} };
   const tv = titleActions({ kind: 'tv', progress: midway, best, episodes });
-  assert.deepEqual([tv.primary.label, tv.secondary.label], ['Resume S1 E2 · 1:30', 'S1 E2 from the start']);
+  assert.deepEqual([tv.primary.label, tv.secondary.label], ['Resume S1 E2 from 1:30', 'S1 E2 from the start']);
   assert.equal(nextEpisode(episodes, 2, 1), null, 'nothing after the last');
+});
+
+test('the series action waits before offering either a release or an episode', () => {
+  const best = { link: 'magnet:synthetic' };
+  const episodes = [{ season: 1, number: 1 }];
+  for (const available of [[], episodes]) {
+    const { primary } = titleActions({ kind: 'tv', progress: null, best, episodes: available, loading: true });
+    assert.equal(primary.loading, true);
+    assert.equal(primary.play, null);
+  }
+  assert.equal(titleActions({ kind: 'tv', progress: null, best, episodes }).primary.label, 'Play S1 E1');
+  assert.deepEqual(titleActions({ kind: 'tv', progress: null, best, episodes: [] }).primary,
+    { label: 'Choose a file to play', play: { kind: 'chooseFile', torrent: best } });
 });
 
 test('each title is its own place in the history', () => {
@@ -241,13 +282,13 @@ test('Continue watching: one card per title, the series at its last episode, onl
     { title: 'Film.2024.1080p.mkv', torrentName: 'Film.2024.1080p.WEB', positionSecs: 5, durationSecs: 6000, completed: false },
     { title: 'Done.2020.mkv', torrentName: 'Done.2020.1080p', positionSecs: 6000, durationSecs: 6000, completed: true },
   ]);
-  assert.deepEqual(list.map((t) => [t.key, t.note]), [['tv:show', 'S2 E6 · 40:00 left']]);
+  assert.deepEqual(list.map((t) => [t.key, t.note]), [['tv:show', 'S2 E6 · Resume from 10:00']]);
 });
 
 test('Browse cards carry a short version of the information', () => {
   const card = cardMeta({ v: 1, kind: 'tv', title: 'Show', overview: 'x'.repeat(2000), poster: 'p', genres: ['a', 'b', 'c', 'd', 'e'], cast: [{ name: 'n' }], seasons: [{ number: 1 }] });
   assert.equal(card.overview.length, 400);
-  assert.deepEqual(card.genres, ['a', 'b', 'c', 'd']);
+  assert.deepEqual(card.genres, ['a', 'b', 'c', 'd', 'e'], 'every genre is available to the Browse filter');
   assert.equal('cast' in card || 'seasons' in card, false, 'a title page asks for the rest');
   assert.equal(cardMeta(null), null);
 });

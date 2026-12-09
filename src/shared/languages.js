@@ -81,6 +81,7 @@ export function releaseAudioLanguages(title) {
 }
 
 export function matchesAudioLanguage(result, language) {
-  return !language || result.quality?.kind === 'notVideo' ||
-    (result.audioLanguages ?? releaseAudioLanguages(result.title)).includes(language);
+  if (!language || ['audio', 'notVideo'].includes(result.quality?.kind)) return true;
+  const languages = result.audioLanguages ?? releaseAudioLanguages(result.title);
+  return languages.length === 0 || languages.includes(language);
 }

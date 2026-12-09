@@ -9,10 +9,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Browse } from '../src/main/browse.js';
 import { Metadata } from '../src/main/metadata.js';
+import { SearchService } from '../src/main/search.js';
 import { parseQuality } from '../src/shared/quality.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-feed-'));
@@ -109,6 +110,50 @@ test('a good build is still trusted for half an hour', async () => {
   assert.equal(state.calls, calls, 'no new searches');
 });
 
+test('Browse replaces cached shelves when the preferred audio language changes', async () => {
+  const config = { browse: { fetchInfo: false }, search: { hideAdult: true, resultsPerSearch: 100 } };
+  const settings = Object.assign(new EventEmitter(), { settings: config });
+  const sources = [{ id: 'fixture', name: 'Fixture', host: 'fixture.invalid', gapMs: 0, search: async () => [
+    { title: 'Example.2026.1080p.French', categories: [2000], infohash: 'a'.repeat(40), seeders: 20 },
+    { title: 'Sample.2026.1080p.English', categories: [2000], infohash: 'b'.repeat(40), seeders: 10 },
+  ] }];
+  const search = new SearchService({ settings, sources });
+  const browse = makeBrowse(tmp(), {}, { search, settings });
+  assert.equal((await browse.rows()).hero.title, 'Example');
+  const previous = settings.settings;
+  settings.settings = { ...previous, search: { ...previous.search, audioLanguage: 'en' } };
+  settings.emit('change', settings.settings, previous);
+  const refreshed = await browse.rows();
+  assert.equal(refreshed.audioLanguage, 'en');
+  assert.equal(refreshed.hero.title, 'Sample');
+  assert.ok(refreshed.rows.every((row) => row.items.every((title) => title.title === 'Sample')));
+  await browse.flush();
+});
+
+test('switching the only provider evicts its saved shelves and title copies, including after a restart', async () => {
+  const settings = Object.assign(new EventEmitter(), { settings: { browse: { fetchInfo: false },
+    search: { knaben: false, thePirateBay: false, kickassTorrents: true, resultsPerSearch: 100 } } });
+  const dir = tmp(), sources = [['kickassTorrents', 'First', 'a'], ['theRarBg', 'Second', 'b']].map(([option, name, hash]) => ({
+    id: option, option, host: option, name, gapMs: 0, search: async () => [
+      { title: name + '.1995.1080p.WEBRip', categories: [2000], infohash: hash.repeat(40), seeders: 10 },
+    ],
+  }));
+  const search = new SearchService({ settings, sources });
+  const browse = makeBrowse(dir, {}, { search, settings });
+  const first = await browse.rows(); await browse.flush();
+  const previous = settings.settings;
+  settings.settings = { ...previous, search: { ...previous.search, kickassTorrents: false, theRarBg: true } };
+  settings.emit('change', settings.settings, previous);
+  assert.equal(browse.titles.has(first.hero.key), false);
+  const reopened = makeBrowse(dir, {}, { search, settings });
+  assert.equal(reopened.titles.has(first.hero.key), false);
+  const second = await reopened.rows();
+  assert.notEqual(second.indexScope, first.indexScope);
+  assert.equal(second.hero.title, 'Second');
+  assert.equal(reopened.titles.has(first.hero.key), false);
+  await reopened.flush();
+});
+
 test('on screen after an error, Browse asks again by itself; a retry that fails again stays quiet', async () => {
   const state = { up: false };
   const browse = makeBrowse(tmp(), state, { retryDelaysMs: [20] });
@@ -142,6 +187,33 @@ test('off screen it does not ask again, and does as soon as it is shown', async 
   browse.setVisible(false);
 });
 
+test('disabled Browse skips cached retries and suppresses an outstanding refresh', async () => {
+  const state = { up: false };
+  const browse = makeBrowse(tmp(), state);
+  await browse.rows();
+  clearTimeout(browse.retryTimer);
+  browse.retryTimer = null;
+  browse.settings.settings.browse.enabled = false;
+  const previous = state.calls;
+  const pushes = [];
+  browse.on('rows', (view) => pushes.push(view));
+  browse.setVisible(true);
+  assert.equal((await browse.rows({ refresh: true })).disabled, true);
+  assert.equal(state.calls, previous);
+  const pending = Promise.withResolvers();
+  browse.search.quick = () => pending.promise;
+  browse.settings.settings.browse.enabled = true;
+  browse.setVisible(true);
+  const outstanding = browse.building;
+  assert.ok(outstanding);
+  browse.settings.settings.browse.enabled = false;
+  pending.resolve(index);
+  await outstanding;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(pushes, []);
+  assert.equal((await browse.rows()).disabled, true);
+});
+
 test('the previous Browse cache separates remakes even while the index is offline', async () => {
   const dir = tmp();
   const hits = ['Fixture.Show.1998.S01E01.WEB', 'Fixture.Show.2022.S01E01.WEB'].map((title, i) => result(title, 2 - i));
@@ -156,6 +228,31 @@ test('the previous Browse cache separates remakes even while the index is offlin
   assert.deepEqual(view.rows[0].items.map((t) => [t.key, t.torrents.length, t.meta?.sourceId]), [
     ['tv:fixtureshow:1998', 1, 1], ['tv:fixtureshow:2022', 1, undefined],
   ]);
+});
+
+test('switching off Browse cancels its queued provider requests and keeps independent searches usable', async () => {
+  const settings = Object.assign(new EventEmitter(), { settings: { browse: { enabled: true, fetchInfo: false },
+    search: { hideAdult: true, resultsPerSearch: 100 } } });
+  const first = Promise.withResolvers();
+  const queries = [];
+  const source = { id: 'fixture', host: 'fixture.invalid', name: 'Fixture', gapMs: 25, search: async ({ query, signal }) => {
+    queries.push(query);
+    if (queries.length === 1) {
+      first.resolve();
+      await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+    }
+    return [];
+  } };
+  const search = new SearchService({ settings, sources: [source] });
+  const browse = new Browse({ dataDir: tmp(), settings, search, metadata: {} });
+  const opening = browse.rows();
+  await first.promise;
+  const separate = search.quick('independent title');
+  settings.settings.browse.enabled = false;
+  settings.emit('change');
+  assert.equal((await opening).disabled, true);
+  assert.deepEqual((await separate).results, []);
+  assert.deepEqual(queries, ['1080p', 'independent title']);
 });
 
 test('the metadata service failing mid-answer is "could not be reached", not "another format"', async () => {

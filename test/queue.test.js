@@ -1,11 +1,45 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { enqueue, findItem, groups, makeItem, nextItem, optimize, entryState, moveItem } from '../src/renderer/lib/queue.js';
+import { enqueue, findItem, groups, makeItem, nextItem, optimize, entryState, moveItem, undoQueueChange,
+  markPlayed, patchItem, removeItems, queueAfterOpening, queueForCopy, queueForPlayback } from '../src/renderer/lib/queue.js';
 import { applyFilters, holdOrder, DEFAULT_FILTERS } from '../src/renderer/views/search.js';
 
 const empty = () => ({ version: 2, items: [], current: null, order: 'inOrder' });
 const item = (over) => makeItem({ source: 'magnet:?xt=urn:btih:a', infoHash: 'a'.repeat(40), fileIndex: 0, title: 'Lecture 1', torrentName: 'Course', ...over });
+
+test('a stream opening preserves unrelated playlist edits without reviving a removed row', () => {
+  const first = item({ fileIndex: 0 });
+  const other = item({ fileIndex: 1 });
+  const direct = item({ fileIndex: 2 });
+  const prior = { ...empty(), items: [first, other], current: first.id };
+  const pending = queueForPlayback(prior, direct);
+  const edited = patchItem(prior, other.id, { skipped: true });
+  const resumed = queueAfterOpening(prior, pending, edited, direct.id);
+  assert.deepEqual(resumed.items, [first, { ...other, skipped: true }, { ...direct, playbackOnly: true }]);
+  assert.equal(resumed.current, direct.id);
+  assert.deepEqual(markPlayed(resumed, direct.id).items.filter((row) => row.played).map((row) => row.id), [direct.id]);
+
+  const removed = removeItems(edited, [first.id]);
+  assert.equal(queueAfterOpening(prior, queueForPlayback(prior, first), removed, first.id), removed);
+});
+
+test('switching a stalled copy retains the playlist intent before or after the first stream opens', () => {
+  const prior = item({ title: 'Last played' });
+  const original = item({ title: 'Stalled copy' });
+  const spec = { source: 'magnet:?xt=urn:btih:b', infoHash: 'b'.repeat(40), title: 'Alternate copy' };
+  const before = queueForPlayback(empty(), prior);
+  const intended = queueForPlayback(before, original);
+  for (const current of [before, intended]) {
+    const swapped = queueForCopy(current, intended, original, spec);
+    assert.equal(swapped.original.playbackOnly, true);
+    assert.equal(swapped.replacement.playbackOnly, true);
+    assert.deepEqual(swapped.queue.items, [swapped.replacement]);
+    assert.equal(swapped.queue.current, swapped.replacement.id);
+  }
+  const playlist = enqueue(empty(), [original]).queue;
+  assert.equal(queueForCopy(playlist, playlist, original, spec).replacement.playbackOnly, undefined);
+});
 
 test('files of a torrent join their group, other torrents append', () => {
   let { queue } = enqueue(empty(), [item({ title: 'Lecture 1', fileIndex: 0 })]);
@@ -50,6 +84,17 @@ test('held order keeps shown rows in place and appends new ones', () => {
   const rows = [{ key: 'c' }, { key: 'a' }, { key: 'd' }, { key: 'b' }];
   assert.deepEqual(holdOrder(['a', 'b', 'gone'], rows).map((r) => r.key), ['a', 'b', 'c', 'd']);
   assert.deepEqual(holdOrder([], rows).map((r) => r.key), ['c', 'a', 'd', 'b']);
+});
+
+test('queue Undo preserves resolved metadata and cannot discard subsequent edits', () => {
+  const before = { ...empty(), items: ['first', 'second'].map((id) => ({ ...item({}), id })) };
+  const after = { ...before, items: [...before.items].reverse() };
+  const resolved = { ...after, items: after.items.map((row) => ({ ...row, title: row.id, fileIndex: 8 })) };
+  assert.deepEqual(undoQueueChange(before, after, resolved).items.map((row) => [row.title, row.fileIndex]), [['first', 8], ['second', 8]]);
+  assert.equal(undoQueueChange(before, after, { ...after, items: [...after.items, item({ id: 'third' })] }), null);
+  assert.equal(undoQueueChange(before, after, { ...after, current: 'second' }), null);
+  const paused = { ...after, items: after.items.map((row) => ({ ...row, paused: true })) };
+  assert.equal(undoQueueChange(before, after, paused), null);
 });
 
 test('filters narrow by resolution, seeders, indexer and kind', () => {
