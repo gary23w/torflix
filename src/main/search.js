@@ -142,7 +142,7 @@ class Search extends EventEmitter {
     let excludedAudioLanguage = 0;
     const results = [...this.found.values()].flatMap((c) => {
       const quality = parseQuality(c.title, c.category, c.sizeBytes, kindOfCategoryIds(c.categoryIds), { audioConverts: this.audioConverts });
-      if (quality.kind !== 'audio' && !matchesAudioLanguage({ ...c, quality }, audioLanguage)) {
+      if (c.audioLanguages.length > 0 && quality.kind !== 'audio' && !matchesAudioLanguage({ ...c, quality }, audioLanguage)) {
         excludedAudioLanguage++;
         return [];
       }

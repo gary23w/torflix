@@ -23,7 +23,8 @@ test('Search applies the current preferred language to fresh and cached results'
   const movie = (title, letter, seeders) => ({ title, infohash: letter.repeat(40), seeders, categories: [2000] });
   const listings = [
     [movie('Film 2026 1080p [French]', 'a', 100),
-      movie('Film 2026 1080p', 'b', 30), movie('Film 2026 1080p [English Subs]', 'c', 70)],
+      movie('Film 2026 1080p', 'b', 30), movie('Film 2026 1080p [English Subs]', 'c', 70),
+      movie('Film 2026 1080p', 'd', 1600)],
     [movie('Film 2026 1080p [English Audio]', 'b', 20)],
   ];
   let calls = 0;
@@ -39,19 +40,20 @@ test('Search applies the current preferred language to fresh and cached results'
 
   settings.settings.search.audioLanguage = 'en';
   const english = await search();
-  assert.deepEqual(english.results.map(({ key }) => key), ['b'.repeat(40)]);
-  assert.equal(english.excludedAudioLanguage, 2);
-  assert.equal(english.results[0].seeders, 30);
+  assert.deepEqual(english.results.map(({ key }) => key), ['d', 'c', 'b'].map((letter) => letter.repeat(40)));
+  assert.equal(english.excludedAudioLanguage, 1);
+  assert.equal(english.results.find(({ key }) => key === 'b'.repeat(40))?.seeders, 30);
 
   settings.settings.search.audioLanguage = 'fr';
   const french = await search();
-  assert.deepEqual(french.results.map(({ key }) => key), ['a'.repeat(40)]);
+  assert.deepEqual(french.results.map(({ key }) => key), ['d', 'a', 'c'].map((letter) => letter.repeat(40)));
+  assert.equal(french.excludedAudioLanguage, 1);
   assert.equal(calls, 2, 'the cached listings are filtered again using the new setting');
 
   const all = await service.quick('Film', { categories: [2000] });
-  assert.equal(all.results.length, 3, 'background queries keep their existing behaviour');
+  assert.equal(all.results.length, 4, 'background queries keep their existing behaviour');
   settings.settings.search.audioLanguage = '';
-  assert.equal((await search()).results.length, 3);
+  assert.equal((await search()).results.length, 4);
   settings.settings.search.audioLanguage = 'bogus';
   assert.ok(problems(settings.settings).some(({ field }) => field === 'search.audioLanguage'));
 });
