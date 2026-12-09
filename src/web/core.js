@@ -109,6 +109,8 @@ export async function createCore({ send, version = '0', base }) {
   server.subtitleSrt = (id, fileIndex) => streams.subtitleSrt(id, fileIndex);
   const search = new SearchService({ settings, version, platform: 'web', fetchImpl: indexFetch(() => settings.settings.browse.metaService) });
   // With the converter, Dolby and DTS audio plays, so search stops ranking it down.
+  // The player here is the browser's own: copies it cannot decode are never the pick.
+  search.browser = true;
   media.tools().then((t) => (search.audioConverts = Boolean(t.ffmpeg))).catch(() => {});
   const preloader = new Preloader({ engine, settings, server, library });
   const prefetch = new Prefetch({ engine });

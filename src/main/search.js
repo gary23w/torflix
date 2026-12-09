@@ -82,7 +82,7 @@ function candidate(raw, indexerName) {
 }
 
 class Search extends EventEmitter {
-  constructor({ id, query, categories, hideAdult, limit, audioConverts = false }) {
+  constructor({ id, query, categories, hideAdult, limit, audioConverts = false, browser = false }) {
     super();
     this.id = id;
     this.query = query;
@@ -90,6 +90,7 @@ class Search extends EventEmitter {
     this.hideAdult = hideAdult;
     this.limit = limit;
     this.audioConverts = audioConverts;
+    this.browser = browser;
     this.controller = new AbortController();
     /** @type {Map<string, any>} merged by key */
     this.found = new Map();
@@ -136,7 +137,7 @@ class Search extends EventEmitter {
   /** The response as the UI sees it: ranked, with reasons and a best pick. */
   response() {
     const results = [...this.found.values()].map((c) => {
-      const quality = parseQuality(c.title, c.category, c.sizeBytes, kindOfCategoryIds(c.categoryIds), { audioConverts: this.audioConverts });
+      const quality = parseQuality(c.title, c.category, c.sizeBytes, kindOfCategoryIds(c.categoryIds), { audioConverts: this.audioConverts, browser: this.browser });
       const r = {
         title: c.title,
         sizeBytes: c.sizeBytes,
@@ -257,7 +258,7 @@ export class SearchService {
       queueMicrotask(() => this.sink?.(id, { ...search.progress(), cached: true }));
       return id;
     }
-    const search = new Search({ id, query: text, categories: cats, hideAdult: s.hideAdult, limit: s.resultsPerSearch, audioConverts: this.audioConverts });
+    const search = new Search({ id, query: text, categories: cats, hideAdult: s.hideAdult, limit: s.resultsPerSearch, audioConverts: this.audioConverts, browser: this.browser });
     search.on('progress', (p) => this.sink?.(id, p));
     search.on('done', () => {
       if (search.error === null || search.found.size > 0) this.cache.set(cacheKey, { at: Date.now(), search });
@@ -284,7 +285,7 @@ export class SearchService {
     const hit = this.cache.get(cacheKey);
     if (hit) return Promise.resolve(hit.search.response());
     if (this.quickPending.has(cacheKey)) return this.quickPending.get(cacheKey);
-    const search = new Search({ id: 0, query: text, categories: cats, hideAdult: s.hideAdult, limit: Math.max(100, s.resultsPerSearch), audioConverts: this.audioConverts });
+    const search = new Search({ id: 0, query: text, categories: cats, hideAdult: s.hideAdult, limit: Math.max(100, s.resultsPerSearch), audioConverts: this.audioConverts, browser: this.browser });
     const p = (async () => {
       await this.#run(search);
       if (search.error !== null && search.found.size === 0) throw new SearchError(search.error);

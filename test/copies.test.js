@@ -14,6 +14,21 @@ test('copies of one film match however the release spells it; other films do not
   assert.ok(!same('Runner.2026.2160p.WEB-DL', 'The.Runner.2026.1080p.WEB-DL'));
 });
 
+test('in a browser, a copy the browser cannot decode is never the next copy', () => {
+  const web = (title, seeders) => ({ ...copy(title, seeders), quality: parseQuality(title, 'Movies', 4e9, null, { audioConverts: true, browser: true }) });
+  const found = otherCopies('Resident.Evil.2026.1080p.WEBRip.10Bit.DDP5.1.x265-NeoNoir', [
+    web('Resident.Evil.2026.2160p.iT.WEB-DL.DV.HDR10+.DDP.5.1.Atmos.H.265-FLUX', 9000),
+    web('Resident Evil 2026 2160p WEB-DL', 5000),
+    web('Resident.Evil.2026.1080p.BluRay.HEVC.x265.5.1-BONE', 4000),
+    web('Resident.Evil.2026.1080p.WEB-DL.Hi10P.x264', 3000),
+    web('Resident.Evil.2026.1080p.WEBRip.x264.AAC-YTS', 800),
+    web('Resident.Evil.2026.2160p.WEB-DL.AV1.10bit.Opus', 300),
+  ]);
+  assert.deepEqual(found.map((c) => c.title), ['Resident.Evil.2026.1080p.WEBRip.x264.AAC-YTS', 'Resident.Evil.2026.2160p.WEB-DL.AV1.10bit.Opus']);
+  // The desktop player takes them all.
+  assert.equal(parseQuality('Resident.Evil.2026.1080p.BluRay.HEVC.x265.5.1-BONE', 'Movies', 4e9).playable, 'unlikely');
+});
+
 test('copies of a series match by episode; a season pack matches only packs', () => {
   assert.ok(same('Cyberpunk.Edgerunners.S02E10.1080p.NF.WEB-DL.DDP5.1.H.264-VARYG.mkv', 'Cyberpunk Edgerunners S02E10 720p WEB x265'));
   assert.ok(!same('Cyberpunk.Edgerunners.S02E10.1080p', 'Cyberpunk.Edgerunners.S02E09.1080p'));
