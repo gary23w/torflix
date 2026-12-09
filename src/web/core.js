@@ -34,6 +34,7 @@ import { watchReach } from './patience.js';
 import { Reach, onlyPlayable } from './reach.js';
 import { Relay, relayAddress } from './relay.js';
 import { WEB_TRACKERS } from '../shared/web-trackers.js';
+import { Bridges } from './bridges.js';
 
 /** Where the documents are named after; nothing is on a disk. */
 const DATA_DIR = '/torflix';
@@ -151,6 +152,9 @@ export async function createCore({ send, version = '0', base }) {
   // The relay, for what WebRTC peers do not have; it serves members.
   const relay = new Relay({ address: relayAddress(), reach, social });
   relay.watch(engine);
+  // Torflix bridges, on other people's computers: they fetch for members what nobody in reach has.
+  const bridges = new Bridges({ social, trackers: WEB_TRACKERS });
+  bridges.watch(engine);
   // Without the relay a tab plays only what WebRTC peers have, and the community's lists
   // carry nothing else.
   onlyPlayable(social, reach, { everything: () => relay.available() });

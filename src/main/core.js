@@ -23,6 +23,7 @@ import { Browse } from './browse.js';
 import { Titles } from './titles.js';
 import { Downloads } from './downloads.js';
 import { Cache } from './cache.js';
+import { Bridge } from './bridge.js';
 import { MediaTools } from './media-tools.js';
 import { ShareServer } from './share.js';
 import { Social } from './social.js';
@@ -48,7 +49,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   const onComputer = platform !== 'android-tv' && platform !== 'raspberry-pi';
   // Settings are saved only once changed: a library, a queue or Browse rows show Torflix ran here.
   const usedBefore = ['library.json', 'queue.json', 'browse-cache.json'].some((name) => fs.existsSync(path.join(dataDir, name)));
-  const settings = new SettingsStore(dataDir, defaultDownloadDir, { shareAfterWatching: onComputer, usedBefore });
+  const settings = new SettingsStore(dataDir, defaultDownloadDir, { shareAfterWatching: onComputer, usedBefore, bridge: onComputer });
   const downloadDir = settings.activeDownloadDir;
   await fsp.mkdir(downloadDir, { recursive: true }).catch(() => {});
 
@@ -107,11 +108,15 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   });
   share.on('status', () => share.status().then((status) => send('share-status', status)));
 
-  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, downloadDir, browse, titles, metadata, media, share, social };
+  // The bridge (bridge.js): fetches for members watching in a browser tab, while switched on.
+  const bridge = new Bridge({ engine, settings, store: new JsonStore(path.join(dataDir, 'bridge.json'), () => ({})), serviceOf: () => settings.settings.community.service, trackers: WEB_TRACKERS });
+
+  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, downloadDir, browse, titles, metadata, media, share, social, bridge };
 
   ctx.startBackground = () => {
     downloads.start();
     cache.start();
+    if (onComputer) bridge.start();
   };
 
   /**
@@ -123,6 +128,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   ctx.shutdown = async ({ closeWindow = () => {}, releaseNative = async () => {}, verbose = false } = {}) => {
     downloads.stop();
     cache.stop();
+    await bridge.stop().catch(() => {});
     search.cancel();
     const t0 = Date.now();
     closeWindow();
