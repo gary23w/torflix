@@ -14,7 +14,10 @@
 set -euo pipefail
 
 ALPINE=v3.22
-NODE_VERSION=22.23.4
+# Node 22 at whatever patch release Alpine's branch carries now: its mirrors keep only the newest
+# build of each package, so an exact version stops resolving at Alpine's next Node update. The
+# version built goes into licenses/PACKAGES, and tools/pi/smoke.sh checks every build.
+NODE_MAJOR=22
 MIRROR=https://dl-cdn.alpinelinux.org/alpine/$ALPINE/main
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -36,9 +39,10 @@ tar -xzf alpine-keys-*.apk usr/share/apk/keys 2>/dev/null
 
 ./sbin/apk.static --arch armv7 -X "$MIRROR" -U --root "$WORK/root" --initdb --usermode \
   --keys-dir "$WORK/tools/usr/share/apk/keys/armv7" --no-scripts \
-  add "nodejs=$NODE_VERSION-r0" icu-data-full ca-certificates-bundle
+  add "nodejs~$NODE_MAJOR" icu-data-full ca-certificates-bundle
 
 R="$WORK/root"
+NODE_VERSION=$(awk '/^P:/{n=substr($0,3)} /^V:/{if(n=="nodejs")print substr($0,3)}' "$R/lib/apk/db/installed")
 cp "$R/usr/bin/node" "$OUT/node"
 cp "$R/lib/ld-musl-armhf.so.1" "$OUT/lib/"
 # Every library Node needs, and what those need in turn.
