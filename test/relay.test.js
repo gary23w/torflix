@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { Relay, leavePeersTheirs, seedAddress } from '../src/web/relay.js';
+import { Relay, leavePeersTheirs, relayShare, seedAddress } from '../src/web/relay.js';
 import { Reach, onlyPlayable } from '../src/web/reach.js';
 import { createRelay } from '../relay/relay.js';
 
@@ -63,6 +63,16 @@ test('the relay is asked for a torrent of one file at an address that does not e
   assert.equal(seedAddress('https://relay.test/v1/relay', 'T', A, { files: [{}] }), `https://relay.test/v1/relay/T/${A}/file`);
   // Several files: the engine adds each file's path after the slash itself.
   assert.equal(seedAddress('https://relay.test/v1/relay', 'T', A, { files: [{}, {}] }), `https://relay.test/v1/relay/T/${A}/`);
+});
+
+test('a bridge that delivers takes over from the relay, and one that stalls gets it back', () => {
+  // No bridge: the relay has the pieces no peer in reach has.
+  assert.equal(relayShare({ bridged: false, delivered: true, helping: false }), 'rest');
+  // A bridge said yes and nothing of it has arrived: the relay is still the start.
+  assert.equal(relayShare({ bridged: true, delivered: false, helping: false }), 'rest');
+  assert.equal(relayShare({ bridged: true, delivered: true, helping: false }), 'none');
+  // It delivered once and now trickles: a video would stop, so the relay sends every piece.
+  assert.equal(relayShare({ bridged: true, delivered: true, helping: true }), 'all');
 });
 
 /** A torrent client that has one torrent of two files, every piece held. */

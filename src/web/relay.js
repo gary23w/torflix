@@ -61,6 +61,24 @@ export function leavePeersTheirs(torrent, relayWire, { all = false, none = false
 }
 
 /**
+ * How much of a torrent the relay is asked for just now:
+ *
+ *   'all'    peers are there and deliver next to nothing: every piece wanted, for a while
+ *   'none'   a bridge (bridges.js) took the torrent on and its pieces are arriving. The relay
+ *            was the start: its allowance is a film or so a day for everyone, and a bridge has
+ *            the whole swarm
+ *   'rest'   the pieces no connected peer has
+ *
+ * A bridge that delivered once and now only trickles does not keep a video playing, so 'all'
+ * comes before 'none': the relay steps back in, and out again when the bridge keeps up.
+ */
+export function relayShare({ bridged, delivered, helping }) {
+  if (helping) return 'all';
+  if (bridged && delivered) return 'none';
+  return 'rest';
+}
+
+/**
  * Where the engine asks the relay for a torrent's pieces. To a torrent of several files the
  * engine adds each file's path itself. A torrent of one file it asks at this very address, and
  * an address that ends in a slash is one the relay's host does not pass on to the relay: every
@@ -204,13 +222,9 @@ export class Relay {
           // Peers that have what is wanted and still deliver next to nothing: the relay helps.
           slow = others.length > 0 && torrent.downloadSpeed < STALLED_BYTES_PER_S ? slow + 1 : 0;
           if (slow >= 2) helpUntil = Date.now() + HELP_MS;
-          // A bridge (bridges.js) took the torrent on and its pieces are arriving: from there the
-          // relay sends nothing, however slow the bridge is. It was only ever the start: its
-          // allowance is a film or so a day for everyone, and a bridge has the whole swarm.
-          // Should every peer leave, the relay is the start again.
-          const handedOver = entry.bridged === true && others.some((w) => w.downloaded > 0);
+          const share = relayShare({ bridged: entry.bridged === true, delivered: others.some((w) => w.downloaded > 0), helping: Date.now() < helpUntil });
           try {
-            leavePeersTheirs(torrent, wire, { all: !handedOver && Date.now() < helpUntil, none: handedOver });
+            leavePeersTheirs(torrent, wire, { all: share === 'all', none: share === 'none' });
           } catch {
             // the engine's own list stands: every piece from the relay
           }
