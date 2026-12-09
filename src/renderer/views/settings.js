@@ -284,6 +284,15 @@ export class SettingsView {
             err('browse.region'),
           ),
         ),
+        this.api.platform === 'desktop' || this.api.platform === undefined || this.api.platform === null
+          ? section(
+              'Bridge',
+              toggle('bridge.enabled', 'Fetch for people watching in a browser', 'Torflix in a browser tab cannot reach ordinary peers. On: when a member of Torflix Social asks, this computer fetches the torrent they chose from the ordinary swarm and passes it to their tab, then keeps sharing it. Your connection downloads and uploads what they chose, within the allowances below; blocked torrents are refused. Off: it shares only what you watched yourself.', s.bridge.enabled, (v) => this.update({ bridge: { enabled: v } })),
+              number('bridge.dailyGb', 'Fetch at most', 'For everyone together, each day.', s.bridge.dailyGb, { min: 1, max: 1000, unit: 'GB a day', onchange: (v) => this.update({ bridge: { dailyGb: v } }) }),
+              number('bridge.memberGb', 'For one member', 'Each day.', s.bridge.memberGb, { min: 1, max: 1000, unit: 'GB a day', onchange: (v) => this.update({ bridge: { memberGb: v } }) }),
+              number('bridge.diskGb', 'Keep at most', 'Of what was fetched for others; the one unused longest is deleted first.', s.bridge.diskGb, { min: 1, max: 10000, unit: 'GB', onchange: (v) => this.update({ bridge: { diskGb: v } }) }),
+            )
+          : null,
         section(
           'Social',
           toggle(

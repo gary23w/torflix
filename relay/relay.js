@@ -28,6 +28,9 @@
 //                       operator has refused, for instance after a complaint: see
 //                       tools/relay.mjs. A member the community's moderators banned
 //                       (`ban:<address>`) is refused too
+//   (How it stays fast: `ahead` and `warm` below. A tab asks a piece at a time; the relay
+//   keeps the swarm sending what comes after it.)
+//
 //   nothing kept        pieces sit in memory, the oldest dropped past a limit; a torrent nobody
 //                       has asked about for a few minutes is closed; no record of who watched what
 //                       beyond the day's byte count per member
@@ -58,6 +61,13 @@ const LIMITS = {
   idleMs: 3 * 60_000,
   detailsMs: 40_000,
   piecesMs: 50_000,
+  /** How far past the last request the swarm is kept sending, for each reader of a torrent. */
+  aheadBytes: 32 * MIB,
+  /** Readers of one torrent followed at once (viewers at different places, or a seek). */
+  readers: 3,
+  /** Fetched of the largest file as soon as a torrent's details are asked for: its start and its end. */
+  warmBytes: 16 * MIB,
+  warmTailBytes: 2 * MIB,
   /**
    * What one member may fetch in a day (UTC), and all members together: about a film. Sized
    * for a host's free allowance of some 100 GB a month, which the relay shares with whatever
@@ -65,6 +75,12 @@ const LIMITS = {
    */
   memberDailyBytes: 3 * 1024 * MIB,
   dailyBytes: 3 * 1024 * MIB,
+  /**
+   * Most of one torrent a member gets from this relay in a day; 0 for no such limit. With it
+   * (RELAY_STARTER_MB), the relay is a torrent's start and no more: Torflix bridges carry the
+   * rest. Counted in this copy's memory, so near enough, not exact.
+   */
+  starterBytes: 0,
   ticketMs: 12 * 3600_000,
   /**
    * How often the database is asked about a member: after this long or this many bytes,
@@ -134,8 +150,13 @@ export function createRelay({ origins = [], limits = {}, makeClient = null, stor
     let ledger = ledgers.get(address);
     if (!ledger || ledger.day !== day()) {
       if (ledgers.size > 5000) ledgers.clear();
-      ledger = { day: day(), syncedAt: -Infinity, pending: 0, used: 0, usedByAll: 0, banned: false, blocked: new Map() };
+      ledger = { day: day(), syncedAt: -Infinity, pending: 0, used: 0, usedByAll: 0, banned: false, blocked: new Map(), ofTorrent: new Map() };
       ledgers.set(address, ledger);
+    }
+    if (lim.starterBytes > 0) {
+      const had = ledger.ofTorrent.get(hash) ?? 0;
+      if (had + bytes > lim.starterBytes) throw new RelayError(429, 'starter');
+      ledger.ofTorrent.set(hash, had + bytes);
     }
     ledger.pending += bytes;
     if (now() - ledger.syncedAt >= lim.syncMs || ledger.pending >= lim.syncBytes || !ledger.blocked.has(hash)) {
@@ -182,8 +203,12 @@ export function createRelay({ origins = [], limits = {}, makeClient = null, stor
         heldBytes += buf.length;
       }
       this.pieces.set(index, buf);
+      // The oldest piece no reader is about to ask for goes first: one inside what is fetched
+      // ahead would be fetched again at once, pushing out another.
       while (heldBytes > lim.heldBytes && held.length > 1) {
-        const old = held.shift();
+        const at = held.findIndex((h) => !(h.store.torrent.relayWindows ?? []).some((w) => h.index >= w.from && h.index <= w.to));
+        if (at < 0) break;
+        const [old] = held.splice(at, 1);
         heldBytes -= old.bytes;
         if (old.store.pieces.delete(old.index)) old.store.torrent._markUnverified?.(old.index);
       }
@@ -267,6 +292,58 @@ export function createRelay({ origins = [], limits = {}, makeClient = null, stor
     return entry;
   };
 
+  /**
+   * Keeps the swarm sending what a reader will ask next. A reader is a run of requests going
+   * forward through a torrent; behind each, `aheadBytes` stay selected, so the relay never
+   * stops being interested between two requests (peers give their upload slots to those who
+   * stay interested) and the next piece is usually held when it is asked for. A request far
+   * from every reader (a seek, another viewer) starts a reader of its own; the least recently
+   * used goes past `readers`.
+   */
+  const ahead = (torrent, first, last, bytes = lim.aheadBytes, priority = 5) => {
+    const windows = (torrent.relayWindows ??= []);
+    // Everything fetched ahead, for every reader of every torrent, fits in what may be held.
+    const readersNow = [...open.values()].reduce((n, e) => n + (e.torrent.relayWindows?.length ?? 0), 0);
+    const span = Math.max(1, Math.ceil(Math.min(bytes, lim.heldBytes / Math.max(1, readersNow + 1)) / torrent.pieceLength));
+    const count = torrent.pieces?.length ?? Math.ceil(Math.max(...torrent.files.map((f) => f.offset + f.length)) / torrent.pieceLength);
+    const to = Math.min(count - 1, last + span);
+    // The reader this request carries on: the one it is inside or just past, else one it is just before.
+    const near = windows.filter((x) => first >= x.from - 1 && first <= x.to + 1);
+    let w = near.filter((x) => first >= x.from).sort((a, b) => b.from - a.from)[0] ?? near[0];
+    if (w && w.from === first && w.to === to) return void (w.usedAt = Date.now());
+    const gone = [];
+    if (w) gone.push([w.from, w.to]);
+    else {
+      w = {};
+      windows.push(w);
+      while (windows.length > lim.readers) {
+        const old = windows.reduce((a, x) => (x !== w && x.usedAt < a.usedAt ? x : a), windows.find((x) => x !== w));
+        gone.push([old.from, old.to]);
+        windows.splice(windows.indexOf(old), 1);
+      }
+    }
+    Object.assign(w, { from: first, to, priority, usedAt: Date.now() });
+    // Readers may overlap, and letting go of a range lets go of it for all of them: what
+    // every reader still wants is selected again.
+    for (const [from, end] of gone) torrent.deselect(from, end);
+    for (const x of windows) torrent.select(x.from, x.to, x.priority);
+  };
+
+  /**
+   * A tab that asks for a torrent's details plays it next, nearly always its largest file:
+   * the start of that file is fetched before it is asked for, and its end, where MP4 and MKV
+   * keep the index a player reads first.
+   */
+  const warm = (torrent) => {
+    if (torrent.relayWindows || torrent.files.length === 0) return;
+    const file = torrent.files.reduce((a, f) => (f.length > a.length ? f : a));
+    const first = Math.floor(file.offset / torrent.pieceLength);
+    const end = Math.floor((file.offset + file.length - 1) / torrent.pieceLength);
+    const tail = Math.max(first, end - Math.ceil(lim.warmTailBytes / torrent.pieceLength));
+    ahead(torrent, tail, end, 0, 6);
+    ahead(torrent, first, first, lim.warmBytes);
+  };
+
   /** Bytes `start`..`end` (inclusive, counted over the whole torrent), fetched from the swarm if not held. */
   const read = async (torrent, start, end) => {
     const first = Math.floor(start / torrent.pieceLength);
@@ -275,18 +352,16 @@ export function createRelay({ origins = [], limits = {}, makeClient = null, stor
       for (let i = first; i <= last; i++) if (!torrent.bitfield.get(i)) return true;
       return false;
     };
+    ahead(torrent, first, last);
     if (missing()) {
-      torrent.select(first, last, 5);
+      // What is waited for goes before what is fetched ahead.
+      torrent.select(first, last, 9);
       torrent.critical(first, last);
       const until = Date.now() + lim.piecesMs;
-      try {
-        while (missing()) {
-          if (torrent.destroyed) throw new RelayError(503, 'closed');
-          if (Date.now() > until) throw new RelayError(504, torrent.numPeers === 0 ? 'noPeers' : 'slow');
-          await new Promise((r) => setTimeout(r, 50));
-        }
-      } finally {
-        if (!torrent.destroyed) torrent.deselect(first, last);
+      while (missing()) {
+        if (torrent.destroyed) throw new RelayError(503, 'closed');
+        if (Date.now() > until) throw new RelayError(504, torrent.numPeers === 0 ? 'noPeers' : 'slow');
+        await new Promise((r) => setTimeout(r, 15));
       }
     }
     const parts = [];
@@ -362,6 +437,7 @@ export function createRelay({ origins = [], limits = {}, makeClient = null, stor
         entry = torrentOf(head.slice(0, 40));
         entry.busy += 1;
         const torrent = await entry.ready;
+        warm(torrent);
         return { status: 200, headers: { ...cors, 'Content-Type': 'application/x-bittorrent', 'Cache-Control': 'no-store' }, body: Buffer.from(torrent.torrentFile) };
       }
       if (slash !== 40 || !HASH.test(head)) return json(404, { error: 'unknownPath' });
