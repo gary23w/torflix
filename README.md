@@ -299,6 +299,8 @@ Torflix has no telemetry. Its traffic is:
 - Poster images load from `static.tvmaze.com` and `*.wikimedia.org`; those two are the only
   hosts the window may load from besides itself and the loopback stream server. Information
   can be turned off in Settings → Browse.
+- Wide artwork can come from MetaHub using the title’s IMDb ID. Settings → Browse controls
+  artwork lookups.
 - On a TV, this repository's latest release on GitHub, once per start, for updates.
 - With Share to TVs on, the players on the local network: it answers their searches (SSDP,
   UDP 1900) and serves its folders and videos to them on port 8327, to their addresses only.

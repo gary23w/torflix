@@ -10,6 +10,7 @@
 // remote's focus would leave it on nothing (see lib/tv.js).
 
 import { h, icon, ICONS, replace } from '../lib/dom.js';
+import { BannerArt } from '../lib/banner-art.js';
 import { toast } from '../lib/toast.js';
 import { titleKey } from '../../shared/release.js';
 import { formatTime, plural } from '../../shared/format.js';
@@ -26,13 +27,14 @@ const SUMMARY_CHARS = 160;
 const genreKey = (g) => String(g ?? '').toLowerCase().replace(/[^a-z]/g, '');
 
 export class TitleView {
-  constructor(root, { api, onPlay, onSearch, onOpenTitle, browseTitles, onError }) {
+  constructor(root, { api, onPlay, onSearch, onOpenTitle, browseTitles, fetchArtwork, onError }) {
     this.root = root;
     this.api = api;
     this.onPlay = onPlay;
     this.onSearch = onSearch;
     this.onOpenTitle = onOpenTitle;
     this.browseTitles = browseTitles;
+    this.art = new BannerArt('title-backdrop', fetchArtwork);
     this.onError = onError;
     /** The title on the page, with what is known of it (see `show`). */
     this.page = null;
@@ -45,6 +47,7 @@ export class TitleView {
    */
   async show(entry, seed = null) {
     if (this.page?.entryKey === entry.key) {
+      this.art.retry();
       // Back to the same title (from the player, say): only what was watched may have changed.
       this.#refresh();
       return;
@@ -176,7 +179,7 @@ export class TitleView {
   #skeleton(p, entry) {
     const e = {};
     p.els = e;
-    e.backdrop = h('div.title-backdrop');
+    this.art.set(null);
     e.poster = h('div.title-poster');
     e.eyebrow = h('p.eyebrow');
     e.name = h('h1.title-name', null, entry.title ?? '');
@@ -209,7 +212,7 @@ export class TitleView {
       h(
         'div.title-page',
         null,
-        e.backdrop,
+        this.art.element,
         h('div.title-scrim'),
         h(
           'div.title-main',
@@ -232,9 +235,7 @@ export class TitleView {
     const info = p.info;
     const req = p.req;
     const kind = info?.kind ?? req?.kind ?? 'movie';
-    const backdrop = info?.backdrop ?? info?.image ?? info?.poster ?? null;
-    e.backdrop.style.backgroundImage = backdrop ? `url("${backdrop.replace(/["\\]/g, '')}")` : '';
-    e.backdrop.classList.toggle('poster-only', !info?.backdrop);
+    this.art.set(info);
     const title = info?.title ?? req?.title ?? '';
     if (info?.poster) {
       if (e.poster.querySelector('img')?.getAttribute('src') !== info.poster) replace(e.poster, h('img', { src: info.poster, alt: '' }));

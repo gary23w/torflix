@@ -83,6 +83,7 @@ const searchFor = (query) => {
 };
 const browseView = new BrowseView(views.browse, {
   api,
+  fetchArtwork: () => settings().browse.fetchInfo !== false,
   onPlay: (tor) => playSource(torrentSpec(tor)),
   onOpenTitle: (t) => openTitle(t, 'browse'),
   onSearch: searchFor,
@@ -91,6 +92,7 @@ const browseView = new BrowseView(views.browse, {
 
 const titleView = new TitleView(views.title, {
   api,
+  fetchArtwork: () => settings().browse.fetchInfo !== false,
   onPlay: (spec, start) => playSource(spec, start),
   onSearch: searchFor,
   onOpenTitle: (t) => openTitle(t, 'title'),
