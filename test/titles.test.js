@@ -12,9 +12,13 @@ import { episodeOf, episodeFile, episodeTag } from '../src/shared/episodes.js';
 import { Titles, progressFor, episodeChoice, identityOf } from '../src/main/titles.js';
 import { cardMeta, groupResults } from '../src/main/browse.js';
 import { otherCopies } from '../src/shared/copies.js';
-import { Library } from '../src/main/library.js';
+import { Library, emptyQueue } from '../src/main/library.js';
+import { fromKnaben } from '../src/main/indexers.js';
+import { SearchService } from '../src/main/search.js';
+import { makeItem, torrentSpec } from '../src/renderer/lib/queue.js';
 import { Streams } from '../src/main/streams.js';
 import { createCommands } from '../src/main/commands.js';
+import { OfflineDownloads } from '../src/main/offline-downloads.js';
 import { titleActions, nextEpisode } from '../src/renderer/lib/title-actions.js';
 import { same } from '../src/renderer/lib/nav.js';
 import { continueWatching } from '../src/renderer/views/browse.js';
@@ -40,6 +44,31 @@ test('a multi-season root uses the nearest explicit season and never infers seas
   assert.equal(episodeOf('Show/Season 1/1920 x 1080.mkv'), null);
   assert.deepEqual(episodeOf('Show/Season 1/1001 - Finale.mkv'), { season: 1, episode: 1001 });
   assert.deepEqual(episodeOf('Show S01-S03/Season 2/Show S03E04.mkv'), { season: 3, episode: 4 });
+});
+
+test('season and episode download commands select the correct numbered files inside a multi-season root', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'torflix-pack-folders-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const hash = 'c'.repeat(40), source = 'magnet:?xt=urn:btih:' + hash;
+  const files = [video(0, 'Fixture S01-S03/Season 1/01 - One.mkv', 100),
+    video(1, 'Fixture S01-S03/Season 2/01 - Two.mkv', 300), video(2, 'Fixture S01-S03/Season 2/02 - Three.mkv', 200)];
+  const pack = { infoHash: hash, torrent: { name: 'Fixture S01-S03' } };
+  const engine = { add: async () => pack, byInfoHash: () => null, files: () => files, magnetOf: () => source };
+  const offline = new OfflineDownloads({ dataDir: dir, downloadDir: dir, engine, preloader: { claim() {} }, freeBytes: () => 1e9 });
+  const series = { key: 'tv:fixture:2022', title: 'Fixture', kind: 'tv', year: 2022, tvmazeId: 22 };
+  const commands = createCommands({ settings: { settings: { storage: { offlineRetention: 'permanent' } } }, offline,
+    titles: { findCopies: async () => ({ torrents: [{ link: source, infoHash: hash, season: null, episode: null }] }) } }, {});
+  for (const season of [1, 2]) {
+    assert.deepEqual(await commands.downloadOffline({ seasonRequest: { series, season, episodes: [{ number: 1 }] } }), { added: 1, missing: [] });
+  }
+  const pick = { season: 2, episode: 2 };
+  await commands.downloadOffline({ source, infoHash: hash, pick, episode: { ...pick, series: series.title, seriesKey: series.key, year: 2022, tvmazeId: 22 } });
+  assert.deepEqual(offline.items.map((it) => [it.episode.season, it.episode.episode, it.fileIndex]), [[1, 1, 0], [2, 1, 1], [2, 2, 2]]);
+  assert.deepEqual(offline.items.map((it) => [it.episode.year, it.episode.tvmazeId]), [[2022, 22], [2022, 22], [2022, 22]]);
+  const reloaded = new OfflineDownloads({ dataDir: dir, downloadDir: dir, engine });
+  assert.ok(reloaded.items.every((row) => row.episode.tvmazeId === 22 && row.episode.year === 2022));
+  assert.deepEqual(await commands.downloadOffline({ seasonRequest: { series: { ...series, key: 'tvmaze:22' }, season: 1, episodes: [{ number: 1 }] } }),
+    { added: 0, missing: [] }, 'the same episode is already saved under its ranked card key');
 });
 
 test('dated TV remakes keep their own copies, watch records and fallback candidates', async () => {
@@ -119,6 +148,30 @@ test('a season-folder episode resumes on its series page and Continue watching a
   assert.deepEqual(continueWatching(restored.list()).map((card) => [card.key, card.note]), [[req.key, 'S2 E3 · 13:30 left']]);
 });
 
+test('a long magnet accepted by Search keeps its trackers when the queue reopens', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'torflix-queue-link-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const hash = 'b'.repeat(40);
+  const magnet = 'magnet:?xt=urn:btih:' + hash + Array.from({ length: 45 }, (_, i) => '&tr=' +
+    encodeURIComponent(`https://tracker${i}.fixture.invalid/public/announce`)).join('');
+  const result = fromKnaben({ title: 'Fixture Film 2026 1080p', hash, magnetUrl: magnet, categoryId: [3000000], seeders: 100 });
+  const search = new SearchService({ sources: [{ id: 'fixture', host: 'fixture', name: 'Fixture', search: async () => [result] }] });
+  const item = makeItem(torrentSpec((await search.quick('Fixture Film')).results[0]));
+  const library = new Library(dir);
+  assert.ok(magnet.length > 2048);
+  library.saveQueue({ ...emptyQueue(), items: [item] });
+  assert.equal(new Library(dir).loadQueue().items[0].source, magnet);
+  const options = {
+    dataDir: dir, downloadDir: dir, preloader: { claim() {} }, freeBytes: () => 2e9,
+    engine: {
+      add: async () => ({ infoHash: hash, torrent: { name: 'Fixture Film' } }),
+      byInfoHash: () => null, files: () => [video(0, 'Fixture Film.mp4', 40)], magnetOf: () => magnet,
+    },
+  };
+  await new OfflineDownloads(options).add(item);
+  assert.equal(new OfflineDownloads(options).items[0].source, magnet);
+});
+
 test('an episode is found in a pack however its files are named', () => {
   assert.deepEqual(episodeOf('Show.S01E03.1080p.mkv'), { season: 1, episode: 3 });
   assert.deepEqual(episodeOf('Show 1x03 Title.mkv'), { season: 1, episode: 3 });
@@ -194,7 +247,35 @@ test('Continue watching: one card per title, the series at its last episode, onl
 test('Browse cards carry a short version of the information', () => {
   const card = cardMeta({ v: 1, kind: 'tv', title: 'Show', overview: 'x'.repeat(2000), poster: 'p', genres: ['a', 'b', 'c', 'd', 'e'], cast: [{ name: 'n' }], seasons: [{ number: 1 }] });
   assert.equal(card.overview.length, 400);
-  assert.equal(card.genres.length, 4);
+  assert.deepEqual(card.genres, ['a', 'b', 'c', 'd']);
   assert.equal('cast' in card || 'seasons' in card, false, 'a title page asks for the rest');
   assert.equal(cardMeta(null), null);
+});
+
+
+test('season gaps try known individual copies and then look up alternatives even behind the title copy limit', async () => {
+  const req = { key: 'tv:show', kind: 'tv', title: 'Show', year: null };
+  const copy = (id, season, episode, seeders) => ({
+    key: id, link: 'magnet:' + id, season, episode, seeders, quality: { kind: 'video', playable: 'yes' },
+  });
+  const known = [
+    copy('known', 1, 3, 1000),
+    ...Array.from({ length: 60 }, (_, number) => copy('other-' + number, 2, number, 100)),
+  ];
+  const fresh = { ...copy('fresh', 1, 3, 1), title: 'Show.S01E03.720p.WEBRip.x264-Fixture' };
+  const searched = [];
+  const titles = new Titles({
+    browse: { titles: new Map([[req.key, { torrents: known }]]) },
+    library: { list: () => [] },
+    search: { quick: async (query) => {
+      searched.push(query);
+      return { results: [fresh] };
+    } },
+  });
+  const choices = titles.episodeDownloadCopies(req, 1, 3);
+  assert.equal((await choices.next()).value.source, 'magnet:known');
+  assert.deepEqual(searched, []);
+  assert.equal((await choices.next()).value.source, 'magnet:fresh');
+  assert.deepEqual(searched, ['Show S01E03']);
+  assert.equal((await choices.next()).done, true);
 });

@@ -20,6 +20,7 @@ import { Metadata } from './metadata.js';
 import { Browse } from './browse.js';
 import { Titles } from './titles.js';
 import { Downloads } from './downloads.js';
+import { OfflineDownloads } from './offline-downloads.js';
 import { Cache, legacyCacheHashes, managedCacheDir } from './cache.js';
 import { MediaTools } from './media-tools.js';
 import { ShareServer } from './share.js';
@@ -65,8 +66,8 @@ async function openDownloadStorage(dataDir, savedDir, { recoverFolder, desktop, 
  * @param {(folder: string, reason: string) => Promise<string|null>} [opts.recoverFolder] retry, choose another folder, or quit before starting services
  * @param {object} [opts.share] for sharing to TVs (share.js): `deviceName`, `iconPath`, `onMulticast`
  */
-export async function createCore({ dataDir, defaultDownloadDir, send, version = '0', platform = null, share: shareOpts = {}, recoverFolder }) {
-  const settings = new SettingsStore(dataDir, defaultDownloadDir);
+export async function createCore({ dataDir, defaultDownloadDir, send, version = '0', platform = null, share: shareOpts = {}, recoverFolder, fallbackDownloadVolume = false }) {
+  const settings = new SettingsStore(dataDir, defaultDownloadDir, { managedVolume: platform === 'android-tv' });
   const savedDir = settings.activeDownloadDir;
   const storage = await openDownloadStorage(dataDir, savedDir, {
     recoverFolder, desktop: platform === 'desktop', chosenFolder: settings.settings.storage.downloadDir !== null,
@@ -75,7 +76,8 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   if (!storage) return null;
   const { downloadDir, cacheDir } = storage;
   const changedLocation = path.relative(savedDir, downloadDir) !== '';
-  const legacyHashes = await legacyCacheHashes(dataDir, downloadDir, cacheDir, savedDir);
+  // A fallback drive cannot establish ownership of the original volume's flat files.
+  const legacyHashes = fallbackDownloadVolume ? new Set() : await legacyCacheHashes(dataDir, downloadDir, cacheDir, savedDir);
   const library = new Library(dataDir);
   // Saved metadata makes reopening independent of peers. Disk pieces are checked on reopen.
   const resume = new ResumeStore(path.join(dataDir, 'resume'));
@@ -96,23 +98,31 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   const prefetch = new Prefetch({ engine });
   const metadata = new Metadata({ dataDir, settings, version, platform });
   const browse = new Browse({ dataDir, search, metadata, settings });
+  const offline = new OfflineDownloads({ dataDir, downloadDir, legacyDownloadDir: savedDir, engine, preloader, settings, library,
+    holdUnscoped: fallbackDownloadVolume });
   if (changedLocation) {
     settings.update({ storage: { downloadDir: path.relative(downloadDir, defaultDownloadDir) === '' ? null : downloadDir } });
     settings.activeDownloadDir = downloadDir;
     settings.restartRequired.delete('storage.downloadDir');
   }
-  engine.keepPreviewStorage = (entry) =>
+  const retainedMetadata = new Set([
+    ...legacyHashes,
+    ...offline.items.map((item) => item.infoHash),
+    ...offline.otherRoots.map((item) => item.infoHash),
+  ]);
+  engine.keepPreviewStorage = (entry) => offline.items.some((item) => item.infoHash === entry.infoHash) ||
     library.queue.items.some((item) => item.infoHash === entry.infoHash || item.source === entry.source) || library.watched(entry.infoHash);
-  resume.prune(undefined, legacyHashes).catch(() => {});
-  const downloads = new Downloads({ engine, library, streams, settings });
+  if (!fallbackDownloadVolume) resume.prune(undefined, retainedMetadata).catch(() => {});
+  const downloads = new Downloads({ engine, library, streams, settings, offline });
   const titles = new Titles({ browse, metadata, search, library });
-  const cache = new Cache({ managedDir: cacheDir, engine, library, settings });
+  const cache = new Cache({ managedDir: cacheDir, engine, library, settings, offline });
   const share = new ShareServer({ dataDir, settings, library, browse, titles, streams, version, ...shareOpts });
   await Promise.all([engine.start(), server.listen()]);
   // Sharing to TVs starts in the background; Settings turns it on and off.
   share.apply();
 
   search.setSink((searchId, progress) => send('search-progress', { searchId, progress }));
+  library.on('expired-playback-row', (id) => send('expired-playback-row', id));
   library.on('library-changed', () => send('library-changed', null));
   preloader.on('status', (status) => send('preload-status', status));
   prefetch.on('thumbnail', (payload) => send('thumbnail', payload));
@@ -131,7 +141,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   });
   share.on('status', () => share.status().then((status) => send('share-status', status)));
 
-  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, dataDir, downloadDir, browse, titles, metadata, media, share };
+  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, dataDir, downloadDir, browse, titles, metadata, media, share, offline };
 
   ctx.startBackground = () => {
     downloads.start();
@@ -161,6 +171,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
         await releaseNative();
         await settings.flush();
         await library.flush();
+        await offline.flush();
         await metadata.flush();
         await browse.flush();
       })(),

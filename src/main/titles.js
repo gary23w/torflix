@@ -6,19 +6,19 @@
 // searching the index for "Title S01E03".
 
 import { parseRelease, seriesYearMatches, titleKey } from '../shared/release.js';
+import { matchesAudioLanguage } from '../shared/languages.js';
 import { watchedRelease } from '../shared/copies.js';
 import { pickable, watchScore } from '../shared/quality.js';
 import { episodeTag } from '../shared/episodes.js';
 import { editionMeta, hasSeasonYear, tvmazeIdOf } from '../shared/meta/tvmaze.js';
 import { groupResults, bestScore } from './browse.js';
+import { fileKey, resumePosition } from '../shared/watch.js';
 
 const MOVIES = [2000];
 const SERIES = [5000];
 /** Copies a title page keeps (a series has many episodes and packs). */
 const COPIES_PER_TITLE = 60;
 const COPIES_TTL_MS = 10 * 60 * 1000;
-/** Positions within this of either end are not offered to resume (as the library decides). */
-const RESUME_MARGIN_SECS = 10;
 
 /** A title page's identity: its kind, the key of its title, and (films) its year. */
 export function identityOf(req) {
@@ -27,8 +27,10 @@ export function identityOf(req) {
     tvmazeId: kind === 'tv' ? tvmazeIdOf(req) : null };
 }
 
-const resumable = (it) =>
-  !it.completed && it.positionSecs >= RESUME_MARGIN_SECS && (it.durationSecs === null || it.positionSecs <= it.durationSecs - RESUME_MARGIN_SECS) ? it.positionSecs : null;
+function activityTime(item) {
+  return item.completed || resumePosition(item) !== null || item.watchTimeSecs > 0
+    ? item.syncedAt ?? ((item.lastPlayedAtSecs ?? item.updatedAtSecs ?? 0) * 1000) : -1;
+}
 
 /**
  * What of a title the library has, most recent first: for a film, the file last opened (with
@@ -36,11 +38,12 @@ const resumable = (it) =>
  * per episode (`episodes['S1E3']`) and the episode last opened (`last`). Items are matched by
  * their file's name, else their torrent's, however a copy spells the title.
  */
-export function progressFor(items, want, knownYears = []) {
+export function progressFor(items, want, knownYears = [], resumeFile = null, resumeEpisode = null) {
   const out = { resume: null, watched: false, episodes: {}, last: null };
-  const matches = items.map((it) => [it, watchedRelease(it)]).filter(([, id]) => id &&
+  const matches = items.map((it) => [it, it.watchRelease ?? watchedRelease(it)]).filter(([, id]) => id &&
     (titleKey(id.title) === want.key || (want.tvmazeId && want.tvmazeId === tvmazeIdOf(id))));
   const years = new Set([...knownYears, want.year, ...matches.filter(([, id]) => id.kind === 'tv').map(([, id]) => id.year)].filter(Number.isInteger));
+  matches.sort(([a], [b]) => activityTime(b) - activityTime(a));
   for (const [it, id] of matches) {
     const entry = {
       source: it.source,
@@ -52,20 +55,27 @@ export function progressFor(items, want, knownYears = []) {
       positionSecs: it.positionSecs,
       durationSecs: it.durationSecs,
       completed: it.completed === true,
-      resumeSecs: resumable(it),
+      resumeSecs: resumePosition(it),
+      ...(it.canReopen === false && { canReopen: false }),
+      ...(it.offlineOnly === true && { offlineOnly: true }),
     };
+    const preferredFile = resumeFile && it.infoHash && entry.resumeSecs && fileKey(it) === resumeFile;
     if (want.kind === 'movie') {
       if (id.kind === 'tv' || (want.year && id.year && Math.abs(want.year - id.year) > 1)) continue;
-      out.resume ??= entry;
+      if (!out.resume || preferredFile) out.resume = entry;
       out.watched ||= entry.completed;
     } else {
       if (id.kind !== 'tv' || id.season === null || id.episode === null) continue;
       const tvmazeId = tvmazeIdOf(id);
       if (want.tvmazeId && tvmazeId ? want.tvmazeId !== tvmazeId : !seriesYearMatches(want.year, id.year, years)) continue;
       const k = `S${id.season}E${id.episode}`;
-      out.episodes[k] ??= { ...entry, season: id.season, episode: id.episode };
-      out.last ??= out.episodes[k];
+      if (!out.episodes[k] || preferredFile) out.episodes[k] = { ...entry, season: id.season, episode: id.episode };
+      if (!out.last || preferredFile) out.last = out.episodes[k];
     }
+  }
+  if (resumeEpisode) {
+    const wanted = out.episodes[`S${resumeEpisode.season}E${resumeEpisode.episode}`];
+    if (wanted?.resumeSecs) out.last = wanted;
   }
   return out;
 }
@@ -111,7 +121,7 @@ export class Titles {
 
   #known(key) {
     const c = this.copies.get(key);
-    return c && Date.now() - c.at < COPIES_TTL_MS ? c.torrents : [];
+    return c && c.scope === this.search?.providerScope && Date.now() - c.at < COPIES_TTL_MS ? c.torrents : [];
   }
 
   #edition(req) {
@@ -127,7 +137,7 @@ export class Titles {
     if (req.kind !== 'tv') return new Set();
     const key = titleKey(req.title);
     const cached = this.copies.get(req.key);
-    const known = cached && Date.now() - cached.at < COPIES_TTL_MS ? cached.years : [];
+    const known = cached && cached.scope === this.search?.providerScope && Date.now() - cached.at < COPIES_TTL_MS ? cached.years : [];
     const years = new Set(known);
     if (Number.isInteger(req.year)) years.add(req.year);
     for (const t of this.browse.titles.values()) {
@@ -142,14 +152,30 @@ export class Titles {
 
   #torrents(req) {
     const copies = [...(this.browse.titles.get(req.key)?.torrents ?? []), ...this.#known(req.key)];
-    return mergeTorrents(forEdition(req, copies, this.#seriesYears(req, copies)));
+    const eligible = forEdition(req, copies, this.#seriesYears(req, copies))
+      .filter((copy) => matchesAudioLanguage(copy, this.search?.audioLanguage));
+    return mergeTorrents(eligible);
+  }
+
+  #progress(req, torrents) {
+    const progress = progressFor(this.library.list(), identityOf(req), this.#seriesYears(req), req.resumeFile, req.resumeEpisode);
+    const language = this.search?.audioLanguage;
+    if (!language) return progress;
+    const eligible = new Set((torrents ?? this.#torrents(req)).map((copy) => copy.infoHash?.toLowerCase()).filter(Boolean));
+    for (const item of new Set([progress.resume, progress.last, ...Object.values(progress.episodes)])) {
+      if (item && !eligible.has(item.infoHash?.toLowerCase()) && !matchesAudioLanguage(item, language) &&
+          !matchesAudioLanguage({ title: item.torrentName }, language)) item.canReopen = false;
+    }
+    return progress;
   }
 
   #remember(req, fresh) {
     const years = this.#seriesYears(req, fresh);
-    const matches = forEdition(req, fresh, years);
-    const torrents = mergeTorrents(forEdition(req, this.#known(req.key), years), matches);
-    this.copies.set(req.key, { at: Date.now(), torrents, years });
+    const audioLanguage = this.search?.audioLanguage;
+    const matches = forEdition(req, fresh, years).filter((copy) => matchesAudioLanguage(copy, audioLanguage));
+    const known = forEdition(req, this.#known(req.key), years).filter((copy) => matchesAudioLanguage(copy, audioLanguage));
+    const torrents = mergeTorrents(known, matches);
+    this.copies.set(req.key, { at: Date.now(), scope: this.search?.providerScope, torrents, years });
     return mergeTorrents(matches);
   }
 
@@ -167,7 +193,7 @@ export class Titles {
       torrents,
       best: torrents.reduce((best, x) => (best && bestScore(best) >= bestScore(x) ? best : x), null),
       info: editionMeta(req, this.metadata.peek(req)) ?? editionMeta(req, t?.meta),
-      progress: progressFor(this.library.list(), identityOf(req), this.#seriesYears(req)),
+      progress: this.#progress(req, torrents),
     };
   }
 
@@ -215,11 +241,28 @@ export class Titles {
     return choice ? this.#episodeSpec(choice.torrent, choice) : null;
   }
 
+  /** Independent copies for a season gap. Known copies come before another index request. */
+  async *episodeDownloadCopies(req, season, episode) {
+    const watched = this.#episodeHistory(req, season, episode);
+    if (watched) yield watched;
+    const seen = new Set();
+    const matches = (copies) => rank(copies.filter((t) => t.season === season && t.episode === episode && t.link));
+    for (const t of matches(this.#torrents(req))) {
+      seen.add(t.infoHash ?? t.link);
+      yield this.#episodeSpec(t);
+    }
+    const fresh = await this.#searchEpisode(req, season, episode);
+    for (const t of matches(fresh)) {
+      if (seen.has(t.infoHash ?? t.link)) continue;
+      yield this.#episodeSpec(t);
+    }
+  }
+
   #episodeHistory(req, season, episode) {
-    const watched = progressFor(this.library.list(), identityOf(this.#edition(req)), this.#seriesYears(req)).episodes[`S${season}E${episode}`];
-    if (!watched?.source) return null;
-    const { source, infoHash, fileIndex, title, torrentName, sizeBytes } = watched;
-    return { source, infoHash, fileIndex, title, torrentName, sizeBytes, pick: null, via: 'library' };
+    const watched = this.#progress(this.#edition(req)).episodes[`S${season}E${episode}`];
+    if (!watched?.source || watched.canReopen === false) return null;
+    const { source, infoHash, fileIndex, title, torrentName, sizeBytes, offlineOnly } = watched;
+    return { source, infoHash, fileIndex, title, torrentName, sizeBytes, pick: null, via: 'library', ...(offlineOnly && { offlineOnly }) };
   }
 
   #episodeSpec(t, { pick = null, via = 'episode' } = {}) {

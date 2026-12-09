@@ -3,6 +3,8 @@
 // Episodes inside season packs: which file of a torrent is S01E03. Pure functions.
 
 import { fileName, isExtra } from './files.js';
+import { tvmazeIdOf } from './meta/tvmaze.js';
+import { titleKey } from './release.js';
 
 const SXXEYY = /(?:^|[^a-z0-9])s(\d{1,3})[ ._-]?e(\d{1,4})(?![0-9])/i;
 const NXNN = /(?:^|[^a-z0-9])(\d{1,2}|1\d{2})x(\d{2,4})(?![0-9])/i;
@@ -56,6 +58,25 @@ export function episodeFile(files, season, episode) {
 
 /** "S1 E3", as the pages show an episode. */
 export const episodeLabel = (season, episode) => `S${season} E${episode}`;
+
+function seriesYear(episode) {
+  if (Number.isInteger(episode.year)) return episode.year;
+  const datedKey = /^tv:.+:(\d{4})$/.exec(episode.seriesKey);
+  return datedKey ? Number(datedKey[1]) : null;
+}
+
+export function sameSeries(a, b) {
+  const first = tvmazeIdOf(a), second = tvmazeIdOf(b);
+  if (first && second) return first === second;
+  const firstYear = seriesYear(a), secondYear = seriesYear(b);
+  return (a.seriesKey === b.seriesKey || titleKey(a.series) === titleKey(b.series)) &&
+    (firstYear === null || secondYear === null || firstYear === secondYear);
+}
+
+export function airedEpisodes(episodes, date = new Date()) {
+  const today = [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((part) => String(part).padStart(2, '0')).join('-');
+  return episodes.filter((ep) => !ep.airdate || ep.airdate <= today);
+}
 
 /** "S01E03", as releases name one (and as the index is searched for one). */
 export const episodeTag = (season, episode) => `S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`;

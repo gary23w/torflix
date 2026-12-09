@@ -1,14 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //
-// Background downloads of the queue, when turned on in Settings (off by default: then only the
-// video being watched downloads). Once a second: rank the queued items, decide which may
-// download (the user's limit, and whether playback needs the connection), add torrents four
-// at a time, select or deselect their files, keep seeding what finished until the ratio or
-// time target when sharing is on, quiet every torrent nothing needs, and take a snapshot the
-// queue rows show.
+// Schedule files explicitly requested for offline use. Playback and playlist rows can report
+// progress from the same torrent, but only the offline catalogue authorises a full-file selection.
 
 import { playTarget } from '../shared/files.js';
-import { addFocus, bufferedAfter, downloadedOf, focusPieces, isComplete, removeFocus, startable } from './pieces.js';
+import { addFocus, downloadedOf, focusPieces, isComplete, isVerifiedFile, playbackBuffer, removeFocus, startable } from './pieces.js';
 
 const TICK_MS = 1000;
 /** Torrents whose metadata may be pending at once. */
@@ -32,11 +28,14 @@ const STARTUP_HOLD_MS = 60_000;
 const STARTABLE_PRIORITY = 0.5;
 
 export class Downloads {
-  constructor({ engine, library, streams, settings }) {
+  constructor({ engine, library, streams, settings, offline = null }) {
     this.engine = engine;
     this.library = library;
     this.streams = streams;
     this.settings = settings;
+    this.offline = offline;
+    this.offlineSnapshot = new Map();
+    this.offlineSaved = new Map();
     this.timer = null;
     this.snapshot = { items: [], link: this.#emptyLink() };
     /** Torrents being added, by group key. */
@@ -44,8 +43,7 @@ export class Downloads {
     /** Failed adds, by group key, with when to try again. */
     this.failed = new Map();
     this.peaks = [];
-    this.pressure = null;
-    this.seedingStarted = false;
+    this.nextIdleSpaceCheck = 0;
   }
 
   start() {
@@ -76,61 +74,41 @@ export class Downloads {
     return (item.infoHash && this.engine.byInfoHash(item.infoHash)) || this.engine.bySource(item.source) || null;
   }
 
-  /** The file a queue item names, if its torrent is known. */
-  fileOf(item, entry = this.entryOf(item)) {
+  /** Resolve the file and read its piece totals once per file for this polling pass. */
+  fileOf(item, entry = this.entryOf(item), fileLists = new Map()) {
     if (!entry?.ready) return null;
-    const files = this.engine.files(entry);
-    const target = item.fileIndex === null ? playTarget(files) : files.find((f) => f.index === item.fileIndex);
-    if (!target) return null;
-    return { summary: target, file: this.engine.file(entry, target.index) };
-  }
-
-  /** Items in download priority: after the current one first, then the rest, current last. */
-  ranked(queue) {
-    const items = queue.items;
-    const at = queue.current === null ? -1 : items.findIndex((i) => i.id === queue.current);
-    const after = at < 0 ? items : items.slice(at + 1);
-    const before = at < 0 ? [] : items.slice(0, at);
-    const current = at < 0 ? [] : [items[at]];
-    let ordered = [...after, ...before, ...current];
-    if (queue.order === 'fastest') {
-      // Fastest torrents first, each torrent's own files in queue order.
-      const groups = new Map();
-      for (const item of ordered) {
-        const key = Downloads.groupKey(item);
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(item);
-      }
-      const speed = (key) => {
-        const first = groups.get(key)[0];
-        const entry = this.entryOf(first);
-        return entry?.ready ? entry.torrent.downloadSpeed : -1;
-      };
-      const keys = [...groups.keys()];
-      const rankOf = new Map(keys.map((k, i) => [k, i]));
-      keys.sort((a, b) => speed(b) - speed(a) || rankOf.get(a) - rankOf.get(b));
-      ordered = keys.flatMap((k) => groups.get(k));
+    let list = fileLists.get(entry);
+    if (!list) {
+      const files = this.engine.files(entry);
+      list = { files, byIndex: new Map(files.map((summary) => [summary.index, { summary }])) };
+      fileLists.set(entry, list);
     }
-    return ordered;
+    if (item.fileIndex === null && list.defaultIndex === undefined) {
+      list.defaultIndex = playTarget(list.files)?.index ?? null;
+    }
+    const found = list.byIndex.get(item.fileIndex === null ? list.defaultIndex : item.fileIndex);
+    if (!found) return null;
+    if (!found.file) {
+      found.file = this.engine.file(entry, found.summary.index);
+      found.downloaded = downloadedOf(found.file);
+    }
+    return found;
   }
 
   /** How playback is doing: `starving`, `guarded`, or `relaxed`; null without a stream. */
   #pressure(stream) {
     if (!stream) return null;
-    const file = stream.file;
-    if (isComplete(file)) return 'relaxed';
     // Starting: everything the connection has goes to the video until its first frame.
     if (stream.firstFrameMs === null && Date.now() - stream.startedAt < STARTUP_HOLD_MS) return 'starving';
     const srv = this.streams.server.status(stream.id);
-    const buffered = bufferedAfter(file, srv?.positionBytes ?? 0);
-    if (stream.durationSecs && stream.durationSecs > 0) {
-      const secs = buffered / (file.length / stream.durationSecs);
-      if (secs < STARVING_SECS) return 'starving';
-      if (secs < RELAXED_SECS) return 'guarded';
+    const { bufferedBytes, bufferedSecs } = playbackBuffer(stream, srv);
+    if (bufferedSecs != null) {
+      if (bufferedSecs < STARVING_SECS) return 'starving';
+      if (bufferedSecs < RELAXED_SECS) return 'guarded';
       return 'relaxed';
     }
-    if (buffered < STARVING_BYTES) return 'starving';
-    if (buffered < RELAXED_BYTES) return 'guarded';
+    if (bufferedBytes < STARVING_BYTES) return 'starving';
+    if (bufferedBytes < RELAXED_BYTES) return 'guarded';
     return 'relaxed';
   }
 
@@ -140,45 +118,82 @@ export class Downloads {
     const stream = this.streams.active();
     const watchingEntry = stream?.entry ?? null;
     const watchingKey = watchingEntry?.infoHash ?? null;
-    const pressure = this.#pressure(stream);
-    this.pressure = pressure;
+    const networkPlayback = stream && !stream.paused && !stream.offlineOnly && !isComplete(stream.file);
+    const pressure = this.#pressure(networkPlayback ? stream : null);
     const maxActive = settings.bandwidth.maxDownloads > 0 ? settings.bandwidth.maxDownloads : null;
 
-    const ordered = this.ranked(queue);
+    const offlineItems = this.offline?.items ?? [];
+    const offlineRows = new Set(offlineItems);
+    let storageWait = null;
+    if (offlineItems.length) storageWait = this.offline.storageWaitReason();
+    else if (settings.storage?.cleanWatchedOnLowSpace && Date.now() >= this.nextIdleSpaceCheck) {
+      this.nextIdleSpaceCheck = Date.now() + 30_000;
+      this.offline?.storageWaitReason();
+    }
     const activeTorrents = new Set();
-    if (watchingKey) activeTorrents.add(watchingKey);
+    if (watchingKey && networkPlayback) activeTorrents.add(watchingKey);
     const decisions = new Map();
     const now = Date.now();
+    this.offline?.refreshSavedFiles?.(now);
 
-    for (const item of ordered) {
+    const fileLists = new Map();
+    const savedFiles = new Map(offlineItems.map((item) => [item.infoHash + ':' + item.fileIndex, item]));
+    const offlineHashes = new Set(offlineItems.map((item) => item.infoHash));
+    const unfinishedHashes = new Set();
+    for (const item of [...offlineItems, ...queue.items]) {
       const key = Downloads.groupKey(item);
+      const explicit = offlineRows.has(item);
       const entry = this.entryOf(item);
-      const found = this.fileOf(item, entry);
+      const found = this.fileOf(item, entry, fileLists);
       const file = found?.file ?? null;
+      const verifiedOffline = explicit && file && isVerifiedFile(file);
+      const failure = this.failed.get(key);
+      const backingOff = !entry && failure && now < failure.until;
       const isWatching = stream && entry === watchingEntry && found && found.summary.index === stream.fileIndex;
+      const hash = entry?.infoHash ?? item.infoHash;
+      const index = found?.summary.index ?? item.fileIndex;
+      const shared = savedFiles.get(hash + ':' + index);
+      const offlineFile = explicit ? item : shared;
+      const expiredFile = offlineFile && this.offline.isExpired?.(offlineFile, now);
+      const expired = expiredFile && (explicit || item.id === queue.current);
+      const saved = !entry && offlineFile && !expiredFile ? this.offline.savedFileStatus?.(offlineFile) : false;
+      const dormant = saved === true;
+      // A playlist row can also refer to an explicit download, including a default file
+      // whose index is only known when its torrent opens.
+      const storageHold = storageWait && (explicit || shared || (index == null && offlineHashes.has(hash)));
+      const watchingReady = isWatching && (!storageHold || verifiedOffline || file.done || isComplete(file, found.downloaded));
+      const alsoDownloading = explicit && !storageHold && !expired && !verifiedOffline && !item.paused && !item.skipped;
       let decision;
-      if (isWatching) decision = { download: false, state: 'watching' };
-      else if (item.skipped) decision = { download: false, state: 'skipped' };
-      else if (item.paused) decision = { download: false, state: 'paused' };
-      else if (file && isComplete(file)) decision = { download: false, state: 'complete' };
-      else if (!settings.bandwidth.backgroundDownloads) decision = { download: false, state: 'queued', waitReason: 'off' };
+      if (!isWatching && expired) decision = { download: false, state: 'queued', waitReason: 'expired' };
+      else if (dormant) decision = { download: false, state: 'complete' };
+      else if (saved === null) decision = { download: false, state: 'starting' };
+      else if (watchingReady && !alsoDownloading) {
+        decision = { download: false, state: 'watching' };
+      } else if (item.skipped) decision = { download: false, state: 'skipped' };
+      else if (explicit && item.paused) decision = { download: false, state: 'paused' };
+      else if (explicit && entry?.ready && !found) decision = { download: false, state: 'failed', error: 'This file is not in the torrent.', retry: false };
+      else if (file && (explicit ? verifiedOffline : isComplete(file, found.downloaded))) decision = { download: false, state: 'complete' };
+      else if (storageHold) decision = { download: false, state: 'queued', waitReason: storageWait };
+      else if (!explicit) decision = { download: false, state: 'queued' };
+      else if (backingOff) decision = { download: false, state: 'failed', error: failure.error };
       else if (pressure === 'starving' && (!watchingKey || key !== watchingKey)) decision = { download: false, state: 'queued', waitReason: 'playback' };
       else if (maxActive !== null && !activeTorrents.has(key) && activeTorrents.size >= maxActive) decision = { download: false, state: 'queued', waitReason: 'limit' };
       else {
         activeTorrents.add(key);
-        decision = { download: true };
+        decision = { download: true, state: watchingReady ? 'watching' : undefined };
       }
-      decisions.set(item.id, { decision, entry, found, key });
+      if (explicit && !expired && !dormant && (!verifiedOffline || item.completedAt == null || !item.filePath ||
+          (this.offlineSaved.has(item.id) && !this.offlineSaved.get(item.id).complete))) unfinishedHashes.add(key);
+      decisions.set(item, { decision, entry, found, key, verifiedOffline, dormant });
     }
 
     // Reconcile the engine with the decisions.
     const wanted = new Map();
-    for (const item of ordered) {
-      const { decision, entry, found, key } = decisions.get(item.id);
+    for (const item of offlineItems) {
+      const { decision, entry, found, key } = decisions.get(item);
       if (!decision.download) continue;
       if (!entry) {
-        const failedAt = this.failed.get(key);
-        if (failedAt && now < failedAt.until) continue;
+        if (item.infoHash && this.engine.storageRemovals?.has(item.infoHash)) continue;
         if (this.starting.has(key)) continue;
         if (this.starting.size >= MAX_STARTING) continue;
         this.#add(item, key);
@@ -188,6 +203,7 @@ export class Downloads {
       if (!wanted.has(entry)) wanted.set(entry, new Set());
       wanted.get(entry).add(found.summary.index);
     }
+    const queuedKeys = settings.bandwidth.seedAfterWatching ? new Set(queue.items.map(Downloads.groupKey)) : null;
     for (const entry of this.engine.entries.values()) {
       if (!entry.ready) continue;
       const want = wanted.get(entry) ?? new Set();
@@ -209,29 +225,64 @@ export class Downloads {
           entry.bgSelected.delete(index);
           for (const focus of entry.bgFoci?.get(index) ?? []) removeFocus(entry.torrent, focus);
           entry.bgFoci?.delete(index);
-          const isWatched = stream && entry === watchingEntry && index === stream.fileIndex;
-          if (!isWatched) {
-            try {
-              this.engine.file(entry, index).deselect();
-            } catch {
-              // ignore
-            }
+          try {
+            this.engine.file(entry, index).deselect();
+          } catch {
+            // The torrent may have been removed.
           }
         }
       }
-      this.#seeding(entry, queue, stream, settings);
+      this.#seeding(entry, queuedKeys, stream, settings.bandwidth);
     }
 
     // Snapshot for the queue rows.
-    const byId = new Map();
-    const items = queue.items.map((item) => byId.set(item.id, this.#describe(item, decisions.get(item.id), stream, pressure)).get(item.id));
+    const items = queue.items.map((item) => this.#describe(item, decisions.get(item), stream, pressure));
+    const offlineSaved = new Map();
+    const readyBatches = new Map();
+    this.offlineSnapshot = new Map(offlineItems.map((item) => {
+      const info = decisions.get(item);
+      const status = this.#describe(item, info, stream, pressure);
+      if (info.verifiedOffline && info.decision.waitReason !== 'expired') {
+        let saved = this.offlineSaved.get(item.id);
+        if (saved?.entry !== info.entry || (saved.retryAt && saved.retryAt <= now)) {
+          let batch = readyBatches.get(info.entry);
+          if (!batch) {
+            batch = { ids: [], state: { entry: info.entry, complete: false, retryAt: 0 } };
+            readyBatches.set(info.entry, batch);
+          }
+          batch.ids.push(item.id);
+          saved = batch.state;
+        }
+        offlineSaved.set(item.id, saved);
+        status.state = saved.complete ? 'complete' : saved.retryAt ? 'savingFailed' : 'saving';
+      } else if (info.dormant) {
+        status.downloaded = status.length;
+        status.startable = true;
+      } else if (status.state === 'complete') {
+        status.state = 'downloading';
+      }
+      return [item.id, status];
+    }));
+    for (const [entry, { ids, state }] of readyBatches) {
+      this.offline.persistReady(entry, ids).then(
+        () => { state.complete = true; },
+        () => { state.retryAt = Date.now() + RETRY_FAILED_MS; },
+      );
+    }
+    this.offlineSaved = offlineSaved;
+    for (const entry of this.engine.entries.values()) {
+      if ((!offlineHashes.has(entry.infoHash) && !entry.releaseWhenIdle) || unfinishedHashes.has(entry.infoHash) || readyBatches.has(entry)) continue;
+      if (entry.ready && entry !== watchingEntry && !entry.warming && !entry.bgSelected.size && (entry.pausedForSeeding || entry.torrent.paused)) {
+        this.engine.remove(entry).catch(() => {});
+      }
+    }
     const totals = this.engine.totals();
     this.peaks.push({ at: now, bps: totals.downloadBps });
     this.peaks = this.peaks.filter((p) => now - p.at <= CAPACITY_WINDOW_MS);
     const capacity = Math.max(0, ...this.peaks.map((p) => p.bps));
     let playbackNeedBps = null;
-    if (stream && stream.durationSecs > 0) playbackNeedBps = (stream.file.length / stream.durationSecs) * PLAYBACK_HEADROOM;
-    const active = items.filter((d) => d.state === 'downloading' || d.state === 'connecting' || d.state === 'starting').length;
+    if (networkPlayback && stream.durationSecs > 0) playbackNeedBps = (stream.file.length / stream.durationSecs) * PLAYBACK_HEADROOM;
+    const active = [...this.offlineSnapshot.values()].filter((d) => d.state === 'downloading' || d.state === 'connecting' || d.state === 'starting').length;
     this.snapshot = {
       items,
       link: {
@@ -260,7 +311,10 @@ export class Downloads {
   #add(item, key) {
     const promise = this.engine
       .add(item.source, { infoHash: item.infoHash, origin: 'queue' })
-      .then(() => this.failed.delete(key))
+      .then((entry) => {
+        if (entry) entry.releaseWhenIdle = true;
+        this.failed.delete(key);
+      })
       .catch((err) => {
         this.failed.set(key, { until: Date.now() + RETRY_FAILED_MS, error: err?.message ?? String(err) });
       })
@@ -269,45 +323,39 @@ export class Downloads {
   }
 
   /** Keeps a finished torrent sharing until its target, then pauses it. */
-  #seeding(entry, queue, stream, settings) {
+  #seeding(entry, queuedKeys, stream, bandwidth) {
     const t = entry.torrent;
     if (!t || t.destroyed) return;
     const watched = stream && stream.entry === entry;
     // Also a torrent watched before that a title page is getting ready to play again.
     const needed = watched || entry.bgSelected.size > 0 || entry.warming;
     if (needed) {
-      entry.wake?.();
+      if (entry.bgSelected.size) entry.seedingSince = null;
+      if (!watched || !stream.offlineOnly || entry.bgSelected.size > 0 || entry.warming) entry.wake?.();
       entry.pausedForSeeding = false;
       return;
     }
-    const b = settings.bandwidth;
     // Preloads and prefetches look after their own torrents until someone claims them.
     if (!entry.claimed && (entry.origin === 'preload' || entry.origin === 'prefetch')) return;
-    // Not sharing: a torrent nothing watches or downloads holds no peers and uploads nothing,
-    // whether it finished or was left halfway.
-    if (!b.seedAfterWatching) {
-      if (!entry.pausedForSeeding) {
-        entry.pausedForSeeding = true;
-        t.pause();
-        for (const w of [...t.wires]) w.destroy();
-      }
-      return;
+    let shouldPause = true;
+    if (bandwidth.seedAfterWatching) {
+      const complete = entry.completedAt != null || t.files.some((file) => isComplete(file));
+      if (complete || queuedKeys.has(Downloads.groupKey(entry))) {
+        if (complete) entry.seedingSince ??= entry.completedAt ?? Date.now();
+        const ratioReached = bandwidth.seedRatioTarget > 0 && t.ratio >= bandwidth.seedRatioTarget;
+        const since = entry.completedAt ?? entry.seedingSince;
+        const timeReached = bandwidth.seedTimeLimitMinutes > 0 && since != null && Date.now() - since >= bandwidth.seedTimeLimitMinutes * 60_000;
+        shouldPause = ratioReached || timeReached;
+      } else if (!entry.releaseWhenIdle) return;
     }
-    const inQueue = queue.items.some((i) => (i.infoHash ?? i.source) === (entry.infoHash ?? entry.source));
-    const finishedSomething = entry.completedAt !== null || t.files.some((f) => f.length > 0 && downloadedOf(f) >= f.length);
-    if (!finishedSomething && !inQueue) return;
-    let done = !b.seedAfterWatching;
-    if (!done && b.seedRatioTarget > 0 && t.ratio >= b.seedRatioTarget) done = true;
-    if (!done && b.seedTimeLimitMinutes > 0 && entry.completedAt && Date.now() - entry.completedAt >= b.seedTimeLimitMinutes * 60_000) done = true;
-    if (done && !entry.pausedForSeeding) {
+    if (shouldPause && !entry.pausedForSeeding) {
       entry.pausedForSeeding = true;
       t.pause();
       for (const w of [...t.wires]) w.destroy();
-    } else if (!done && b.seedAfterWatching && entry.pausedForSeeding) {
+    } else if (!shouldPause && entry.pausedForSeeding) {
       entry.pausedForSeeding = false;
-      t.resume();
+      entry.wake?.();
     }
-    if (!done && b.seedAfterWatching && !this.seedingStarted && t.uploadSpeed > 0) this.seedingStarted = true;
   }
 
   #describe(item, info, stream, pressure) {
@@ -340,30 +388,24 @@ export class Downloads {
     }
     if (found) {
       d.length = found.summary.length;
-      d.downloaded = downloadedOf(found.file);
-      d.startable = startable(found.file);
+      d.downloaded = found.downloaded;
+      d.startable = startable(found.file, found.downloaded);
     }
-    const failed = this.failed.get(key);
     if (decision.state) {
       d.state = decision.state;
       d.waitReason = decision.waitReason ?? null;
+      d.error = decision.error ?? null;
+      if (decision.retry === false) d.retry = false;
     } else if (!entry) {
-      if (failed) {
-        d.state = 'failed';
-        d.error = failed.error;
-      } else d.state = this.starting.has(key) ? 'starting' : 'queued';
+      d.state = this.starting.has(key) ? 'starting' : 'queued';
     } else if (!entry.ready) d.state = 'starting';
-    else if (found && isComplete(found.file)) d.state = 'complete';
+    else if (found && isComplete(found.file, found.downloaded)) d.state = 'complete';
     else if (d.peersLive > 0 && d.downloadBps > 0) d.state = 'downloading';
     else d.state = 'connecting';
-    if (d.state === 'downloading' && d.length) {
+    if ((d.state === 'downloading' || d.state === 'watching') && d.length) {
       const remaining = Math.max(0, d.length - d.downloaded);
       d.etaSecs = d.downloadBps >= 1024 ? remaining / d.downloadBps : null;
-      d.limited = pressure === 'guarded' && stream && entry !== stream.entry;
-    }
-    if (d.state === 'watching' && d.length) {
-      const remaining = Math.max(0, d.length - d.downloaded);
-      d.etaSecs = d.downloadBps >= 1024 ? remaining / d.downloadBps : null;
+      d.limited = d.state === 'downloading' && pressure === 'guarded' && entry !== stream?.entry;
     }
     return d;
   }
@@ -373,18 +415,26 @@ export class Downloads {
     return this.snapshot;
   }
 
+  offlineItems() {
+    return (this.offline?.items ?? []).map((item) => ({
+      ...item,
+      progress: this.offlineSnapshot.get(item.id) ?? null,
+    }));
+  }
+
   /** How ready each queued video is, for "Play ready videos first". */
   readiness(ids) {
+    const fileLists = new Map();
     const want = new Set(ids);
     const out = [];
     for (const item of this.library.queue.items) {
       if (!want.has(item.id)) continue;
-      const found = this.fileOf(item);
+      const found = this.fileOf(item, this.entryOf(item), fileLists);
       if (!found) continue;
-      const downloaded = downloadedOf(found.file);
+      const downloaded = found.downloaded;
       out.push({
         id: item.id,
-        state: isComplete(found.file) ? 'complete' : startable(found.file) ? 'ready' : 'waiting',
+        state: isComplete(found.file, downloaded) ? 'complete' : startable(found.file, downloaded) ? 'ready' : 'waiting',
         downloaded,
         length: found.summary.length,
       });

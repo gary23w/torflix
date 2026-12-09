@@ -6,28 +6,40 @@ import os from 'node:os';
 import path from 'node:path';
 import { SettingsStore } from '../src/main/settings.js';
 import { Downloads } from '../src/main/downloads.js';
+import { createCommands } from '../src/main/commands.js';
 
-test('only the video being watched downloads by default: background work is opt-in', async () => {
+test('the transfer bar can request just the link statistics while full queue callers keep their rows', () => {
+  const snapshot = { link: { usedBps: 500, uploadBps: 0 }, items: [{ id: 'queued' }] };
+  const commands = createCommands({ downloads: { current: () => snapshot } }, {});
+  assert.deepEqual(commands.queueDownloads({ includeItems: false }), { link: snapshot.link });
+  assert.deepEqual(commands.queueDownloads(), snapshot);
+});
+
+test('fresh and upgraded profiles wait for Play, including profiles that used whole-file playback', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-settings-'));
   try {
     const store = new SettingsStore(dir, dir);
     const s = store.settings;
-    assert.equal(s.bandwidth.backgroundDownloads, false);
+    assert.equal(s.playback.prebufferTitles, false);
     assert.equal(s.bandwidth.seedAfterWatching, false);
     assert.equal(s.search.preloadTopResult, false);
     assert.equal(s.search.prefetchResults, false);
-    assert.throws(() => store.update({ bandwidth: { backgroundDownloads: 'yes' } }));
-    store.update({ bandwidth: { backgroundDownloads: true }, search: { prefetchResults: true } });
-    assert.equal(store.settings.bandwidth.backgroundDownloads, true);
-    assert.equal(store.settings.search.prefetchResults, true);
-    await store.flush?.();
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({
+      playback: { warmUp: true, defaultSpeed: 1.5 }, bandwidth: { backgroundDownloads: true },
+    }));
+    const upgraded = new SettingsStore(dir, dir);
+    assert.equal(upgraded.settings.playback.prebufferTitles, false);
+    assert.equal(upgraded.settings.playback.defaultSpeed, 1.5);
+    assert.equal('backgroundDownloads' in upgraded.settings.bandwidth, false);
+    upgraded.update({ playback: { prebufferTitles: true } });
+    assert.equal(new SettingsStore(dir, dir).settings.playback.prebufferTitles, true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
 /** A downloader over fake torrents; `tick()` runs one round of its once-a-second work. */
-function rig({ backgroundDownloads = false, seedAfterWatching = false, entries = [], queue = [], stream = null } = {}) {
+function rig({ backgroundDownloads = false, seedAfterWatching = false, entries = [], queue = [], stream = null, offline, maxDownloads = 0 } = {}) {
   const added = [];
   const engine = {
     entries: new Map(entries.map((e) => [e.id, e])),
@@ -38,10 +50,10 @@ function rig({ backgroundDownloads = false, seedAfterWatching = false, entries =
     totals: () => ({ downloadBps: 0, uploadBps: 0 }),
     add: (source) => (added.push(source), new Promise(() => {})),
   };
-  const settings = { settings: { bandwidth: { backgroundDownloads, seedAfterWatching, seedRatioTarget: 2, seedTimeLimitMinutes: 0, maxDownloads: 0 } } };
+  const settings = { settings: { bandwidth: { backgroundDownloads, seedAfterWatching, seedRatioTarget: 2, seedTimeLimitMinutes: 0, maxDownloads } } };
   const library = { queue: { items: queue, current: null, order: 'inOrder' } };
   const streams = { active: () => stream, server: { status: () => null } };
-  const d = new Downloads({ engine, library, streams, settings });
+  const d = new Downloads({ engine, library, streams, settings, offline });
   return {
     d,
     added,
@@ -59,18 +71,38 @@ const entry = (id, hash) => {
   return { id, infoHash: hash, source: `magnet:?xt=urn:btih:${hash}`, ready: true, claimed: true, origin: 'user', torrent: t, file: { length: 100, downloaded: 10, select() {}, deselect() {} }, bgSelected: new Set(), completedAt: null, pausedForSeeding: false };
 };
 
-test('with background downloads off, a queued video waits to be played and nothing is added', async () => {
+test('only playback that needs the network reserves a download slot', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const playing = entry(1, 'a'.repeat(40));
+  const offline = {
+    items: [{ id: 'offline', source: 'magnet:?xt=urn:btih:' + 'b'.repeat(40), infoHash: 'b'.repeat(40), fileIndex: 0 }],
+    storageWaitReason: () => null,
+  };
+  for (const options of [{ paused: true }, { offlineOnly: true }, {}]) {
+    const stream = { id: 1, entry: playing, file: playing.file, fileIndex: 0, firstFrameMs: null, startedAt: Date.now(), ...options };
+    const { d, added } = rig({ entries: [playing], stream, offline, maxDownloads: 1 });
+    d.start();
+    try {
+      t.mock.timers.tick(1000);
+      assert.equal(added.length, options.paused || options.offlineOnly ? 1 : 0);
+    } finally {
+      d.stop();
+    }
+  }
+});
+
+test('a playlist waits for Play without opening a torrent', async () => {
   const { d, added, tick } = rig({ queue: [{ id: 'q1', source: 'magnet:?xt=urn:btih:' + 'a'.repeat(40), infoHash: 'a'.repeat(40), fileIndex: null, title: 'Film', paused: false, skipped: false }] });
   await tick();
   assert.deepEqual(added, []);
   assert.equal(d.snapshot.items[0].state, 'queued');
-  assert.equal(d.snapshot.items[0].waitReason, 'off');
+  assert.equal(d.snapshot.items[0].waitReason, null);
 });
 
-test('with background downloads on, the queue is added and downloads', async () => {
+test('a legacy whole-file setting cannot start a playlist transfer', async () => {
   const { added, tick } = rig({ backgroundDownloads: true, queue: [{ id: 'q1', source: 'magnet:?xt=urn:btih:' + 'a'.repeat(40), infoHash: 'a'.repeat(40), fileIndex: null, title: 'Film', paused: false, skipped: false }] });
   await tick();
-  assert.equal(added.length, 1);
+  assert.deepEqual(added, []);
 });
 
 test('not sharing: a torrent nothing plays disconnects; the one playing stays', async () => {
@@ -91,9 +123,56 @@ test('sharing on: a half-watched torrent outside the queue keeps its peers', asy
   assert.equal(idle.torrent.paused, false);
 });
 
+test('seeding pauses at the ratio or time limit and resumes when the limit is lifted', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const idle = entry(1, 'a'.repeat(40));
+  idle.wake = () => idle.torrent.resume();
+  const pause = t.mock.method(idle.torrent, 'pause');
+  const disconnect = t.mock.method(idle.torrent.wires[0], 'destroy');
+  const { d } = rig({
+    entries: [idle], seedAfterWatching: true,
+    queue: [{ id: 'q1', source: idle.source, infoHash: idle.infoHash, fileIndex: 0, paused: true }],
+  });
+  d.start();
+  t.after(() => d.stop());
+  idle.torrent.ratio = 2;
+  t.mock.timers.tick(1000);
+  t.mock.timers.tick(1000);
+  assert.equal(pause.mock.callCount(), 1);
+  assert.equal(disconnect.mock.callCount(), 1);
+
+  d.settings.settings.bandwidth.seedRatioTarget = 0;
+  t.mock.timers.tick(1000);
+  assert.equal(idle.torrent.paused, false);
+
+  d.library.queue.items = [];
+  idle.completedAt = Date.now() - 120_000;
+  d.settings.settings.bandwidth.seedTimeLimitMinutes = 1;
+  t.mock.timers.tick(1000);
+  assert.equal(idle.torrent.paused, true);
+  assert.equal(pause.mock.callCount(), 2);
+});
+
 test('preloads and prefetches are left to look after themselves', async () => {
   const preload = { ...entry(1, 'e'.repeat(40)), claimed: false, origin: 'preload' };
   const { tick } = rig({ entries: [preload] });
   await tick();
   assert.equal(preload.torrent.paused, false);
+});
+
+test('the sharing timer starts when the requested episode finishes inside an incomplete pack', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1000 });
+  const idle = entry(12, 'd'.repeat(40));
+  idle.torrent.files[0].downloaded = 100;
+  idle.torrent.files.push({ length: 100, downloaded: 0 });
+  const { d } = rig({ entries: [idle], seedAfterWatching: true });
+  d.settings.settings.bandwidth.seedTimeLimitMinutes = 1;
+  d.settings.settings.bandwidth.seedRatioTarget = 0;
+  d.start();
+  t.after(() => d.stop());
+  t.mock.timers.tick(1000);
+  assert.equal(idle.torrent.paused, false);
+  t.mock.timers.tick(61_000);
+  assert.equal(idle.torrent.paused, true);
+  assert.equal(idle.completedAt, null);
 });
