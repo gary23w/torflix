@@ -3,15 +3,32 @@
 // Subtitles in the player: the CC menu's entries, which track to show, and adding cues to a
 // text track. Cues arrive as plain text and go through `VTTCue`, never through HTML.
 
-import { cueText } from '../../shared/subtitles.js';
+import { cueText, MAX_SUBTITLE_BYTES } from '../../shared/subtitles.js';
 
-export { cueText, cuesToSrt } from '../../shared/subtitles.js';
+export { cueText, cuesToSrt, MAX_SUBTITLE_BYTES } from '../../shared/subtitles.js';
 
-export const MAX_SUBTITLE_BYTES = 5 * 1024 * 1024;
 export const SUBTITLE_ACCEPT = '.srt,.vtt,.ass,.ssa';
 
-/** The CC menu's entries: the video's own files, loaded files, other files in the torrent. */
-export function subtitleOptions(list, locals) {
+export const SUBTITLE_STYLE_CHOICES = {
+  font: { default: 'Sans-serif', serif: 'Serif', monospace: 'Monospace' },
+  size: { small: 'Small', medium: 'Medium', large: 'Large' },
+  background: { translucent: 'Translucent', solid: 'Solid', clear: 'None' },
+};
+
+const DEFAULT_STYLE = { font: 'default', size: 'medium', background: 'translucent' };
+
+export function subtitleStyle(value) {
+  const style = Object.fromEntries(Object.keys(DEFAULT_STYLE).map((key) => {
+    const choice = value?.[key];
+    return [key, Object.hasOwn(SUBTITLE_STYLE_CHOICES[key], choice) ? choice : DEFAULT_STYLE[key]];
+  }));
+  style.colour = typeof value?.colour === 'string' && /^#[0-9a-f]{6}$/i.test(value.colour)
+    ? value.colour.toLowerCase() : '#ffffff';
+  return style;
+}
+
+/** The CC menu's entries by source. */
+export function subtitleOptions(list, locals, embedded = [], ffmpeg = false) {
   const files = (list?.files ?? []).map((f) => {
     const tooLarge = f.length > MAX_SUBTITLE_BYTES;
     return {
@@ -24,15 +41,26 @@ export function subtitleOptions(list, locals) {
       forced: f.forced,
     };
   });
+  const internal = embedded.map((track) => ({
+    id: `embedded:${track.index}`,
+    label: track.label,
+    detail: !track.text ? 'Image-based subtitles are unsupported' : !ffmpeg ? 'Requires FFmpeg' : null,
+    language: track.language,
+    group: 'embedded',
+    enabled: track.text && ffmpeg,
+    forced: track.forced,
+  }));
   const loaded = locals.map((l) => ({ id: l.id, label: l.name, detail: 'from this computer', language: '', group: 'local', enabled: true, forced: false }));
-  return [...files.filter((o) => o.group === 'video'), ...loaded, ...files.filter((o) => o.group === 'other')];
+  return [...internal, ...files.filter((o) => o.group === 'video'), ...loaded, ...files.filter((o) => o.group === 'other')];
 }
 
 export function subtitleGroups(options) {
-  const of = (...gs) => options.filter((o) => gs.includes(o.group));
+  const of = (group) => options.filter((o) => o.group === group);
   return [
-    { title: null, options: of('video', 'local') },
+    { title: 'Embedded in video', options: of('embedded') },
+    { title: 'Subtitle files in this torrent', options: of('video') },
     { title: 'Other subtitles in this torrent', options: of('other') },
+    { title: 'From this computer', options: of('local') },
   ].filter((g) => g.options.length > 0);
 }
 
@@ -57,7 +85,7 @@ function inLanguage(options, language, label) {
 
 /** The option to show when a video starts, or null. */
 export function initialSubtitle(options, remembered, byDefault, languages) {
-  const usable = options.filter((o) => o.enabled && (o.group === 'video' || o.group === 'local'));
+  const usable = options.filter((o) => o.enabled && (o.group === 'video' || o.group === 'local' || o.group === 'embedded'));
   if (remembered !== null) {
     if (!remembered.on) return null;
     const same = inLanguage(usable, remembered.language, remembered.label);

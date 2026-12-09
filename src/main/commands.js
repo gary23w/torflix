@@ -206,6 +206,10 @@ export function createCommands(ctx, platform) {
     if (!isInt(id) || !isInt(fileIndex)) throw fail('invalid', 'Bad request.');
     return streams.loadSubtitles(id, fileIndex);
   });
+  handle('loadSubtitleTrack', (id, trackIndex) => {
+    if (!isInt(id) || !isInt(trackIndex)) throw fail('invalid', 'Bad request.');
+    return streams.loadSubtitleTrack(id, trackIndex);
+  });
   handle('parseSubtitles', (bytes, name) => {
     const b = requireBytes(bytes, 5 * 1024 * 1024, 'subtitle file');
     return streams.parseLocal(b, typeof name === 'string' ? name.slice(0, 260) : '');

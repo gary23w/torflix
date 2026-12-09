@@ -189,7 +189,6 @@ const player = new Player(stage, {
   onEnded: () => onEnded(),
   onNext: () => playNext(),
   onPrev: () => playPrevious(),
-  onToggleQueue: () => {},
   onNoData: (info) => {
     const p = state.playing;
     if (!p || p.info.streamId !== info.streamId) return;
@@ -424,7 +423,7 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
       await saveQueue(Q.setCurrent(queue, item.id));
       queuePanel.renderList();
       replace(stage, player.el);
-      if (native) player.resumeNative();
+      if (native) player.resumeNative(seq);
       return;
     }
     // The file is known now: remember it so the item always plays the same file.
@@ -442,7 +441,7 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
     state.playing = { info, itemId: item.id, ended: false };
     // The video first; the queue is saved meanwhile.
     replace(stage, player.el);
-    player.load(info);
+    player.load(info, seq);
     saveQueue(patched);
     queuePanel.renderList();
     updateRail();

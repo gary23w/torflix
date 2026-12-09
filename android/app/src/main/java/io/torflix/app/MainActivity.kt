@@ -314,6 +314,7 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
         }
         request.put("pending", true)
         request.put("pressedAt", SystemClock.elapsedRealtime())
+        PlayerActivity.expectPreparation(request.optInt("playId", -1))
         startPlayer(request)
     }
 
