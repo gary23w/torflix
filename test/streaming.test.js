@@ -152,6 +152,20 @@ test('Play on what is already playing keeps the same stream', async () => {
   assert.equal(streams.streams.size, 1);
 });
 
+test('cancelling a shared start during torrent lookup preserves local playback', async () => {
+  const { streams, resolve } = fakeStreams();
+  const local = streams.start({ source: 'magnet:?a', infoHash: 'a' });
+  resolve('a');
+  const { streamId } = await local;
+  const controller = new AbortController();
+  const shared = streams.start({ source: 'magnet:?b', infoHash: 'b', externalPlayer: true, signal: controller.signal });
+  assert.equal(streams.active().id, streamId);
+  controller.abort();
+  resolve('b');
+  await assert.rejects(shared, { name: 'AbortError' });
+  assert.equal(streams.active().id, streamId);
+});
+
 test('Play fetches a Matroska file’s end with its start, an MP4’s only with what is left over', async () => {
   const opened = async (path) => {
     const { streams, resolve } = fakeStreams({ path });

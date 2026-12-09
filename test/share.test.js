@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -181,7 +181,7 @@ test('the media server: description, folders, series by season, and a relayed vi
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-share-'));
   const streamServer = await fakeStreamServer();
   const s = services(streamServer.address().port);
-  const share = new ShareServer({ dataDir, settings: { settings: { network: { shareOnLan: true }, browse: { enabled: true } } }, ...s, version: '9.9.9', deviceName: 'Test box' });
+  const share = new ShareServer({ dataDir, settings: { settings: { network: { shareOnLan: true }, browse: { enabled: true } } }, ...s, version: '9.9.9', deviceName: 'Test box', resolveNetworks: async () => [] });
   t.after(async () => {
     await share.close();
     streamServer.close();
@@ -246,7 +246,7 @@ test('the media server: description, folders, series by season, and a relayed vi
 test('the same identity across restarts', async (t) => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-share-'));
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-  const make = () => new ShareServer({ dataDir, settings: { settings: { network: { shareOnLan: true }, browse: { enabled: false } } }, ...services(1), deviceName: 'Box' });
+  const make = () => new ShareServer({ dataDir, settings: { settings: { network: { shareOnLan: true }, browse: { enabled: false } } }, ...services(1), deviceName: 'Box', resolveNetworks: async () => [] });
   const describe = async (share) => {
     await share.apply();
     const { port } = await share.status();
@@ -255,4 +255,113 @@ test('the same identity across restarts', async (t) => {
     return /<UDN>(.*)<\/UDN>/.exec(text)[1];
   };
   assert.equal(await describe(make()), await describe(make()));
+});
+
+test('disabling sharing cancels pending playback and closes a late stream', async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-share-'));
+  const s = services(1);
+  const enable = { shareOnLan: true };
+  const release = Promise.withResolvers();
+  const requested = Promise.withResolvers();
+  const stopped = Promise.withResolvers();
+  s.streams.start = async ({ signal }) => {
+    requested.resolve(signal);
+    await release.promise;
+    return { streamId: 1, url: 'http://127.0.0.1:1/fixture', fileName: 'Sintel.mp4' };
+  };
+  s.streams.stop = stopped.resolve;
+  const share = new ShareServer({ dataDir, settings: { settings: { network: enable } }, ...s, resolveNetworks: async () => [] });
+  t.after(async () => { await share.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+  await share.apply();
+  const port = (await share.status()).port;
+  const client = fetch(`http://127.0.0.1:${port}/media/${encodeURIComponent('continue/l:' + HASH + ':0')}`).catch(() => null);
+  const signal = await requested.promise;
+  enable.shareOnLan = false;
+  await share.apply();
+  assert.equal(signal.aborted, true);
+  release.resolve();
+  assert.equal(await stopped.promise, 1);
+  assert.equal(await client, null);
+  assert.equal(share.current, null);
+  assert.equal(share.relays, 0);
+});
+
+test('a new DLNA title supersedes an older lookup and seeks keep the current stream', { timeout: 5000 }, async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-share-'));
+  const streamServer = await fakeStreamServer();
+  const s = services(streamServer.address().port);
+  const lookingUp = new Map([1, 3].map((episode) => [episode, {
+    entered: Promise.withResolvers(),
+    release: Promise.withResolvers(),
+  }]));
+  const episodeFor = s.titles.episode;
+  s.titles.episode = async (req, season, episode) => {
+    const lookup = lookingUp.get(episode);
+    lookup?.entered.resolve();
+    await lookup?.release.promise;
+    return episodeFor(req, season, episode);
+  };
+  const share = new ShareServer({ dataDir, settings: { settings: { network: { shareOnLan: true } } }, ...s, resolveNetworks: async () => [] });
+  t.after(async () => {
+    for (const lookup of lookingUp.values()) lookup.release.resolve();
+    await share.close();
+    streamServer.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+  await share.apply();
+  const { port } = await share.status();
+  const open = (n) => fetch(`http://127.0.0.1:${port}/media/${encodeURIComponent(`row:top-series/s:tv:the-bear/n:1/e:${n}`)}`, {
+    headers: { Range: 'bytes=0-1' }, signal: AbortSignal.timeout(3000),
+  });
+  const earlier = open(1);
+  await lookingUp.get(1).entered.promise;
+  const latest = await open(2);
+  assert.equal(latest.status, 206);
+  await latest.arrayBuffer();
+  assert.equal((await earlier).status, 503);
+  lookingUp.get(1).release.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(s.streams.started.map((start) => start.pick.episode), [2]);
+
+  const following = open(3);
+  await lookingUp.get(3).entered.promise;
+  const duplicate = open(3);
+  const seek = await open(2);
+  assert.equal(seek.status, 206);
+  await seek.arrayBuffer();
+  lookingUp.get(3).release.resolve();
+  for (const response of await Promise.all([following, duplicate])) {
+    assert.equal(response.status, 206);
+    await response.arrayBuffer();
+  }
+  assert.deepEqual(s.streams.started.map((start) => start.pick.episode), [2, 3]);
+});
+
+test('a DLNA client that leaves during lookup does not start a stream', { timeout: 5000 }, async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-share-'));
+  const s = services(1);
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const episodeFor = s.titles.episode;
+  s.titles.episode = async (...args) => {
+    entered.resolve();
+    await release.promise;
+    return episodeFor(...args);
+  };
+  const share = new ShareServer({ dataDir, settings: { settings: { network: { shareOnLan: true } } }, ...s, resolveNetworks: async () => [] });
+  t.after(async () => { release.resolve(); await share.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+  await share.apply();
+  const { port } = await share.status();
+  const id = encodeURIComponent('row:top-series/s:tv:the-bear/n:1/e:2');
+  const client = new AbortController();
+  const result = fetch(`http://127.0.0.1:${port}/media/${id}`, { signal: client.signal }).catch(() => null);
+  await entered.promise;
+  const cancelled = once(share.opening.controller.signal, 'abort', { signal: AbortSignal.timeout(3000) });
+  client.abort();
+  await cancelled;
+  release.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(await result, null);
+  assert.deepEqual(s.streams.started, []);
+  assert.equal(share.current, null);
 });
