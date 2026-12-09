@@ -6,7 +6,7 @@
 // through the IPC commands in ipc.js.
 
 import './threadpool.js';
-import { app, BrowserWindow, Menu, session, shell, nativeImage, protocol } from 'electron';
+import { app, BrowserWindow, dialog, Menu, session, shell, nativeImage, protocol } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -90,8 +90,10 @@ async function main() {
     send,
     version: app.getVersion(),
     platform: 'desktop',
+    recoverFolder: recoverDownloadFolder,
     share: { iconPath: path.join(ROOT, 'assets', 'icon.png') },
   });
+  if (!ctx) return app.quit();
   win = createWindow();
   ctx.win = win;
 
@@ -186,6 +188,20 @@ async function main() {
     });
     await shutdown();
     app.exit(ok ? 0 : 1);
+  }
+}
+
+async function recoverDownloadFolder(folder, reason) {
+  for (;;) {
+    const { response } = await dialog.showMessageBox({
+      type: 'warning', title: 'Torflix storage', message: 'The download folder is unavailable.',
+      detail: `${folder}\n${reason}\n\nReconnect the drive and retry, or choose another folder. Existing files stay in their original folder.`,
+      buttons: ['Retry', 'Choose folder…', 'Quit'], defaultId: 0, cancelId: 2, noLink: true,
+    });
+    if (response === 0) return folder;
+    if (response !== 1) return null;
+    const pick = await dialog.showOpenDialog({ title: 'Choose a download folder', properties: ['openDirectory', 'createDirectory'] });
+    if (!pick.canceled && pick.filePaths[0]) return pick.filePaths[0];
   }
 }
 

@@ -7,6 +7,11 @@
 // opening a folder or a link, and the version come in as `platform`.
 
 import { Buffer } from 'node:buffer';
+import { randomUUID } from 'node:crypto';
+import { open, unlink } from 'node:fs/promises';
+import { join } from 'node:path';
+import { checkFolder } from './settings.js';
+import { managedCacheDir } from './cache.js';
 import { fileKind, isImage } from '../shared/files.js';
 import { hasSeasonYear, tvmazeIdOf } from '../shared/meta/tvmaze.js';
 import { EngineError } from './engine.js';
@@ -22,6 +27,31 @@ const isHash = (v) => typeof v === 'string' && /^[0-9a-f]{40}$/i.test(v);
 function fail(kind, message) {
   const e = new EngineError(kind, message);
   return e;
+}
+
+async function verifyDownloadFolder(dataDir, directory) {
+  const issue = checkFolder(directory);
+  if (issue) throw fail('storage', issue);
+  const target = await managedCacheDir(dataDir, directory, { inspect: true }).catch((err) => {
+    throw fail('storage', err.message);
+  });
+  const file = join(target, `.torflix-write-${randomUUID()}.tmp`);
+  try {
+    const handle = await open(file, 'wx+');
+    try {
+      const marker = Buffer.from('Torflix');
+      const actual = Buffer.alloc(marker.length);
+      const { bytesWritten } = await handle.write(marker, 0, marker.length, 0);
+      const { bytesRead } = await handle.read(actual, 0, actual.length, 0);
+      if (bytesWritten !== marker.length || bytesRead !== marker.length || !actual.equals(marker)) {
+        throw new Error('The download folder did not return the test data.');
+      }
+    } finally {
+      await handle.close().finally(() => unlink(file));
+    }
+  } catch {
+    throw fail('storage', 'Torflix could not verify this folder. Choose a folder that can be read and written.');
+  }
 }
 
 function shape(err) {
@@ -285,11 +315,15 @@ export function createCommands(ctx, platform) {
     if (!patch || typeof patch !== 'object') throw fail('invalid', 'Bad settings.');
     return settings.update(patch);
   });
-  handle('chooseDownloadDir', () => platform.chooseFolder({ title: 'Choose the download folder', create: true }));
+  handle('chooseDownloadDir', async () => {
+    const folder = await platform.chooseFolder({ title: 'Choose the download folder', create: true });
+    if (folder) await verifyDownloadFolder(ctx.dataDir, folder);
+    return folder;
+  });
   handle('cacheUsage', () => cache.usage());
   handle('shareStatus', () => ctx.share.status());
   handle('clearCache', () => cache.clear());
-  handle('openDownloadDir', () => platform.openPath(downloadDir));
+  handle('openDownloadDir', (which) => platform.openPath(which === 'cache' ? cache.downloadDir : downloadDir));
   handle('openLink', async (url) => {
     if (typeof url !== 'string' || !/^https?:\/\/[^\s]+$/i.test(url) || url.length > 4096) throw fail('invalid', 'Only http(s) links can be opened.');
     await platform.openExternal(url);

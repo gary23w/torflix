@@ -5,8 +5,112 @@
 
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import filenameReservedRegex from 'filename-reserved-regex';
+import { fileKind, magnetHash, MAX_TORRENT_LINK_LENGTH } from '../shared/files.js';
+
+// The selected folder may contain personal files. Only a directory created by this
+// installation and identified in its private profile belongs to the cache.
+export async function managedCacheDir(dataDir, root, { requireRegisteredCache = false, inspect = false } = {}) {
+  const canonical = await fsp.realpath(root);
+  const key = createHash('sha256').update(process.platform === 'win32' ? canonical.toLowerCase() : canonical).digest('hex');
+  const registry = path.join(dataDir, 'cache-roots');
+  const record = path.join(registry, key);
+  let id;
+  try {
+    id = await fsp.readFile(record, 'utf8');
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+    // A first-time destination has no registered cache yet. Check its parent without
+    // allocating a directory or a profile record until the destination is chosen.
+    if (inspect) return canonical;
+    await fsp.mkdir(registry, { recursive: true });
+    id = randomUUID();
+    await fsp.mkdir(path.join(canonical, 'Torflix-cache-' + id));
+    try {
+      await fsp.writeFile(record, id, { flag: 'wx' });
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      await fsp.rmdir(path.join(canonical, 'Torflix-cache-' + id));
+      return managedCacheDir(dataDir, canonical, { requireRegisteredCache });
+    }
+  }
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) throw new Error('Invalid Torflix cache location.');
+  const dir = path.join(canonical, 'Torflix-cache-' + id);
+  // A mount path or drive letter can now belong to a different disk.
+  // New registrations created their cache before writing the profile record above.
+  if (!requireRegisteredCache && !inspect) await fsp.mkdir(dir, { recursive: true });
+  const folder = await fsp.lstat(dir).catch((error) => {
+    if ((requireRegisteredCache || inspect) && error.code === 'ENOENT') throw new Error('The previously registered Torflix cache is missing from this folder.');
+    throw error;
+  });
+  if (!folder.isDirectory()) throw new Error('Invalid Torflix cache directory.');
+  return dir;
+}
+
+const INFO_HASH = /^[0-9a-f]{40}$/;
+export const TORRENT_STORAGE = '.torrents';
+
+/** Only hashes recorded for the original location can import its flat files. */
+export async function legacyCacheHashes(dataDir, downloadDir, cacheDir, originalDir = downloadDir) {
+  const file = path.join(dataDir, 'legacy-cache.json');
+  let legacy;
+  try {
+    legacy = JSON.parse(await fsp.readFile(file, 'utf8'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    const files = await fsp.readdir(path.join(dataDir, 'resume')).catch((err) => {
+      if (err.code !== 'ENOENT') throw err;
+      return [];
+    });
+    const location = path.relative(originalDir, downloadDir) ? { downloadDir: originalDir } : { cacheDir };
+    legacy = { ...location, hashes: files.filter((name) => name.endsWith('.torrent'))
+      .map((name) => name.slice(0, -8)).filter((hash) => INFO_HASH.test(hash)) };
+    const tmp = file + '.' + randomUUID() + '.tmp';
+    await fsp.writeFile(tmp, JSON.stringify(legacy), { flag: 'wx' });
+    await fsp.rename(tmp, file);
+  }
+  const originalLocation = legacy.cacheDir === cacheDir ||
+    (typeof legacy.downloadDir === 'string' && path.relative(legacy.downloadDir, downloadDir) === '');
+  return new Set(originalLocation && Array.isArray(legacy.hashes) ? legacy.hashes.filter((hash) => INFO_HASH.test(hash)) : []);
+}
+
+export function torrentStoragePath(cacheDir, infoHash) {
+  return INFO_HASH.test(infoHash ?? '') ? path.join(cacheDir, TORRENT_STORAGE, infoHash) : null;
+}
+
+/** fs-chunk-store keeps the torrent's directories and strips reserved characters from the leaf. */
+export function storedRelativePath(filePath) {
+  if (typeof filePath !== 'string' || path.isAbsolute(filePath)) return null;
+  const parts = filePath.split(path.sep === '\\' ? /[\\/]/ : '/');
+  const name = parts.pop()?.replace(filenameReservedRegex(), '');
+  if (!name || name === '.' || name === '..' || parts.some((p) => !p || p === '.' || p === '..')) return null;
+  return path.join(...parts, name);
+}
 
 const MAX_FILES_COUNTED = 50_000;
+/** Use portable comparisons because a cache may live on case-insensitive removable media. */
+export function distinctStoragePaths(files) {
+  const leaves = new Set();
+  const directories = new Set();
+  for (const file of files) {
+    const relative = storedRelativePath(file.path);
+    if (!relative) return false;
+    const parts = relative.normalize('NFC').toLowerCase().split(path.sep).map((part) => part.replace(/[. ]+$/, ''));
+    if (parts.some((part) => !part)) return false;
+    const key = parts.join('/');
+    if (leaves.has(key) || directories.has(key)) return false;
+    leaves.add(key);
+    let parent = '';
+    for (const part of parts.slice(0, -1)) {
+      parent = parent ? parent + '/' + part : part;
+      if (leaves.has(parent)) return false;
+      directories.add(parent);
+    }
+  }
+  return true;
+}
+
 const ENFORCE_INTERVAL_MS = 60 * 60 * 1000;
 
 /**
@@ -18,7 +122,15 @@ export function diskBytes(st) {
   return Number.isFinite(st.blocks) ? st.blocks * 512 : st.size;
 }
 
-async function sizeOf(dir, counter) {
+export function deviceSpace({ bsize, blocks, bavail }) {
+  const capacityBytes = blocks * bsize;
+  const availableBytes = bavail * bsize;
+  return bsize > 0 && Number.isSafeInteger(capacityBytes) && capacityBytes > 0 &&
+    Number.isSafeInteger(availableBytes) && availableBytes >= 0 && availableBytes <= capacityBytes
+    ? { capacityBytes, availableBytes } : null;
+}
+
+async function sizeOf(dir, counter, excludedRootNames = [], acceptFile = null) {
   let total = 0;
   let newest = 0;
   const stack = [dir];
@@ -28,36 +140,83 @@ async function sizeOf(dir, counter) {
     try {
       entries = await fsp.readdir(d, { withFileTypes: true });
     } catch {
+      counter.complete = false;
       continue;
     }
     for (const e of entries) {
+      if (d === dir && excludedRootNames.includes(e.name.toLowerCase())) continue;
       const p = path.join(d, e.name);
       if (e.isDirectory()) stack.push(p);
       else if (e.isFile()) {
-        counter.files += 1;
-        if (counter.files > MAX_FILES_COUNTED) {
+        if (counter.files >= MAX_FILES_COUNTED) {
           counter.complete = false;
           return { total, newest };
         }
+        counter.files += 1;
         try {
-          const st = await fsp.stat(p);
+          const st = await fsp.lstat(p);
+          if (!st.isFile() || (acceptFile && !acceptFile(path.relative(dir, p), st))) {
+            counter.complete = false;
+            return { total, newest };
+          }
           total += diskBytes(st);
           newest = Math.max(newest, st.mtimeMs);
         } catch {
-          // skipped
+          counter.complete = false;
         }
+      } else if (acceptFile) {
+        counter.complete = false;
+        return { total, newest };
       }
     }
   }
   return { total, newest };
 }
 
+/** Measure a watched release only if its stored files belong to this torrent and
+ * every playable file on disk is one of the verified downloads being released. */
+export async function watchedCacheBytes(engine, hash, items, streamed = false) {
+  const dir = engine.storagePath(hash);
+  try {
+    if (!dir || path.relative(dir, await fsp.realpath(dir)) !== '') return 0;
+    const metadata = engine.resume?.load(hash, { includeBitfield: false }).torrentFile;
+    if (!metadata) return 0;
+    const torrent = await engine.parseTorrent(metadata);
+    if (torrent.infoHash !== hash || !Array.isArray(torrent.files) || !distinctStoragePaths(torrent.files)) return 0;
+    const expected = new Map();
+    for (const item of items) {
+      const file = torrent.files[item.fileIndex];
+      const relative = storedRelativePath(item.filePath);
+      if (!file || !relative || relative !== storedRelativePath(file.path) || item.sizeBytes !== file.length || expected.has(relative)) return 0;
+      expected.set(relative, file.length);
+    }
+    const sidecars = new Map();
+    for (const file of torrent.files) {
+      const relative = storedRelativePath(file.path);
+      const kind = fileKind(file.path);
+      if (kind !== 'video' && kind !== 'audio') sidecars.set(relative, file.length);
+    }
+    const counter = { files: 0, complete: true };
+    const { total } = await sizeOf(dir, counter, [], (relative, stat) => {
+      if (stat.nlink > 1) return false;
+      if (sidecars.has(relative)) return sidecars.get(relative) === stat.size;
+      const length = expected.get(relative);
+      return length !== undefined && (streamed ? stat.size <= length : stat.size === length) && expected.delete(relative);
+    });
+    return counter.complete && !expected.size ? total : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export class Cache {
-  constructor({ downloadDir, engine, library, settings }) {
-    this.downloadDir = downloadDir;
+  constructor({ managedDir, engine, library, settings, offline = null }) {
+    if (!managedDir) throw new TypeError('A managed cache directory is required.');
+    this.downloadDir = managedDir;
     this.engine = engine;
     this.library = library;
     this.settings = settings;
+    this.offline = offline;
     this.timer = null;
   }
 
@@ -70,62 +229,71 @@ export class Cache {
     clearInterval(this.timer);
   }
 
-  /** Names (top-level folders or files in the download folder) that must not be touched. */
-  #protectedNames() {
-    const names = new Set();
-    for (const e of this.engine.entries.values()) {
-      if (e.torrent?.name) names.add(e.torrent.name);
-    }
+  /** Torrent storage protected by the offline catalogue or playback queue. */
+  #protectedHashes(expiringHash = null) {
+    const hashes = new Set(this.offline?.items.filter((item) => !this.offline.isCachedTemporary(item)).map((item) => item.infoHash));
     for (const item of this.library.queue.items) {
-      if (item.torrentName) names.add(item.torrentName);
-      names.add(item.title);
+      const hash = item.infoHash ?? magnetHash(item.source, MAX_TORRENT_LINK_LENGTH);
+      // Resume needs the file identity and position, not its old streaming buffer.
+      if (item.playbackOnly && !this.offline?.items.some((saved) => saved.infoHash === hash)) continue;
+      if (hash && !this.#expiredCurrent(item, expiringHash)) hashes.add(hash);
     }
-    return names;
+    return hashes;
   }
 
-  /** Top-level entries of the download folder with their size and age. */
+  #expiredCurrent(item, hash) {
+    return hash !== null && item.playbackOnly && item.id === this.library.queue.current && item.infoHash === hash &&
+      this.offline?.items.some((saved) => saved.infoHash === hash && saved.fileIndex === item.fileIndex && this.offline.isExpired(saved));
+  }
+
+  /** Hash-owned directories of the managed cache with their size and age. */
   async #entries() {
     let list;
     try {
-      list = await fsp.readdir(this.downloadDir, { withFileTypes: true });
+      if (!(await fsp.lstat(this.downloadDir)).isDirectory()) return Object.assign([], { complete: false });
     } catch {
-      return [];
+      return Object.assign([], { complete: false });
     }
+    const storage = path.join(this.downloadDir, TORRENT_STORAGE);
     const out = [];
     const counter = { files: 0, complete: true };
-    for (const e of list) {
-      if (e.name.startsWith('.')) continue;
-      const p = path.join(this.downloadDir, e.name);
-      let bytes = 0;
-      let newest = 0;
-      if (e.isDirectory()) {
-        const r = await sizeOf(p, counter);
-        bytes = r.total;
-        newest = r.newest;
-      } else if (e.isFile()) {
-        try {
-          const st = await fsp.stat(p);
-          bytes = diskBytes(st);
-          newest = st.mtimeMs;
-          counter.files += 1;
-        } catch {
-          continue;
-        }
-      } else continue;
-      out.push({ name: e.name, path: p, bytes, newest });
+    try {
+      if (!(await fsp.lstat(storage)).isDirectory()) return Object.assign([], { complete: false });
+      list = await fsp.readdir(storage, { withFileTypes: true });
+    } catch (error) {
+      if (error.code !== 'ENOENT') counter.complete = false;
+      list = [];
     }
+    for (const e of list) {
+      if (!INFO_HASH.test(e.name) || !e.isDirectory()) continue;
+      const { total, newest } = await sizeOf(torrentStoragePath(this.downloadDir, e.name), counter);
+      out.push({ infoHash: e.name, bytes: total, newest });
+      if (counter.files >= MAX_FILES_COUNTED && !counter.complete) break;
+    }
+    // Flat files in this installation's cache still take space. Their ownership
+    // cannot be assigned to a single torrent safely enough for automatic removal.
+    const legacy = await sizeOf(this.downloadDir, counter, [TORRENT_STORAGE, '.imports']);
+    out.legacyBytes = legacy.total;
     out.complete = counter.complete;
     out.files = counter.files;
     return out;
   }
 
   async usage() {
-    const entries = await this.#entries();
-    const protectedNames = this.#protectedNames();
+    const [entries, device] = await Promise.all([
+      this.#entries(),
+      fsp.statfs(this.downloadDir).then(deviceSpace).catch(() => null),
+    ]);
+    const protectedHashes = this.#protectedHashes();
     const limitGb = this.settings.settings.storage.cacheLimitGb;
-    const reclaimable = entries.filter((e) => !protectedNames.has(e.name));
+    const reclaimable = entries.filter(({ infoHash }) => !protectedHashes.has(infoHash) && !this.engine.storageBusy(infoHash));
     return {
-      bytes: entries.reduce((n, e) => n + e.bytes, 0),
+      device,
+      cacheDirectory: this.downloadDir,
+      lastWatchedCleanup: device ? this.offline?.lastWatchedCleanup ?? null : null,
+      otherLocationDownloads: this.offline?.otherRoots?.length ?? 0,
+      bytes: entries.reduce((n, e) => n + e.bytes, entries.legacyBytes ?? 0),
+      legacyBytes: entries.legacyBytes ?? 0,
       files: entries.files ?? 0,
       complete: entries.complete ?? true,
       limitBytes: limitGb === null ? null : limitGb * 1_000_000_000,
@@ -134,16 +302,28 @@ export class Cache {
     };
   }
 
+  async #evict(hash, allowed, expiringCursor = null) {
+    let cursor;
+    const remove = (forget = () => {}) => this.engine.removeCachedStorage(hash, () => {
+      if (!allowed()) return false;
+      cursor = expiringCursor?.();
+      forget();
+      return true;
+    });
+    const deleted = await (this.offline ? this.offline.evictCached(hash, remove) : remove());
+    if (deleted && cursor && !this.engine.storageBusy(hash)) this.library.forgetPlaybackCursor(cursor);
+    return deleted;
+  }
+
   /** Removes finished, unqueued downloads nothing has open. */
   async clear() {
     const entries = await this.#entries();
-    const protectedNames = this.#protectedNames();
     let removedBytes = 0;
     let removed = 0;
     for (const e of entries) {
-      if (protectedNames.has(e.name)) continue;
       try {
-        await fsp.rm(e.path, { recursive: true, force: true });
+        const allowed = () => !this.#protectedHashes().has(e.infoHash);
+        if (!await this.#evict(e.infoHash, allowed)) continue;
         removedBytes += e.bytes;
         removed += 1;
       } catch {
@@ -154,24 +334,43 @@ export class Cache {
   }
 
   /** Applies the size limit and the expiry to unprotected downloads. */
-  async enforce() {
+  async enforce(retry = true) {
     const { cacheLimitGb, cleanupAfterDays } = this.settings.settings.storage;
-    if (cacheLimitGb === null && cleanupAfterDays === null) return;
+    const haveExpired = this.offline?.items.some((item) => this.offline.isExpired(item));
+    if (cacheLimitGb === null && cleanupAfterDays === null && !haveExpired) return;
+    let revision = this.engine.cacheRevision;
     const entries = await this.#entries();
-    const protectedNames = this.#protectedNames();
-    const candidates = entries.filter((e) => !protectedNames.has(e.name)).sort((a, b) => a.newest - b.newest);
-    let total = entries.reduce((n, e) => n + e.bytes, 0);
-    const now = Date.now();
+    if (entries.complete === false) return; // Partial size and age measurements cannot drive eviction.
+    const candidates = entries.sort((a, b) => a.newest - b.newest);
+    let total = entries.reduce((n, e) => n + e.bytes, entries.legacyBytes ?? 0);
     for (const e of candidates) {
-      const expired = cleanupAfterDays !== null && now - e.newest > cleanupAfterDays * 86_400_000;
-      const over = cacheLimitGb !== null && total > cacheLimitGb * 1_000_000_000;
-      if (!expired && !over) continue;
+      let expiringHash;
+      const allowed = () => {
+        const { cacheLimitGb, cleanupAfterDays } = this.settings.settings.storage;
+        const expired = cleanupAfterDays !== null && Date.now() - e.newest > cleanupAfterDays * 86_400_000;
+        const over = cacheLimitGb !== null && revision === this.engine.cacheRevision && total > cacheLimitGb * 1_000_000_000;
+        const siblings = this.offline?.items.filter((item) => item.infoHash === e.infoHash);
+        expiringHash = siblings?.length && siblings.every((item) => this.offline.isExpired(item)) ? e.infoHash : null;
+        return (expired || over || expiringHash !== null) && !this.#protectedHashes(expiringHash).has(e.infoHash);
+      };
+      if (!allowed()) continue;
       try {
-        await fsp.rm(e.path, { recursive: true, force: true });
-        total -= e.bytes;
+        const removed = await this.#evict(e.infoHash, allowed, () =>
+          this.library.queue.items.find((item) => this.#expiredCurrent(item, expiringHash)));
+        if (removed) {
+          total -= e.bytes;
+          revision++;
+        }
       } catch {
         // skipped
       }
     }
+    if (haveExpired) await this.offline.pruneMissingExpired?.((missing) => {
+      const cursor = this.library.queue.items.find((item) => item.playbackOnly && item.id === this.library.queue.current &&
+        missing.some((saved) => saved.infoHash === item.infoHash && saved.fileIndex === item.fileIndex));
+      if (cursor && !this.engine.storageBusy(cursor.infoHash)) this.library.forgetPlaybackCursor(cursor);
+    });
+    // A concurrent cleaner may already have brought this drive under its cap.
+    if (retry && cacheLimitGb !== null && revision !== this.engine.cacheRevision) await this.enforce(false);
   }
 }

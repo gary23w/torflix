@@ -89,7 +89,7 @@ const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const isInt = (v) => Number.isInteger(v);
 const inRange = (v, [lo, hi]) => isNum(v) && v >= lo && v <= hi;
 
-function checkFolder(dir) {
+export function checkFolder(dir) {
   if (typeof dir !== 'string' || dir.length === 0 || dir.length > MAX_TEXT || /[\p{Cc}]/u.test(dir)) {
     return 'Enter a folder path.';
   }
