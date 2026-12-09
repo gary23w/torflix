@@ -156,3 +156,17 @@ test('default captions and the C shortcut select the matching embedded language'
   assert.equal(initialSubtitle(options, null, true, ['en-GB']), 'embedded:1');
   assert.equal(toggledSubtitle(options, null, null, ['en-GB']), 'embedded:1');
 });
+
+test('automatic subtitles prefer a usable file in the selected language', () => {
+  const sidecar = describeSubtitle({ index: 3, path: 'Film.en.srt', length: 42 }, 'Film.mkv');
+  const embedded = [{ index: 2, language: 'en', label: 'English SDH', text: true }];
+  const options = subtitleOptions({ files: [sidecar] }, [], embedded, true);
+  const remembered = { on: true, language: 'en', label: 'English SDH' };
+  assert.equal(initialSubtitle(options, null, true, ['en-GB']), 'file:3');
+  assert.equal(initialSubtitle(options, remembered, false, ['fr']), 'file:3');
+  assert.equal(toggledSubtitle(options, null, null, ['en-GB']), 'file:3');
+  assert.equal(toggledSubtitle(options, null, 'embedded:2', ['en-GB']), 'embedded:2');
+
+  const unrelated = subtitleOptions({ files: [{ ...sidecar, matched: false }] }, [], embedded, true);
+  assert.equal(initialSubtitle(unrelated, null, true, ['en-GB']), 'embedded:2');
+});

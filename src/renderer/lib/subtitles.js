@@ -78,9 +78,13 @@ const primary = (tag) => tag.toLowerCase().split('-')[0] ?? '';
 
 function inLanguage(options, language, label) {
   const want = primary(language);
-  if (want === '') return label === undefined ? undefined : options.find((o) => o.label === label);
-  const same = options.filter((o) => primary(o.language) === want);
-  return same.find((o) => o.label === label) ?? same.find((o) => !o.forced) ?? same[0];
+  const same = want
+    ? options.filter((o) => primary(o.language) === want)
+    : options.filter((o) => label !== undefined && o.label === label);
+  // An embedded track can need the whole video before FFmpeg can extract its cues.
+  const files = same.filter((o) => o.group !== 'embedded');
+  const choices = files.length ? files : same;
+  return choices.find((o) => o.label === label) ?? choices.find((o) => !o.forced) ?? choices[0];
 }
 
 /** The option to show when a video starts, or null. */
