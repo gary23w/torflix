@@ -6,12 +6,16 @@
 
 import { ipcMain, dialog, shell, app } from 'electron';
 import { createCommands, invokeCommand } from './commands.js';
+import { DesktopUpdates } from './desktop-updates.js';
 
 /** Serves the commands over Electron IPC, to the app's own window only. */
 export function registerIpc(ctx) {
   const { win } = ctx;
+  const updates = new DesktopUpdates({ current: app.getVersion(), temp: app.getPath('temp'),
+    open: (file) => shell.openPath(file), reveal: (file) => shell.showItemInFolder(file) });
   const platform = {
     version: app.getVersion(),
+    updates,
     chooseFolder: async ({ title, create = false }) => {
       const r = await dialog.showOpenDialog(win, { properties: create ? ['openDirectory', 'createDirectory'] : ['openDirectory'], title });
       return r.canceled || r.filePaths.length === 0 ? null : r.filePaths[0];

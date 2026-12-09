@@ -22,9 +22,11 @@ import { FilesView } from './views/files.js';
 import { SettingsView } from './views/settings.js';
 import { QueuePanel } from './views/queue-panel.js';
 import { Player } from './views/player.js';
+import { UpdateNotice } from './views/updates.js';
 import { isTv, startTv } from './lib/tv.js';
 
 const api = window.tp;
+const updates = api.platform !== 'web' && api.checkForUpdates ? new UpdateNotice(api) : null;
 /** On Android TV, the TV's own player plays the video (see player.js). */
 const native = isTv(api) ? (window.tpNative ?? null) : null;
 const DOWNLOADS_POLL_MS = 2000;
@@ -163,6 +165,7 @@ const filesView = new FilesView(views.files, {
 
 const settingsView = new SettingsView(views.settings, {
   api,
+  onCheckUpdates: updates ? () => updates.check(true) : null,
   onChanged: (view, message) => {
     state.settings = view;
     queuePanel.renderMenu();
@@ -740,4 +743,8 @@ window.addEventListener('drop', async (e) => {
   showView(nav.current);
   tv?.ensureFocus();
   api.rendererReady().catch(() => {});
+  if (updates && !native) {
+    void updates.check();
+    setInterval(() => { if (!document.hidden) void updates.check(); }, 24 * 60 * 60 * 1000);
+  }
 })();

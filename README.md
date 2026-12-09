@@ -103,14 +103,11 @@ adb install -r torflix-<version>-armeabi-v7a.apk
 Torflix appears with the TV's apps. The APKs are signed by this project, not by Google Play, so
 Play Protect may ask you to confirm an app from an unknown developer.
 
-**Updates.** Each time it starts, Torflix asks this repository for its latest release. If that
-release is newer and has an APK for the TV's processor, a screen shows the download filling a
-bar (size, speed, percent), then hands the APK to Android to install. The download is checked
-against the release's size and SHA-256, and Android only installs it over Torflix if it carries
-the same package name and signing key. The first time, Torflix asks to be allowed to install
-apps (Android 8 and later), and Android usually asks to confirm each update. Back puts the
-update off until the next start. Android 10 and later don't let an app reopen itself after it
-installs, so Torflix says it will close, and on the next start it says it was updated.
+**Updates.** Torflix checks this repository’s latest stable release at startup. Settings → About
+can also check manually and show the release notes. Android offers an APK only when it matches
+the application and the device’s processor, and checks its digest before handing it to Android.
+The desktop app offers a compatible verified installer when the release supplies one.
+Packages are also available from the release page.
 
 ## Desktop: Windows, macOS and Linux
 
@@ -299,7 +296,7 @@ Torflix has no telemetry. Its traffic is:
 - Poster images load from `static.tvmaze.com` and `*.wikimedia.org`; those two are the only
   hosts the window may load from besides itself and the loopback stream server. Information
   can be turned off in Settings → Browse.
-- On a TV, this repository's latest release on GitHub, once per start, for updates.
+- The latest stable release on GitHub, for release notes and verified updates.
 - With Share to TVs on, the players on the local network: it answers their searches (SSDP,
   UDP 1900) and serves its folders and videos to them on port 8327, to their addresses only.
 

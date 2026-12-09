@@ -12,7 +12,7 @@ For title information and artwork, Torflix sends a title's kind, name, and year 
 
 BitTorrent connects directly to trackers and peers to find and exchange pieces of the content you select. Those participants can see your IP address and information identifying the torrent. Opening a title page can prepare its first torrent for playback; optional search preloading, preview fetching, full-video downloading, and continued sharing can create additional torrent traffic. These features have controls in Settings. Torflix does not conceal your IP address.
 
-On Android TV, Torflix contacts GitHub at startup to check for a newer release. If an update proceeds, the APK is downloaded from GitHub and installation is handled by Android. GitHub receives ordinary request information.
+The desktop and Android apps contact GitHub to check for updates and read release notes. If you choose to update, Torflix downloads the compatible installer from GitHub. GitHub receives ordinary request information.
 
 Video playback, subtitle processing, and FFmpeg audio decoding run on your device. Torflix does not upload your playback history or local files to a Torflix account service. BitTorrent sharing is separate from this and follows your torrent and sharing settings.
 
