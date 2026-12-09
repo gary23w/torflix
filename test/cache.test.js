@@ -122,7 +122,7 @@ test('shared startup registers the cache, records legacy hashes and clears only 
   const first = await init();
   t.after(() => first.preloader.destroy());
   const cache = first.engine.downloadDir;
-  assert.equal(path.dirname(cache), fs.realpathSync(downloadDir));
+  assert.equal(fs.realpathSync.native(path.dirname(cache)), fs.realpathSync.native(downloadDir));
   assert.ok(first.engine.legacyHashes.has(hash));
   const film = managedFile(cache, hash);
   fs.writeFileSync(film, Buffer.alloc(MiB, 1));

@@ -131,6 +131,11 @@ export class TorrentStorage {
   async importFlatCache(hash, storage, files) {
     const roots = await this.flatCacheRoots(hash, true);
     if (!roots.length) return;
+    // A profile may be reached through a Windows short path or an aliased system temp folder.
+    const canonicalStorage = torrentStoragePath(await fs.promises.realpath(this.downloadDir), hash);
+    if (await fs.promises.realpath(storage) !== canonicalStorage) {
+      throw new EngineError('storage', 'Invalid torrent import directory.');
+    }
     const receipts = path.join(this.downloadDir, '.imports');
     await fs.promises.mkdir(receipts, { recursive: true });
     if (!(await fs.promises.lstat(receipts)).isDirectory()) throw new EngineError('storage', 'Invalid torrent import directory.');
@@ -143,7 +148,7 @@ export class TorrentStorage {
         if (!relative) continue;
         // Reserved storage roots and receipts cannot be historical media files.
         if (['.torrents', '.imports'].includes(relative.split(path.sep)[0].toLowerCase())) continue;
-        const destination = path.join(storage, relative);
+        const destination = path.join(canonicalStorage, relative);
         try {
           const source = await fs.promises.realpath(path.join(canonicalRoot, relative)).catch((err) => {
             if (err.code === 'ENOENT') return null;
