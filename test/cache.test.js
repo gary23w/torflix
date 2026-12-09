@@ -10,6 +10,7 @@ import { Engine } from '../src/main/engine.js';
 import { createCore } from '../src/main/core.js';
 import { MediaTools } from '../src/main/media-tools.js';
 import { StreamServer } from '../src/main/stream-server.js';
+import { Library } from '../src/main/library.js';
 
 const MiB = 1024 * 1024;
 
@@ -70,6 +71,33 @@ test('over the limit, the oldest download nothing has open goes first', async (t
   // 8 MiB on disk, 5 MB allowed. Every torrent has the same filename.
   await cacheOf(dir, { limitGb: 0.005, open: [hashes[1]] }).enforce();
   assert.deepEqual(fs.readdirSync(path.join(dir, TORRENT_STORAGE)).sort(), [hashes[1], hashes[3]]);
+});
+
+test('clearing idle streaming data keeps episode progress and protects an explicitly queued file', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-stream-cache-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const cache = cacheOf(dir, { limitGb: null });
+  const library = new Library(path.join(dir, 'profile'));
+  cache.library = library;
+  const hash = 'c'.repeat(40), queuedHash = 'd'.repeat(40);
+  const row = { id: 'last', source: 'magnet:?xt=urn:btih:' + hash, infoHash: hash, fileIndex: 0,
+    torrentName: 'Fixture', title: 'Fixture.S01E02.mkv', sizeBytes: 6, playbackOnly: true };
+  const manual = { ...row, id: 'manual', infoHash: queuedHash, source: 'magnet:?xt=urn:btih:' + queuedHash, playbackOnly: false };
+  library.saveQueue({ items: [row, manual], current: row.id });
+  library.opened(row);
+  library.progress(hash, 0, { positionSecs: 32, durationSecs: 80, watchedSecs: 12 });
+  const streamFile = managedFile(dir, hash), queuedFile = managedFile(dir, queuedHash);
+  fs.writeFileSync(streamFile, 'pieces');
+  fs.writeFileSync(queuedFile, 'queued');
+  await cache.clear();
+  await library.flush();
+  const reopened = new Library(path.join(dir, 'profile'));
+  assert.equal(fs.existsSync(streamFile), false);
+  assert.equal(fs.existsSync(queuedFile), true);
+  assert.equal(reopened.get(hash, 0).watchTimeSecs, 12);
+  assert.equal(reopened.get(hash, 0).episode.episode, 2);
+  assert.equal(reopened.resumePosition(hash, 0), 32);
+  assert.equal(reopened.queue.current, row.id);
 });
 
 test('both cleanup paths leave unrelated files in the selected folder alone', async (t) => {

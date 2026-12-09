@@ -43,6 +43,10 @@ const TAIL_FIRST = new Set(['mkv', 'mka', 'webm', 'mk3d']);
 const TAIL_SPARE = new Set(['mp4', 'm4v', 'mov']);
 const TAIL_SPARE_PRIORITY = 1;
 
+// Both built-in players checkpoint every five seconds. A seek gives us no media delta to
+// corroborate a long gap between reports, e.g. after an interrupted player session.
+const MAX_SEEK_INTERVAL_SECS = 10;
+
 let nextStreamId = 1;
 
 export class Streams {
@@ -142,6 +146,8 @@ export class Streams {
       title,
       torrentName: entry.name,
       filePath: target.path,
+      cacheRoot: this.engine.downloadDir,
+      mediaKind: target.kind,
       sizeBytes: target.length,
     });
     if (positionSecs !== undefined) {
@@ -253,19 +259,45 @@ export class Streams {
   }
 
   /** A playback report: position, duration, the end of the video, player timings. */
-  report(id, { positionSecs, durationSecs, ended = false, seek = false, firstFrameMs, lastSeekMs }) {
+  report(id, { positionSecs, durationSecs, paused, playing, playbackRate, sampledAtMs, hasAudioTracks, volume, ended = false, seek = false, firstFrameMs, lastSeekMs }) {
     const s = this.streams.get(id);
     if (!s) return;
+    let watchedSecs = 0;
+    if (typeof playing === 'boolean' && Number.isFinite(sampledAtMs) && sampledAtMs >= 0 &&
+        Number.isFinite(positionSecs) && positionSecs >= 0 && Number.isFinite(playbackRate) && playbackRate > 0) {
+      const previous = s.watchSample;
+      if (previous && sampledAtMs < previous.at) return;
+      if (previous?.playing) {
+        const elapsed = (sampledAtMs - previous.at) / 1000;
+        if (seek) {
+          if (elapsed <= MAX_SEEK_INTERVAL_SECS) watchedSecs = elapsed;
+        } else {
+          const advanced = Math.max(0, positionSecs - previous.position) / previous.rate;
+          watchedSecs = Math.min(elapsed, advanced);
+        }
+      }
+      s.watchSample = { at: sampledAtMs, position: positionSecs, rate: playbackRate, playing: playing && !ended };
+    }
+    if (typeof paused === 'boolean') s.paused = paused;
+    if (typeof hasAudioTracks === 'boolean') s.hasAudioTracks = hasAudioTracks;
+    if (Number.isFinite(volume) && volume >= 0 && volume <= 1) s.playerVolume = volume;
     if (Number.isFinite(durationSecs) && durationSecs > 0) s.durationSecs = durationSecs;
-    if (Number.isFinite(positionSecs) && positionSecs >= 0) s.positionSecs = positionSecs;
+    if (Number.isFinite(positionSecs) && positionSecs >= 0) {
+      s.positionSecs = positionSecs;
+    }
     if (seek) s.seeks += 1;
     if (Number.isFinite(firstFrameMs)) {
       s.firstFrameMs = firstFrameMs;
       s.onFirstFrame?.();
     }
     if (Number.isFinite(lastSeekMs)) s.lastSeekMs = lastSeekMs;
+    const finishedNow = ended && !s.reportedEnd;
+    s.reportedEnd = ended;
+    // An initial seek to a resume point doesn't represent new viewing on this device.
+    const seekedDuringPlayback = seek && s.hasWatched === true;
+    if (watchedSecs > 0) s.hasWatched = true;
     s.revision += 1;
-    this.library.progress(s.infoHash, s.fileIndex, { positionSecs: s.positionSecs, durationSecs: s.durationSecs, ended, revision: s.revision });
+    this.library.progress(s.infoHash, s.fileIndex, { positionSecs: s.positionSecs, durationSecs: s.durationSecs, ended: finishedNow, seek, revision: s.revision, watchedSecs, seekedDuringPlayback });
   }
 
   /**

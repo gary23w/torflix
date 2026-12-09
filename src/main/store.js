@@ -38,10 +38,22 @@ export class JsonStore {
     }
   }
 
+  // User-confirmed settings and queue edits must reach disk before success is reported.
+  saveSync(value) {
+    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    const tmp = this.file + '.' + process.pid + '.sync.tmp';
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8');
+      fs.renameSync(tmp, this.file);
+    } finally {
+      fs.rmSync(tmp, { force: true });
+    }
+  }
+
   /** Writes the value; writes are serialized and atomic. */
-  save(value) {
+  save(value, { strict = false } = {}) {
     const text = JSON.stringify(value, null, 2);
-    this.#chain = this.#chain.then(async () => {
+    const write = this.#chain.then(async () => {
       await fsp.mkdir(path.dirname(this.file), { recursive: true });
       const tmp = `${this.file}.${process.pid}.tmp`;
       try {
@@ -61,10 +73,10 @@ export class JsonStore {
         await fsp.rm(tmp, { force: true }).catch(() => {});
       }
     });
-    this.#chain = this.#chain.catch((err) => {
+    this.#chain = write.catch((err) => {
       console.error(`[store] could not save ${this.file}: ${err.message}`);
     });
-    return this.#chain;
+    return strict ? write : this.#chain;
   }
 
   /** Resolves once every pending write is on disk (shutdown). */
