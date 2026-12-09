@@ -316,6 +316,8 @@ export class Engine extends EventEmitter {
     if (!existing) return null;
     existing.lastUsedAt = Date.now();
     if (!BACKGROUND_ORIGINS.has(origin)) existing.claim();
+    // What the bridge fetched for a tab (bridge.js) and its owner now opens is the owner's.
+    if (existing.origin === 'bridge' && origin !== 'bridge' && !BACKGROUND_ORIGINS.has(origin)) existing.origin = origin;
     // A parked prefetch is wanted again (to play, queue, or preload): reconnect it.
     if (origin !== 'prefetch' && existing.pausedForPrefetch) existing.wake();
     if (existing.ready) return existing;
