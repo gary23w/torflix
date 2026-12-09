@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Library } from '../src/main/library.js';
+import { createCommands } from '../src/main/commands.js';
+import { identityOf, progressFor, Titles } from '../src/main/titles.js';
+import { localWatchSnapshot } from '../src/main/watch-history.js';
+import { WatchSync } from '../src/main/watch-sync.js';
+import { titleActions } from '../src/renderer/lib/title-actions.js';
+import { continueWatching } from '../src/renderer/views/browse.js';
+
+const networks = async () => [{ address: '127.0.0.1', netmask: '255.255.255.255' }];
+const networkTimeout = () => ({ signal: AbortSignal.timeout(4500) });
+
+const film = { kind: 'movie', key: 'movie:fixturefilm:2020', title: 'Fixture Film', year: 2020 };
+const series = { kind: 'tv', key: 'tv:fixtureshow:2021', title: 'Fixture Show', year: 2021, tvmazeId: 42 };
+const episode = { series: series.title, seriesKey: series.key, tvmazeId: 42, year: 2021, season: 2, episode: 4 };
+const media = (hash, title, extra) => ({
+  infoHash: hash.repeat(40), fileIndex: 0, source: 'magnet:?xt=urn:btih:' + hash.repeat(40),
+  title, torrentName: title, filePath: 'fixture/cache/' + title, mediaKind: 'video', ...extra,
+});
+const tvFilm = media('a', 'Fixture.Film.2020.1080p.mkv');
+const pcEpisode = media('b', 'Fixture.Show.2021.S02E04.720p.mp4', { episode });
+const tvEpisode = media('c', 'Fixture.Show.2021.S02E04.1080p.mp4', { episode });
+const played = (library, row, positionSecs, extra) => {
+  library.opened(row);
+  library.progress(row.infoHash, row.fileIndex, { positionSecs, durationSecs: 2400, watchedSecs: 3, ...extra });
+};
+const result = (sync, req) => progressFor(sync.history(), identityOf(req));
+
+test('paired profiles exchange film and episode progress, resume local copies and reconnect', { timeout: 16_000 }, async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'torflix-watch-sync-'));
+  const devices = [];
+  t.after(async () => {
+    for (const device of devices) await Promise.all([device.sync.close(), device.library.flush()]);
+    await rm(root, { recursive: true, force: true });
+  });
+  const device = (label, offlineItems) => {
+    const dataDir = path.join(root, label);
+    const library = new Library(dataDir);
+    const sync = new WatchSync({ dataDir, library, networks, offlineItems });
+    const value = { dataDir, library, sync };
+    devices.push(value);
+    return value;
+  };
+  const offline = () => [{ ...tvEpisode, progress: { state: 'complete' } }];
+  let tv = device('tv', offline);
+  let pc = device('pc');
+  const unpaired = device('unpaired');
+  played(tv.library, tvFilm, 1510);
+  played(pc.library, pcEpisode, 782);
+
+  const { invite: { codes: [code] } } = await tv.sync.makeInvite();
+  const wrong = code.replace(/[0-9A-F]$/, (last) => last === '0' ? '1' : '0');
+  await assert.rejects(unpaired.sync.connect(wrong), /Could not sync/);
+  assert.equal(tv.sync.status().paired, false);
+  assert.equal(unpaired.sync.history().length, 0);
+
+  assert.equal((await pc.sync.connect(code)).online, true);
+  assert.equal(tv.sync.status().online, true);
+  assert.equal(tv.sync.status().invite, null);
+  await assert.rejects(unpaired.sync.connect(code), /Could not sync/, 'one invite connects one device');
+
+  const filmProgress = result(pc.sync, film);
+  assert.equal(filmProgress.resume.resumeSecs, 1510);
+  assert.equal(filmProgress.resume.canReopen, false);
+  const localCopy = { link: 'fixture film copy' };
+  const filmAction = titleActions({ kind: 'movie', progress: filmProgress, best: localCopy }).primary;
+  assert.equal(filmAction.label, 'Resume from 25:10');
+  assert.deepEqual(filmAction.play, { kind: 'torrent', torrent: localCopy, positionSecs: 1510 });
+  assert.equal(pc.library.list().length, 1, 'peer progress does not turn into a local file');
+
+  const tvTitles = new Titles({
+    browse: { titles: new Map() }, metadata: { peek: () => null }, library: tv.library, watchSync: tv.sync,
+  });
+  const episodeAction = titleActions({ kind: 'tv', progress: tvTitles.page(series).progress, episodes: [] }).primary;
+  assert.equal(episodeAction.label, 'Resume S2 E4 from 13:02');
+  assert.equal(episodeAction.play.positionSecs, 782);
+  assert.equal(episodeAction.play.item.source, tvEpisode.source);
+  assert.equal(episodeAction.play.item.offlineOnly, true);
+  assert.equal((await tvTitles.episode(series, 2, 4)).fileIndex, tvEpisode.fileIndex);
+  assert.deepEqual(continueWatching(tv.sync.history()).find((item) => item.kind === 'tv').resumeEpisode, { season: 2, episode: 4 });
+
+  await Promise.all([tv.sync.close(), pc.sync.close(), tv.library.flush(), pc.library.flush()]);
+  const saved = await readFile(path.join(pc.dataDir, 'watch-sync-peer.json'), 'utf8');
+  assert.doesNotMatch(saved, /magnet:|fixture\/cache|infoHash|fileIndex/);
+  tv = device('tv', offline);
+  pc = device('pc');
+  assert.equal(result(pc.sync, film).resume.resumeSecs, 1510, 'last exchange remains available before reconnection');
+
+  await delay(15);
+  played(pc.library, media('d', 'Fixture.Film.2020.720p.mp4'), 420);
+  played(tv.library, tvEpisode, 2400, { ended: true });
+  tv.sync.start();
+  await tv.sync.listenPromise;
+  const updated = once(pc.sync, 'status', networkTimeout());
+  pc.sync.start();
+  await updated;
+  assert.equal(result(tv.sync, film).resume.resumeSecs, 420, 'a newer rewind beats an older, longer position');
+  assert.equal(result(pc.sync, series).last.completed, true);
+  assert.equal(continueWatching(pc.sync.history()).some((item) => item.kind === 'tv'), false);
+
+  const liveUpdate = once(pc.sync, 'history', { signal: AbortSignal.timeout(10_000) });
+  tv.library.progress(tvEpisode.infoHash, 0, { positionSecs: 333, durationSecs: 2400, watchedSecs: 2 });
+  await liveUpdate;
+  const replay = result(pc.sync, series).last;
+  assert.equal(replay.completed, true, 'a rewatch keeps the completion record');
+  assert.equal(replay.resumeSecs, 333, 'the next automatic exchange updates the running app');
+
+  await pc.sync.disconnect();
+  assert.equal(pc.sync.status().paired, false);
+  assert.equal(result(pc.sync, series).last.resumeSecs, 782, 'disconnect restores the local view of progress');
+  await pc.sync.close();
+  assert.equal(device('pc').sync.status().paired, false);
+});
+
+test('clearing history discards imported checkpoints across restarts and accepts new progress', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'torflix-clear-synced-history-'));
+  const devices = [];
+  t.after(async () => {
+    for (const device of devices) await Promise.all([device.sync.close(), device.library.flush()]);
+    await rm(root, { recursive: true, force: true });
+  });
+  const createDevice = (name) => {
+    const dataDir = path.join(root, name);
+    const library = new Library(dataDir);
+    const sync = new WatchSync({ dataDir, library, networks });
+    const device = { dataDir, library, sync };
+    devices.push(device);
+    return device;
+  };
+  const tv = createDevice('host');
+  let pc = createDevice('client');
+  const future = Date.now() + 60 * 60_000;
+  const clock = t.mock.method(Date, 'now', () => future);
+  try {
+    played(tv.library, tvFilm, 210);
+  } finally {
+    clock.mock.restore();
+  }
+  played(pc.library, pcEpisode, 70);
+  const { invite: { codes: [code] } } = await tv.sync.makeInvite();
+  await pc.sync.connect(code);
+  assert.equal(result(pc.sync, film).resume.resumeSecs, 210);
+
+  const commands = createCommands({ library: pc.library, watchSync: pc.sync }, {});
+  const localWrite = t.mock.method(pc.library, 'clear', async () => { throw new Error('Local save failed.'); });
+  await assert.rejects(commands.libraryClear(), /Local save failed/);
+  localWrite.mock.restore();
+  assert.equal(result(pc.sync, film).resume.resumeSecs, 210, 'a failed local save leaves the imported history intact');
+  const peerWrite = t.mock.method(pc.sync.historyStore, 'saveSync', () => { throw new Error('Peer save failed.'); });
+  await assert.rejects(commands.libraryClear(), /Local watch history was cleared. Synced progress could not be cleared/);
+  peerWrite.mock.restore();
+  assert.deepEqual(pc.library.list(), []);
+  assert.equal(result(pc.sync, film).resume.resumeSecs, 210);
+  await commands.libraryClear();
+  assert.deepEqual(await commands.continueHistory(), []);
+  const stored = JSON.parse(await readFile(path.join(pc.dataDir, 'watch-sync-peer.json'), 'utf8'));
+  assert.deepEqual(stored.rows, []);
+  assert.equal(pc.sync.status().paired, true);
+  assert.equal(tv.library.list()[0].positionSecs, 210);
+  await pc.sync.close();
+
+  pc = createDevice('client');
+  assert.deepEqual(pc.sync.history(), []);
+  await delay(15);
+  played(tv.library, tvEpisode, 330);
+  const synced = once(pc.sync, 'history', networkTimeout());
+  pc.sync.start();
+  await synced;
+  assert.equal(result(pc.sync, series).last.resumeSecs, 330);
+  assert.equal(result(pc.sync, film).resume, null, 'a clock correction does not bring back the cleared checkpoint');
+});
+
+test('only actual playback changes the portable checkpoint', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'torflix-checkpoint-'));
+  const library = new Library(dir);
+  t.after(async () => {
+    await library.flush();
+    await rm(dir, { recursive: true, force: true });
+  });
+  library.opened(pcEpisode);
+  library.progress(pcEpisode.infoHash, 0, { positionSecs: 800, durationSecs: 2400, seek: true });
+  assert.deepEqual(localWatchSnapshot(library.list()), [], 'an initial resume seek is not a viewing session');
+  library.progress(pcEpisode.infoHash, 0, { positionSecs: 810, durationSecs: 2400, watchedSecs: 2 });
+  const before = localWatchSnapshot(library.list());
+  library.opened(pcEpisode);
+  library.progress(pcEpisode.infoHash, 0, { positionSecs: 0, durationSecs: 2400 });
+  assert.deepEqual(localWatchSnapshot(library.list()), before);
+  library.progress(pcEpisode.infoHash, 0, { positionSecs: 450, durationSecs: 2400, seek: true, seekedDuringPlayback: true });
+  assert.equal(localWatchSnapshot(library.list())[0].positionSecs, 450);
+  await library.flush();
+  assert.equal(localWatchSnapshot(new Library(dir).list())[0].positionSecs, 450);
+});
+
+test('a partial rewatch on another copy keeps the episode watched in the portable snapshot', () => {
+  const finished = { ...pcEpisode, watchCheckpoint: { at: 1000, positionSecs: 2400, durationSecs: 2400, completed: true } };
+  const rewatch = { ...tvEpisode, watchCheckpoint: { at: 2000, positionSecs: 333, durationSecs: 2400, completed: false } };
+  const rows = localWatchSnapshot([finished, rewatch]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].at, 2000);
+  assert.equal(rows[0].positionSecs, 333);
+  assert.equal(rows[0].completed, true);
+  assert.equal(rows[0].replaying, true);
+  assert.equal(rewatch.watchCheckpoint.completed, false);
+});

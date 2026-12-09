@@ -2465,6 +2465,27 @@ optgroup:not(:disabled) {
   margin: 0 0 0.5rem;
 }
 
+.watch-sync,
+.watch-sync-form,
+.watch-sync-invite {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.watch-sync [hidden] { display: none; }
+.watch-sync .settings-help { margin: 0; }
+.watch-sync-form label { color: var(--text-muted); font-size: 0.85rem; }
+.watch-sync-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.watch-sync-actions input { flex: 1 1 12rem; min-width: 0; }
+.watch-sync-code {
+  padding: 0.6rem 0.75rem;
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
 .settings-field-copy {
   min-width: 0;
 }

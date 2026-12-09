@@ -320,6 +320,13 @@ export function createCommands(ctx, platform) {
 
   // ----- library and queue -----
   handle('libraryItems', () => library.list());
+  if (ctx.watchSync) {
+    handle('continueHistory', () => ctx.watchSync.history());
+    handle('watchSyncStatus', () => ctx.watchSync.status());
+    handle('watchSyncInvite', () => ctx.watchSync.makeInvite());
+    handle('watchSyncConnect', (code) => ctx.watchSync.connect(code));
+    handle('watchSyncDisconnect', () => ctx.watchSync.disconnect());
+  }
   handle('libraryRemove', async (infoHash, fileIndex) => {
     if (!isHash(infoHash) || !isInt(fileIndex)) throw fail('invalid', 'Bad request.');
     await library.remove(infoHash.toLowerCase(), fileIndex);
@@ -327,6 +334,11 @@ export function createCommands(ctx, platform) {
   });
   handle('libraryClear', async () => {
     await library.clear();
+    try {
+      await ctx.watchSync?.clearImportedHistory();
+    } catch {
+      throw fail('storage', 'Local watch history was cleared. Synced progress could not be cleared. Try clearing history again.');
+    }
     return true;
   });
   handle('loadQueue', () => library.loadQueue());

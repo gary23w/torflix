@@ -110,11 +110,12 @@ function mergeTorrents(...lists) {
 }
 
 export class Titles {
-  constructor({ browse, metadata, search, library }) {
+  constructor({ browse, metadata, search, library, watchSync }) {
     this.browse = browse;
     this.metadata = metadata;
     this.search = search;
     this.library = library;
+    this.watchSync = watchSync;
     /** Copies found by searching, by page key: `{ at, torrents }`. */
     this.copies = new Map();
   }
@@ -158,7 +159,7 @@ export class Titles {
   }
 
   #progress(req, torrents) {
-    const progress = progressFor(this.library.list(), identityOf(req), this.#seriesYears(req), req.resumeFile, req.resumeEpisode);
+    const progress = progressFor(this.watchSync?.history() ?? this.library.list(), identityOf(req), this.#seriesYears(req), req.resumeFile, req.resumeEpisode);
     const language = this.search?.audioLanguage;
     if (!language) return progress;
     const eligible = new Set((torrents ?? this.#torrents(req)).map((copy) => copy.infoHash?.toLowerCase()).filter(Boolean));

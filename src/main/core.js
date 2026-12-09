@@ -26,6 +26,7 @@ import { Cache, legacyCacheHashes, managedCacheDir } from './cache.js';
 import { MediaTools } from './media-tools.js';
 import { ShareServer } from './share.js';
 import { PhoneRemote } from './phone-remote.js';
+import { WatchSync } from './watch-sync.js';
 
 async function openDownloadStorage(dataDir, savedDir, { recoverFolder, desktop, chosenFolder, requireRegisteredCache }) {
   let downloadDir = savedDir;
@@ -116,7 +117,8 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
     library.queue.items.some((item) => item.infoHash === entry.infoHash || item.source === entry.source) || library.watched(entry.infoHash);
   if (!fallbackDownloadVolume) resume.prune(undefined, retainedMetadata).catch(() => {});
   const downloads = new Downloads({ engine, library, streams, settings, offline });
-  const titles = new Titles({ browse, metadata, search, library });
+  const watchSync = new WatchSync({ dataDir, library, offlineItems: () => downloads.offlineItems().filter((item) => !offline.isExpired(item)) });
+  const titles = new Titles({ browse, metadata, search, library, watchSync });
   const cache = new Cache({ managedDir: cacheDir, engine, library, settings, offline });
   const share = new ShareServer({ dataDir, settings, library, browse, titles, streams, version, ...shareOpts });
   const phoneRemote = new PhoneRemote({ dataDir, streams, library, downloads, metadata, send, platform,
@@ -131,6 +133,8 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   search.setSink((searchId, progress) => send('search-progress', { searchId, progress }));
   library.on('expired-playback-row', (id) => send('expired-playback-row', id));
   library.on('library-changed', () => send('library-changed', null));
+  watchSync.on('status', (status) => send('watch-sync-status', status));
+  watchSync.on('history', () => send('watch-sync-history', null));
   preloader.on('status', (status) => send('preload-status', status));
   prefetch.on('thumbnail', (payload) => send('thumbnail', payload));
   prefetch.on('prefetched', (payload) => send('prefetched', payload));
@@ -150,11 +154,12 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   });
   share.on('status', () => share.status().then((status) => send('share-status', status)));
 
-  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, dataDir, downloadDir, browse, titles, metadata, media, share, phoneRemote, offline };
+  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, dataDir, downloadDir, browse, titles, metadata, media, share, phoneRemote, offline, watchSync };
 
   ctx.startBackground = () => {
     downloads.start();
     cache.start();
+    watchSync.start();
   };
 
   /**
@@ -176,6 +181,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
         await preloader.destroy();
         await share.close();
         await phoneRemote.apply(false);
+        await watchSync.close();
         await server.close();
         await engine.destroy();
         await releaseNative();

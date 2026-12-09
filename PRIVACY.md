@@ -22,6 +22,7 @@ The optional phone remote serves a local HTTP page from your TV or computer. A s
 
 The host stores a hash of each pairing key. The phone browser saves its own key on the device. HTTP traffic is unencrypted, so enable this feature on trusted Wi-Fi. Turning it off closes the listener. “Forget all remotes” invalidates the saved keys.
 
+Continue watching sync is off until you pair two Torflix apps on your local network. While both are open, they exchange encrypted film and series titles, edition details, episode numbers, viewing positions and completion times. Each device saves its pairing key and the progress received from the other device in its local app data. **Clear history** in Library clears local and imported viewing progress on this device. Future progress from the paired device can still sync. Select **Disconnect device** in Settings to remove the pairing and its imported progress from this device.
 
 Video playback, subtitle processing, and FFmpeg audio decoding run on your device. Torflix does not upload your playback history or local files to a Torflix account service. BitTorrent sharing is separate from this and follows your torrent and sharing settings.
 

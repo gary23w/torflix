@@ -831,6 +831,11 @@ api.on('expired-playback-row', (id) => {
 api.on('library-changed', () => {
   if (currentView === 'library') libraryView.refresh();
 });
+api.on('watch-sync-history', () => {
+  if (currentView === 'browse') browseView.loadContinue();
+  if (currentView === 'title') titleView.refreshProgress();
+  if (currentView === 'library') libraryView.refresh();
+});
 api.on('torrent-error', ({ message }) => toast(message, { kind: 'error' }));
 api.on('engine-error', ({ message, restarting }) => toast(restarting ? `The torrent engine hit a network error (${message}) and is restarting.` : `Torrent engine: ${message}`, { kind: 'error', ms: 8000 }));
 // A stream the main process closed under the player (another video started, its torrent went
@@ -867,6 +872,7 @@ if (native) api.on('native-player', (ev) => player.handleNative(ev));
 const androidNavigation = android ? startTv({ api, nav, exit: () => native?.exit(), tvLayout }) : null;
 let phoneNavigation = androidNavigation;
 api.on('phone-remote-status', (status) => settingsView.setPhoneRemote(status));
+api.on('watch-sync-status', (status) => settingsView.setWatchSync(status));
 api.on('phone-command', async (request) => {
   if (!request || request.expires <= Date.now()) return;
   const { command } = request;

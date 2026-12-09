@@ -273,6 +273,8 @@ Torflix has no telemetry. Its traffic is:
   UDP 1900) and serves its folders and videos to them on port 8327, to their addresses only.
 - With the phone remote on, paired remotes on the local network can see playback and library
   details and control the app.
+- With Continue watching sync paired, two Torflix devices on the local network exchange
+  encrypted watch progress and episode details while both apps are open.
 
 FFmpeg, when used on the desktop, runs locally and reads only from the loopback stream server.
 

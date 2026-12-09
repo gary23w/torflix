@@ -53,6 +53,22 @@ test('Library merges matching history into verified downloads and confirms histo
   assert.equal(document.activeElement, view.heading);
 });
 
+test('Library offers history clearing when all visible progress came from the paired device', async () => {
+  let history = [{ title: 'Synced film', positionSecs: 210 }];
+  const view = new LibraryView(new Element('main'), {
+    api: {
+      libraryItems: async () => [], continueHistory: async () => history,
+      libraryClear: async () => { history = []; },
+    },
+    onError: assert.fail,
+  });
+  await view.refresh();
+  assert.equal(view.clearButton.disabled, false);
+  view.clearButton.events.click();
+  await view.confirmation.querySelectorAll('button')[1].events.click();
+  assert.equal(view.clearButton.disabled, true);
+});
+
 test('Continue offline resumes a partial rewatch and Play again starts from the beginning', async () => {
   const source = readFileSync(new URL('../src/renderer/app.js', import.meta.url), 'utf8');
   const playHistory = source.match(/^function playHistory\([\s\S]*?^\}/m)[0];
