@@ -155,6 +155,11 @@ const titleView = new TitleView(views.title, {
   browseTitles: () => browseView.allTitles(),
   onError,
   onDiscussion: (el, name) => {
+    // Without Social the "Members' reviews" section goes too: the stylesheet hides it with
+    // :has(), which TV WebViews older than 105 lack.
+    const section = el.closest('.title-social');
+    if (section) section.hidden = !settings().community?.service;
+    if (!settings().community?.service) return;
     const title = titleNamed(name);
     if (title) new Discussion(el, discussionOpts).show({ title, headings: false });
   },
@@ -228,6 +233,7 @@ const settingsView = new SettingsView(views.settings, {
   onChanged: (view, message) => {
     state.settings = view;
     queuePanel.renderMenu();
+    updateRail();
     if (message) toast(message);
   },
   onError,
@@ -323,6 +329,8 @@ function updateRail() {
     hasTorrent: state.torrents.length > 0,
     playing: state.playing !== null,
     upcoming: Q.upcoming(state.queue).length,
+    // Social switched off (or not in this edition): no Social page to go to.
+    social: Boolean(settings().community?.service),
   });
 }
 

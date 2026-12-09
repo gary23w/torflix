@@ -217,6 +217,23 @@ function normalize(raw) {
   return merged;
 }
 
+/**
+ * What a store edition (the Microsoft Store package; the Google Play build) fixes, and the
+ * reason Settings gives. Those editions have no adult categories and no Torflix Social; the
+ * direct downloads keep both as ordinary settings.
+ */
+export const STORE_LOCKS = Object.freeze({
+  'search.hideAdult': { value: true, reason: 'Adult categories stay hidden in this edition.' },
+  'community.service': { value: '', reason: 'Torflix Social is not part of this edition.' },
+});
+
+const getField = (s, field) => field.split('.').reduce((o, key) => o?.[key], s);
+function setField(s, field, value) {
+  const keys = field.split('.');
+  const last = keys.pop();
+  keys.reduce((o, key) => o[key], s)[last] = value;
+}
+
 /** Resets invalid fields to their defaults; returns a note per fix. */
 function sanitize(s) {
   const fixes = [];
@@ -243,15 +260,19 @@ export class SettingsStore extends EventEmitter {
    * @param {boolean} [opts.usedBefore] Torflix ran here before, though it saved no settings
    * @param {boolean} [opts.bridge] on a computer: the bridge is switched on, once, and says so
    * @param {boolean} [opts.smallBridge] on a TV: the bridge's allowances start small
+   * @param {Record<string, {value: any, reason: string}>} [opts.locks] settings this edition
+   *   fixes (STORE_LOCKS): they hold `value` whatever the file says, and a change is refused
    */
-  constructor(dataDir, defaultDownloadDir, { shareAfterWatching = false, usedBefore = false, bridge = false, smallBridge = false } = {}) {
+  constructor(dataDir, defaultDownloadDir, { shareAfterWatching = false, usedBefore = false, bridge = false, smallBridge = false, locks = {} } = {}) {
     super();
     this.store = new JsonStore(path.join(dataDir, 'settings.json'), defaultSettings);
     this.defaultDownloadDir = defaultDownloadDir;
+    this.locks = locks;
     const loaded = this.store.loadSync();
     const existed = usedBefore || this.store.loadedFromFile === true;
     this.settings = normalize(loaded);
     this.loadProblems = [...this.store.problems, ...sanitize(this.settings)];
+    for (const [field, { value }] of Object.entries(this.locks)) setField(this.settings, field, value);
     if (shareAfterWatching && !this.settings.bandwidth.sharingSwitchedOn) {
       const b = this.settings.bandwidth;
       if (existed && !b.seedAfterWatching) {
@@ -286,6 +307,7 @@ export class SettingsStore extends EventEmitter {
       restartRequired: [...this.restartRequired],
       defaultDownloadDir: this.defaultDownloadDir,
       activeDownloadDir: this.activeDownloadDir,
+      ...(Object.keys(this.locks).length > 0 ? { lockedFields: Object.keys(this.locks) } : {}),
     };
   }
 
@@ -307,6 +329,9 @@ export class SettingsStore extends EventEmitter {
     const next = merge(this.settings, patch, defaultSettings(), '', changed);
     next.version = SCHEMA_VERSION;
     const errors = problems(next);
+    for (const [field, { value, reason }] of Object.entries(this.locks)) {
+      if (getField(next, field) !== value) errors.push({ field, message: reason });
+    }
     if (errors.length > 0) {
       const err = new Error('Some settings are invalid.');
       err.fieldErrors = errors;
