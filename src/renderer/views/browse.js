@@ -9,6 +9,7 @@ import { h, icon, ICONS, replace, clear } from '../lib/dom.js';
 import { posterCard, fillCard, rankCard } from './poster-card.js';
 import { parseRelease, titleKey } from '../../shared/release.js';
 import { formatTime } from '../../shared/format.js';
+import { resumePosition } from '../../shared/watch.js';
 
 /** How long Browse is on screen before its hero's best torrent is preloaded. */
 const HERO_PRELOAD_DELAY_MS = 3000;
@@ -16,9 +17,6 @@ const HERO_PRELOAD_DELAY_MS = 3000;
 const TOP_RANKS = 10;
 /** Titles in the Continue watching row, most recently watched first. */
 const CONTINUE_COUNT = 12;
-/** Watched less than this, or this near the end, a video is not worth continuing (the library's rule). */
-const CONTINUE_MARGIN_SECS = 10;
-
 /**
  * What the library says is worth continuing, one card per title: the film, or the series at
  * its last episode, with how far it got.
@@ -27,8 +25,7 @@ export function continueWatching(items) {
   const out = [];
   const seen = new Set();
   for (const it of items) {
-    if (it.completed || !(it.positionSecs >= CONTINUE_MARGIN_SECS)) continue;
-    if (it.durationSecs && it.positionSecs > it.durationSecs - CONTINUE_MARGIN_SECS) continue;
+    if (resumePosition(it) === null) continue;
     const file = parseRelease(it.title);
     const torrent = parseRelease(it.torrentName);
     const named = torrent?.kind === 'tv' || file?.kind !== 'tv' ? torrent ?? file : file;
