@@ -367,6 +367,25 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
         }
 
         @JavascriptInterface
+        fun requestStorageCache(request: Int, clearId: String, expectedDirectory: String): Boolean = runCatching {
+            val bridge = NodeBackend.bridge ?: return false
+            val active = DownloadVolumes.Target(bridge.volumeId, bridge.downloadDirectory)
+            val targets = DownloadVolumes.cacheTargets(applicationContext, active)
+            if (clearId.isNotEmpty() && (0 until targets.length()).none { index ->
+                val target = targets.getJSONObject(index)
+                target.optString("id") == clearId && target.optString("directory") == expectedDirectory &&
+                    target.optBoolean("writable")
+            }) return false
+            Rpc.storageCache(bridge, JSONArray().put(targets).put(clearId)) { result ->
+                if (loadedBridge === bridge && bridge === NodeBackend.bridge && !leaving && !isDestroyed) {
+                    emitToPage("storage-cache", JSONObject().put("request", request)
+                        .put("result", result ?: JSONObject.NULL))
+                }
+            }
+            true
+        }.getOrDefault(false)
+
+        @JavascriptInterface
         fun openLink(url: String) {
             main.post { openExternal(url) }
         }

@@ -22,6 +22,7 @@ internal object DownloadVolumes {
 
     private data class Drive(
         val id: String, val label: String, val base: File, val writable: Boolean, val legacyId: String? = null,
+        val appScoped: Boolean = true,
     ) {
         val target get() = Target(id, File(base, "Torflix"))
         fun matches(id: String?) = this.id == id || (id != null && legacyId == id)
@@ -84,7 +85,7 @@ internal object DownloadVolumes {
                 if (volume.isPrimary || !displayed(volume)) continue
                 val root = volume.directory ?: continue
                 val id = id(volume, root)
-                if (result.none { it.id == id }) result += Drive(id, volume.getDescription(app), root, false)
+                if (result.none { it.id == id }) result += Drive(id, volume.getDescription(app), root, false, appScoped = false)
             }
         }
         return result
@@ -135,12 +136,30 @@ internal object DownloadVolumes {
         false
     }.getOrDefault(false)
 
+    /** App-specific folders only. A volume exposed just for capacity has no cache target. */
+    @Synchronized
+    fun cacheTargets(app: Context, active: Target): JSONArray {
+        val rows = JSONArray()
+        val activePath = active.directory.canonicalFile
+        for (drive in drives(app, active.takeIf { it.id == PRIMARY }?.directory)) {
+            if (!drive.appScoped || drive.id == active.id) continue
+            val directory = drive.target.directory
+            val canonical = runCatching { directory.canonicalFile }.getOrNull() ?: continue
+            val expected = runCatching { File(drive.base.canonicalFile, "Torflix") }.getOrNull()
+            if (canonical != expected || canonical == activePath || !directory.isDirectory) continue
+            rows.put(JSONObject().put("id", drive.id).put("directory", directory.path)
+                .put("canonical", canonical.path).put("writable", drive.writable))
+        }
+        return rows
+    }
+
     @Synchronized
     fun snapshot(app: Context, activeId: String?, activeDirectory: File?): String {
         val saved = preferences(app).getString(PREFERRED, PRIMARY) ?: PRIMARY
         val discovered = drives(app, activeDirectory?.takeIf { activeId == PRIMARY })
         val available = discovered.filter { drive ->
             drive.id != PRIVATE || drive.id == activeId || drive.matches(saved) ||
+                drive.target.directory.isDirectory ||
                 discovered.none { it.id == PRIMARY && it.writable }
         }
         val preferred = available.firstOrNull { it.matches(saved) }?.id ?: saved
@@ -157,7 +176,7 @@ internal object DownloadVolumes {
             }
             val writable = drive.writable && (activePath == null || activePath == drive.target.directory)
             val row = JSONObject().put("id", drive.id).put("label", label).put("writable", writable)
-            if (writable || activePath != null) {
+            if (writable || activePath != null || (drive.appScoped && drive.target.directory.isDirectory)) {
                 row.put("directory", (activePath ?: drive.target.directory).path)
             }
             val stats = directory?.let { runCatching { StatFs(it.path) }.getOrNull() }

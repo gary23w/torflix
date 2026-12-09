@@ -84,10 +84,10 @@ export class Cache {
   }
 
   /** Top-level entries of the download folder with their size and age. */
-  async #entries() {
+  async #entries(directory = this.downloadDir) {
     let list;
     try {
-      list = await fsp.readdir(this.downloadDir, { withFileTypes: true });
+      list = await fsp.readdir(directory, { withFileTypes: true });
     } catch {
       return [];
     }
@@ -95,7 +95,7 @@ export class Cache {
     const counter = { files: 0, complete: true };
     for (const e of list) {
       if (e.name.startsWith('.')) continue;
-      const p = path.join(this.downloadDir, e.name);
+      const p = path.join(directory, e.name);
       let bytes = 0;
       let newest = 0;
       if (e.isDirectory()) {
@@ -119,8 +119,8 @@ export class Cache {
     return out;
   }
 
-  async usage() {
-    const entries = await this.#entries();
+  async usage(directory = this.downloadDir) {
+    const entries = await this.#entries(directory);
     const protectedNames = this.#protectedNames();
     const limitGb = this.settings.settings.storage.cacheLimitGb;
     const reclaimable = entries.filter((e) => !protectedNames.has(e.name));
@@ -135,13 +135,14 @@ export class Cache {
   }
 
   /** Removes finished, unqueued downloads nothing has open. */
-  async clear() {
-    const entries = await this.#entries();
+  async clear(directory = this.downloadDir, beforeRemoval) {
+    const entries = await this.#entries(directory);
     const protectedNames = this.#protectedNames();
+    const candidates = entries.filter((e) => !protectedNames.has(e.name));
+    if (beforeRemoval && candidates.length > 0) await beforeRemoval();
     let removedBytes = 0;
     let removed = 0;
-    for (const e of entries) {
-      if (protectedNames.has(e.name)) continue;
+    for (const e of candidates) {
       try {
         await fsp.rm(e.path, { recursive: true, force: true });
         removedBytes += e.bytes;

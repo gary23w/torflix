@@ -36,7 +36,10 @@ object NodeBackend {
     private const val STOP_WAIT_MS = 4_000L
 
     /** Where the page and its commands are served, and the token every request must carry. */
-    data class Bridge(val port: Int, val token: String, val volumeId: String, val downloadDirectory: File) {
+    data class Bridge(
+        val port: Int, val token: String, val volumeId: String, val downloadDirectory: File,
+        internal val storageToken: String,
+    ) {
         val origin get() = "http://127.0.0.1:$port"
     }
 
@@ -175,6 +178,7 @@ object NodeBackend {
             }
             val root = unpack(app)
             val token = randomHex(16)
+            val storageToken = randomHex(16)
             val downloads = DownloadVolumes.forLaunch(app, synchronized(this) { sessionVolume })
             // Report the PID before Node starts. exec keeps it the same for the engine,
             // including on Android versions where java.lang.Process has no pid() method.
@@ -184,6 +188,7 @@ object NodeBackend {
             ).directory(root)
             builder.environment().apply {
                 put("TORFLIX_TOKEN", token)
+                put("TORFLIX_STORAGE_TOKEN", storageToken)
                 put("TORFLIX_DATA", File(app.filesDir, "data").path)
                 put("TORFLIX_DOWNLOADS", downloads.directory.path)
                 put("TORFLIX_VOLUME_ID", downloads.id)
@@ -219,7 +224,7 @@ object NodeBackend {
                 }
                 if (line.startsWith(READY)) {
                     val port = JSONObject(line.removePrefix(READY)).getInt("port")
-                    val b = Bridge(port, token, downloads.id, downloads.directory)
+                    val b = Bridge(port, token, downloads.id, downloads.directory, storageToken)
                     synchronized(this) {
                         if (generation != run || process !== p) return@read
                         bridge = b

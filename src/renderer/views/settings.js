@@ -20,6 +20,10 @@ export class SettingsView {
     /** Sharing to TVs: its name, addresses and any problem (shareStatus). */
     this.share = null;
     this.volumeNotice = api.platform === 'android-tv' ? h('p.help', { role: 'status', tabindex: '-1' }) : null;
+    this.volumeCache = new Map();
+    this.volumeCacheRequest = 0;
+    this.clearingVolume = null;
+    if (this.volumeNotice) api.on('storage-cache', (event) => this.#storageCacheResult(event));
     this.fieldErrors = new Map();
     this.render();
   }
@@ -40,6 +44,7 @@ export class SettingsView {
       this.info = info;
       this.view = view;
       this.render();
+      this.#requestVolumeCache();
       [this.usage, this.tools, this.share] = await Promise.all([this.api.cacheUsage(), this.api.mediaTools().catch(() => null), this.api.shareStatus().catch(() => null)]);
       this.render();
     } catch (err) {
@@ -65,6 +70,38 @@ export class SettingsView {
     this.render();
   }
 
+  #requestVolumeCache(drive = null) {
+    const bridge = globalThis.tpNative;
+    if (typeof bridge?.requestStorageCache !== 'function' || this.clearingVolume) return;
+    const request = ++this.volumeCacheRequest;
+    this.clearingVolume = drive?.label ?? null;
+    if (drive) {
+      this.volumeNotice.textContent = `Clearing Torflix cache on ${drive.label}…`;
+      this.render();
+      this.volumeNotice.focus({ preventScroll: true });
+    }
+    try {
+      if (bridge.requestStorageCache(request, drive?.id ?? '', drive?.directory ?? '')) return;
+    } catch {
+      // The current storage snapshot will be refreshed below.
+    }
+    this.#storageCacheResult({ request, result: null });
+  }
+
+  #storageCacheResult({ request, result }) {
+    if (request !== this.volumeCacheRequest) return;
+    if (result) this.volumeCache = new Map(result.volumes.map((entry) => [entry.id, entry]));
+    const label = this.clearingVolume;
+    this.clearingVolume = null;
+    if (label) {
+      this.volumeNotice.textContent = result?.cleared?.removedDownloads > 0
+        ? `Cleared ${formatBytes(result.cleared.removedBytes)} from ${label}.`
+        : `Could not clear the cache on ${label}.`;
+    }
+    this.render();
+    if (label) this.volumeNotice.focus({ preventScroll: true });
+  }
+
   #androidStorage() {
     const bridge = globalThis.tpNative;
     if (!this.volumeNotice || typeof bridge?.storageVolumes !== 'function') return null;
@@ -78,6 +115,8 @@ export class SettingsView {
     if (!Array.isArray(drives) || !drives.length) return null;
     const canSelect = typeof bridge.selectStorageVolume === 'function';
     const choices = drives.map((drive) => {
+      const cache = this.volumeCache.get(drive.id);
+      const usage = drive.id !== active && cache?.directory === drive.directory ? cache?.usage : null;
       const state = !drive.writable ? 'Unavailable' : drive.id === active ? 'In use' : drive.id === preferred ? 'After restart' : '';
       const measured = Number.isFinite(drive.total) && drive.total > 0 &&
         Number.isFinite(drive.used) && drive.used >= 0 && Number.isFinite(drive.free) &&
@@ -93,8 +132,15 @@ export class SettingsView {
         drive.directory ? h('details', null,
           h('summary', { tabindex: '0', 'aria-label': `Download folder on ${drive.label}` }, 'Folder'),
           h('div.path', null, drive.directory)) : null,
+        usage ? h('p.help', null, `${usage.complete ? '' : 'At least '}${formatBytes(usage.bytes)} in Torflix cache`) : null,
+        usage?.reclaimableDownloads > 0 && drive.writable ? h('button.btn.secondary.small', {
+          type: 'button', disabled: Boolean(this.clearingVolume),
+          'aria-label': `Clear Torflix cache on ${drive.label}`,
+          onclick: () => this.#requestVolumeCache(drive),
+        }, 'Clear cache') : null,
         drive.writable && canSelect ? h('button.btn.small', {
           type: 'button',
+          disabled: Boolean(this.clearingVolume),
           dataset: { key: 'storage-' + drive.id },
           'aria-label': (drive.id === preferred ? 'Verify ' : 'Use ') + drive.label,
           onclick: () => {
@@ -107,6 +153,7 @@ export class SettingsView {
               this.volumeNotice.textContent = `Could not verify ${drive.label}.`;
             }
             this.render();
+            this.#requestVolumeCache();
             this.volumeNotice.focus({ preventScroll: true });
           },
         }, drive.id === preferred ? 'Verify drive' : 'Use drive') : null,
@@ -119,6 +166,7 @@ export class SettingsView {
           onclick: () => {
             this.volumeNotice.textContent = 'Storage devices refreshed.';
             this.render();
+            this.#requestVolumeCache();
             this.volumeNotice.focus({ preventScroll: true });
           },
         }, 'Refresh drives')),
