@@ -32,7 +32,9 @@ if (process.argv.includes('--serve')) {
   const { MemoryStore } = await import(pathToFileURL(path.join(lib, 'store.js')));
   // SOCIAL_OWNERS (or --owner <address>, repeated): who moderates this copy.
   const owners = [...(process.env.SOCIAL_OWNERS ?? '').split(','), ...process.argv.flatMap((a, i, all) => (a === '--owner' ? [all[i + 1]] : []))].map((a) => String(a ?? '').trim()).filter(Boolean);
-  const handle = createSocial({ store: new MemoryStore(), owners });
+  // A signer of its own, new each run: passes and a blocklist for bridges that use this copy.
+  const { signerOf } = await import(pathToFileURL(path.join(lib, 'pass.js')));
+  const handle = createSocial({ store: new MemoryStore(), owners, signer: await signerOf() });
   const port = Number(process.env.PORT ?? 8788);
   http
     .createServer(async (req, res) => {
