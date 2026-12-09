@@ -94,20 +94,24 @@ for (const name of ['mark.svg', 'icon.png', 'icon.ico']) await fsp.copyFile(path
 // The desktop page talks to nothing but its own process. This one talks to trackers
 // (WebSocket), web seeds and the metadata service (or one run on this computer to try it,
 // which Settings accepts at http://127.0.0.1), and plays video from its own address.
+// A browser tab shows the page's icon; a page that names none makes the browser ask the
+// site's root for one, which on a shared host is somebody else's address.
+const icons = (root) => `<link rel="icon" type="image/svg+xml" href="${root}assets/mark.svg" />\n    <link rel="icon" type="image/png" href="${root}assets/icon.png" />`;
 const index = path.join(OUT, 'renderer', 'index.html');
 const html = await fsp.readFile(index, 'utf8');
 const adapted = html
   .replace("script-src 'self'", "script-src 'self' 'wasm-unsafe-eval'")
   .replace("connect-src 'none'", "connect-src 'self' https: wss: http://127.0.0.1:*; worker-src 'self'")
   .replace('media-src http://127.0.0.1:* blob:', "media-src 'self' blob:")
+  .replace('<link rel="stylesheet"', `${icons('../')}\n    <link rel="stylesheet"`)
   .replace('<script type="module"', '<script type="module" src="web.js"></script>\n    <script type="module"');
-if (!adapted.includes("connect-src 'self' https: wss:") || !adapted.includes("media-src 'self' blob:") || !adapted.includes('src="web.js"')) {
+if (!adapted.includes("connect-src 'self' https: wss:") || !adapted.includes("media-src 'self' blob:") || !adapted.includes('src="web.js"') || !adapted.includes('rel="icon"')) {
   throw new Error('index.html no longer has the CSP or module script the web build adapts');
 }
 await fsp.writeFile(index, adapted);
 await fsp.writeFile(
   path.join(OUT, 'index.html'),
-  '<!doctype html>\n<html lang="en">\n  <head>\n    <meta charset="utf-8" />\n    <meta http-equiv="refresh" content="0; url=renderer/" />\n    <title>Torflix</title>\n  </head>\n  <body><a href="renderer/">Torflix</a></body>\n</html>\n',
+  `<!doctype html>\n<html lang="en">\n  <head>\n    <meta charset="utf-8" />\n    <meta http-equiv="refresh" content="0; url=renderer/" />\n    ${icons('')}\n    <title>Torflix</title>\n  </head>\n  <body><a href="renderer/">Torflix</a></body>\n</html>\n`,
 );
 
 const size = (await fsp.stat(path.join(OUT, 'renderer', 'web.js'))).size;
