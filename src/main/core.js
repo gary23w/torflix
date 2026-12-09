@@ -67,13 +67,17 @@ async function openDownloadStorage(dataDir, savedDir, { recoverFolder, desktop, 
  * @param {object} opts
  * @param {string} opts.dataDir settings, library, resume data and lookup caches
  * @param {string} opts.defaultDownloadDir used when none is chosen in Settings
+ * @param {(folder: string) => string} [opts.resumeDirFor] resolve the active volume's resume store
  * @param {(name: string, payload: any) => void} opts.send delivers an event to the window
  * @param {string} opts.version Torflix's version, for the User-Agent metadata sources see
  * @param {string} opts.platform 'desktop' or 'android-tv', the same
  * @param {(folder: string, reason: string) => Promise<string|{folder:string, replaceMissing:boolean}|null>} [opts.recoverFolder] retry, choose a folder, or quit
  * @param {object} [opts.share] for sharing to TVs (share.js): `deviceName`, `iconPath`, `onMulticast`
  */
-export async function createCore({ dataDir, defaultDownloadDir, send, version = '0', platform = null, share: shareOpts = {}, recoverFolder }) {
+export async function createCore({
+  dataDir, defaultDownloadDir, send, version = '0', platform = null, share: shareOpts = {},
+  recoverFolder, resumeDirFor = () => path.join(dataDir, 'resume'),
+}) {
   // On a computer Torflix keeps sharing what was watched (until the ratio in Settings):
   // Torflix in a browser tab can get a film only from a computer that still has it. It is
   // switched on once, with a notice where it was off (settings.js). The TV and the Pi, which
@@ -82,6 +86,8 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   // Settings are saved only once changed: a library, a queue or Browse rows show Torflix ran here.
   const usedBefore = ['library.json', 'queue.json', 'browse-cache.json'].some((name) => fs.existsSync(path.join(dataDir, name)));
   const settings = new SettingsStore(dataDir, defaultDownloadDir, { shareAfterWatching: onComputer, usedBefore, bridge: onComputer });
+  // Android's native volume picker establishes the app-specific destination.
+  if (platform === 'android-tv') settings.activeDownloadDir = defaultDownloadDir;
   const savedDir = settings.activeDownloadDir;
   const storage = await openDownloadStorage(dataDir, savedDir, {
     recoverFolder, desktop: platform === 'desktop', chosenFolder: settings.settings.storage.downloadDir !== null,
@@ -89,10 +95,12 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   if (!storage) return null;
   const { downloadDir, cacheDir } = storage;
   const changedLocation = path.relative(savedDir, downloadDir) !== '';
-  const legacyHashes = await legacyCacheHashes(dataDir, downloadDir, cacheDir, savedDir);
+  const resumeDir = resumeDirFor(downloadDir);
+  const legacyHashes = await legacyCacheHashes(dataDir, downloadDir, cacheDir,
+    platform === 'android-tv' ? downloadDir : savedDir, resumeDir);
   const library = new Library(dataDir);
   // Saved metadata and volume-bound piece maps let unchanged downloads reopen directly.
-  const resume = new ResumeStore(path.join(dataDir, 'resume'));
+  const resume = new ResumeStore(resumeDir);
   // On a computer the engine also meets peers over WebRTC, through WebSocket trackers: that is
   // how Torflix in a browser tab (src/web), which can reach no ordinary peer, gets what this
   // one has. The TV and Raspberry Pi bundles have no WebRTC (tools/android/webrtc-stub.js).

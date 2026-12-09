@@ -89,14 +89,15 @@ const INFO_HASH = /^[0-9a-f]{40}$/;
 export const TORRENT_STORAGE = '.torrents';
 
 /** Only hashes recorded for the original location can import its flat files. */
-export async function legacyCacheHashes(dataDir, downloadDir, cacheDir, originalDir = downloadDir) {
-  const file = path.join(dataDir, 'legacy-cache.json');
+export async function legacyCacheHashes(dataDir, downloadDir, cacheDir, originalDir = downloadDir, resumeDir = path.join(dataDir, 'resume')) {
+  const recordDir = resumeDir === path.join(dataDir, 'resume') ? dataDir : resumeDir;
+  const file = path.join(recordDir, 'legacy-cache.json');
   let legacy;
   try {
     legacy = JSON.parse(await fsp.readFile(file, 'utf8'));
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
-    const files = await fsp.readdir(path.join(dataDir, 'resume')).catch((err) => {
+    const files = await fsp.readdir(resumeDir).catch((err) => {
       if (err.code !== 'ENOENT') throw err;
       return [];
     });
@@ -104,6 +105,7 @@ export async function legacyCacheHashes(dataDir, downloadDir, cacheDir, original
     legacy = { ...location, hashes: files.filter((name) => name.endsWith('.torrent'))
       .map((name) => name.slice(0, -8)).filter((hash) => INFO_HASH.test(hash)) };
     const tmp = file + '.' + randomUUID() + '.tmp';
+    await fsp.mkdir(recordDir, { recursive: true });
     await fsp.writeFile(tmp, JSON.stringify(legacy), { flag: 'wx' });
     await fsp.rename(tmp, file);
   }
@@ -263,15 +265,15 @@ export class Cache {
   }
 
   /** Hash-owned directories of the managed cache with their size and age. */
-  async #entries() {
-    await this.engine.migrateLegacyStorage();
+  async #entries(directory = this.downloadDir) {
+    if (directory === this.downloadDir) await this.engine.migrateLegacyStorage();
     let list;
     try {
-      if (!(await fsp.lstat(this.downloadDir)).isDirectory()) return Object.assign([], { complete: false });
+      if (!(await fsp.lstat(directory)).isDirectory()) return Object.assign([], { complete: false });
     } catch {
       return Object.assign([], { complete: false });
     }
-    const storage = path.join(this.downloadDir, TORRENT_STORAGE);
+    const storage = path.join(directory, TORRENT_STORAGE);
     const out = [];
     const counter = { files: 0, complete: true };
     try {
@@ -283,13 +285,14 @@ export class Cache {
     }
     for (const e of list) {
       if (!INFO_HASH.test(e.name) || !e.isDirectory()) continue;
-      const { total, newest } = await sizeOf(torrentStoragePath(this.downloadDir, e.name), counter);
-      out.push({ infoHash: e.name, bytes: total, newest });
+      const location = torrentStoragePath(directory, e.name);
+      const { total, newest } = await sizeOf(location, counter);
+      out.push({ infoHash: e.name, path: location, bytes: total, newest, directory: true });
       if (counter.files >= MAX_FILES_COUNTED && !counter.complete) break;
     }
     // Flat files in this installation's cache still take space. Their ownership
     // cannot be assigned to a single torrent safely enough for automatic removal.
-    const legacy = await sizeOf(this.downloadDir, counter, [TORRENT_STORAGE, '.imports']);
+    const legacy = await sizeOf(directory, counter, [TORRENT_STORAGE, '.imports']);
     out.legacyBytes = legacy.total;
     out.complete = counter.complete;
     out.files = counter.files;
@@ -302,11 +305,15 @@ export class Cache {
       fsp.statfs(this.downloadDir).then(deviceSpace).catch(() => null),
     ]);
     const protectedHashes = this.#protectedHashes();
-    const limitGb = this.settings.settings.storage.cacheLimitGb;
     const reclaimable = entries.filter(({ infoHash }) => !protectedHashes.has(infoHash) && !this.engine.storageBusy(infoHash));
+    return this.#usage(this.downloadDir, device, entries, reclaimable);
+  }
+
+  #usage(directory, device, entries, reclaimable) {
+    const limitGb = this.settings.settings.storage.cacheLimitGb;
     return {
       device,
-      cacheDirectory: this.downloadDir,
+      cacheDirectory: directory,
       bytes: entries.reduce((n, e) => n + e.bytes, entries.legacyBytes ?? 0),
       legacyBytes: entries.legacyBytes ?? 0,
       files: entries.files ?? 0,
@@ -315,6 +322,88 @@ export class Cache {
       reclaimableBytes: reclaimable.reduce((n, e) => n + e.bytes, 0),
       reclaimableDownloads: reclaimable.length,
     };
+  }
+
+  /** Files written before managed storage still belong to Android's app-specific folder. */
+  async #inactiveEntries(directory, managedDir) {
+    const entries = managedDir ? await this.#entries(managedDir) : [];
+    const counter = { files: entries.files ?? 0, complete: entries.complete ?? true };
+    const flat = await fsp.readdir(directory, { withFileTypes: true }).catch(() => {
+      counter.complete = false;
+      return [];
+    });
+    for (const entry of flat) {
+      if (entry.name.startsWith('.') || entry.name.toLowerCase().startsWith('torflix-cache-')) continue;
+      if (!entry.isFile() && !entry.isDirectory()) continue;
+      if (counter.files >= MAX_FILES_COUNTED) {
+        counter.complete = false;
+        break;
+      }
+      const location = path.join(directory, entry.name);
+      const stat = await fsp.lstat(location).catch(() => {
+        counter.complete = false;
+        return null;
+      });
+      if (entry.isDirectory() && stat?.isDirectory()) {
+        const { total } = await sizeOf(location, counter);
+        entries.push({ name: entry.name, path: location, bytes: total, directory: true });
+      } else if (entry.isFile() && stat?.isFile()) {
+        counter.files++;
+        entries.push({ name: entry.name, path: location, bytes: diskBytes(stat), directory: false });
+      }
+    }
+    entries.files = counter.files;
+    entries.complete = counter.complete;
+    return entries;
+  }
+
+  #inactiveReclaimable(entries) {
+    const hashes = this.#protectedHashes();
+    const names = new Set();
+    const nameKey = (value) => String(value ?? '').normalize('NFC').toLowerCase();
+    for (const item of this.library.queue.items) {
+      names.add(nameKey(item.torrentName));
+      names.add(nameKey(item.title));
+    }
+    for (const entry of this.engine.entries.values()) names.add(nameKey(entry.torrent?.name));
+    return entries.filter((entry) => entry.infoHash ? !hashes.has(entry.infoHash) : !names.has(nameKey(entry.name)));
+  }
+
+  async inactiveUsage(directory, managedDir, writable) {
+    const [entries, device] = await Promise.all([
+      this.#inactiveEntries(directory, managedDir),
+      fsp.statfs(directory).then(deviceSpace).catch(() => null),
+    ]);
+    const reclaimable = writable && entries.complete ? this.#inactiveReclaimable(entries) : [];
+    return this.#usage(directory, device, entries, reclaimable);
+  }
+
+  /** Explicit cleanup of a previously verified Android volume. */
+  async clearInactive(directory, managedDir, { verify, beforeRemoval }) {
+    const entries = await this.#inactiveEntries(directory, managedDir);
+    const candidates = entries.complete ? this.#inactiveReclaimable(entries) : [];
+    let removedBytes = 0;
+    let removedDownloads = 0;
+    if (candidates.length && await verify()) {
+      // A later resume must check any pieces this clear could remove.
+      await beforeRemoval(candidates);
+      for (const entry of candidates) {
+        if (!await verify()) break;
+        if (!this.#inactiveReclaimable([entry]).length) continue;
+        try {
+          // The hash directory's parent must still be part of the managed cache.
+          if (entry.infoHash && !(await fsp.lstat(path.dirname(entry.path))).isDirectory()) continue;
+          const stat = await fsp.lstat(entry.path);
+          if (entry.directory ? !stat.isDirectory() : !stat.isFile()) continue;
+          await fsp.rm(entry.path, { recursive: entry.directory });
+          removedBytes += entry.bytes;
+          removedDownloads++;
+        } catch {
+          // Locked, moved or disconnected.
+        }
+      }
+    }
+    return { removedBytes, removedDownloads };
   }
 
   /** Removes finished, unqueued downloads nothing has open. */
