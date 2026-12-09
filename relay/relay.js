@@ -24,7 +24,9 @@
 //
 //   a daily allowance   bytes per member and for everyone together, counted in the database
 //   a blocklist         torrents (set `relay:blocked`) and members (set `relay:banned`) the
-//                       operator has refused, for instance after a complaint
+//                       operator has refused, for instance after a complaint: see
+//                       tools/relay.mjs. A member the community's moderators banned
+//                       (`ban:<address>`) is refused too
 //   nothing kept        pieces sit in memory, the oldest dropped past a limit; a torrent nobody
 //                       has asked about for a few minutes is closed; no record of who watched what
 //                       beyond the day's byte count per member
@@ -93,8 +95,8 @@ export function createRelay({ origins = [], limits = {}, makeClient = null, stor
     if (!bearer) throw new RelayError(401, 'signIn');
     const [address] = await store.many([['GET', `sess:${createHash('sha256').update(bearer).digest('hex')}`]]);
     if (!address) throw new RelayError(401, 'signIn');
-    const [banned, used, usedByAll] = await store.many([['SISMEMBER', 'relay:banned', address], ['GET', useKey(address)], ['GET', useKey('all')]]);
-    if (Number(banned)) throw new RelayError(403, 'banned');
+    const [banned, bannedInSocial, used, usedByAll] = await store.many([['SISMEMBER', 'relay:banned', address], ['EXISTS', `ban:${address}`], ['GET', useKey(address)], ['GET', useKey('all')]]);
+    if (Number(banned) || Number(bannedInSocial)) throw new RelayError(403, 'banned');
     if (Number(used ?? 0) >= lim.memberDailyBytes) throw new RelayError(429, 'memberAllowance');
     if (Number(usedByAll ?? 0) >= lim.dailyBytes) throw new RelayError(429, 'relayAllowance');
     const expires = now() + lim.ticketMs;
@@ -115,16 +117,17 @@ export function createRelay({ origins = [], limits = {}, makeClient = null, stor
   /** Refuses a blocked torrent or member, and counts `bytes` against the day's allowances. */
   const charge = async (address, hash, bytes) => {
     const week = 7 * 86_400;
-    const [blocked, banned, used, usedByAll] = await store.many([
+    const [blocked, banned, bannedInSocial, used, usedByAll] = await store.many([
       ['SISMEMBER', 'relay:blocked', hash],
       ['SISMEMBER', 'relay:banned', address],
+      ['EXISTS', `ban:${address}`],
       ['INCRBY', useKey(address), bytes],
       ['INCRBY', useKey('all'), bytes],
       ['EXPIRE', useKey(address), week],
       ['EXPIRE', useKey('all'), week],
     ]);
     if (Number(blocked)) throw new RelayError(451, 'blocked');
-    if (Number(banned)) throw new RelayError(403, 'banned');
+    if (Number(banned) || Number(bannedInSocial)) throw new RelayError(403, 'banned');
     if (Number(used) > lim.memberDailyBytes) throw new RelayError(429, 'memberAllowance');
     if (Number(usedByAll) > lim.dailyBytes) throw new RelayError(429, 'relayAllowance');
   };

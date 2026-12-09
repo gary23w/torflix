@@ -100,6 +100,7 @@ function fakeStore(values = {}, sets = {}) {
       return commands.map(([name, key, arg]) => {
         if (name === 'GET') return values[key] ?? null;
         if (name === 'SISMEMBER') return sets[key]?.includes(arg) ? 1 : 0;
+        if (name === 'EXISTS') return key in values ? 1 : 0;
         if (name === 'INCRBY') return (values[key] = Number(values[key] ?? 0) + Number(arg));
         return 1;
       });
@@ -118,6 +119,10 @@ test('with a database the relay serves members only, within a daily allowance', 
   assert.equal((await ticketOf('')).status, 401);
   assert.equal((await ticketOf('unknown')).status, 401);
   assert.equal((await ticketOf('bad')).status, 403);
+  // Banned by the community's moderators, which the relay honours.
+  store.values[session('modbanned')] = 'Troll';
+  store.values['ban:Troll'] = 'spam';
+  assert.equal((await ticketOf('modbanned')).status, 403);
   const { ticket } = JSON.parse((await ticketOf('good')).body);
   const get = (path, range = '') => handle({ method: 'GET', path, range });
 
@@ -128,6 +133,10 @@ test('with a database the relay serves members only, within a daily allowance', 
 
   assert.equal((await get(`${ticket}/${A}.torrent`)).status, 200);
   assert.equal((await get(`${ticket}/${A}/Film/a.mp4`, 'bytes=0-5')).body.toString(), '012345');
+  // Banned in the community after the ticket was given: refused from the next request on.
+  store.values['ban:Member'] = 'spam';
+  assert.equal((await get(`${ticket}/${A}/Film/a.mp4`, 'bytes=0-0')).status, 403);
+  delete store.values['ban:Member'];
   // A torrent the operator blocked.
   assert.equal((await get(`${ticket}/${B}/Film/a.mp4`, 'bytes=0-0')).status, 451);
   // 6 + 1 bytes used of 10: the next 6 go over the member's allowance, and so does a new ticket.
