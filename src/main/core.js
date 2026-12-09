@@ -8,7 +8,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
-import { SettingsStore } from './settings.js';
+import { SettingsStore, STORE_LOCKS } from './settings.js';
 import { Library } from './library.js';
 import { Engine, EXTRA_TRACKERS } from './engine.js';
 import { WEB_TRACKERS } from '../shared/web-trackers.js';
@@ -42,8 +42,10 @@ import { JsonStore } from './store.js';
  * @param {string} opts.version Torflix's version, for the User-Agent metadata sources see
  * @param {string} opts.platform 'desktop' or 'android-tv', the same
  * @param {object} [opts.share] for sharing to TVs (share.js): `deviceName`, `iconPath`, `onMulticast`
+ * @param {boolean} [opts.storeEdition] a store's package (Microsoft Store, Google Play): the
+ *   settings in STORE_LOCKS stay fixed, and the bridge waits to be switched on
  */
-export async function createCore({ dataDir, defaultDownloadDir, send, version = '0', platform = null, share: shareOpts = {} }) {
+export async function createCore({ dataDir, defaultDownloadDir, send, version = '0', platform = null, share: shareOpts = {}, storeEdition = false }) {
   // On a computer Torflix keeps sharing what was watched (until the ratio in Settings):
   // Torflix in a browser tab can get a film only from a computer that still has it. It is
   // switched on once, with a notice where it was off (settings.js). The TV and the Pi, which
@@ -52,7 +54,15 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   const onTv = platform === 'android-tv';
   // Settings are saved only once changed: a library, a queue or Browse rows show Torflix ran here.
   const usedBefore = ['library.json', 'queue.json', 'browse-cache.json'].some((name) => fs.existsSync(path.join(dataDir, name)));
-  const settings = new SettingsStore(dataDir, defaultDownloadDir, { shareAfterWatching: onComputer, usedBefore, bridge: onComputer, smallBridge: onTv });
+  // A store edition fixes some settings (STORE_LOCKS in settings.js). Its bridge, which fetches
+  // what strangers chose, stays an ordinary setting that starts off.
+  const settings = new SettingsStore(dataDir, defaultDownloadDir, {
+    shareAfterWatching: onComputer,
+    usedBefore,
+    bridge: onComputer && !storeEdition,
+    smallBridge: onTv,
+    locks: storeEdition ? STORE_LOCKS : {},
+  });
   const downloadDir = settings.activeDownloadDir;
   await fsp.mkdir(downloadDir, { recursive: true }).catch(() => {});
 

@@ -93,7 +93,7 @@ export class SettingsView {
         null,
         h('span.label', null, label),
         help ? h('span.help', null, help) : null,
-        h('span.control', null, h('label.toggle', null, h('input', { type: 'checkbox', checked: value, 'aria-label': label, onchange: (e) => onchange(e.target.checked) }), h('span.track'))),
+        h('span.control', null, h('label.toggle', null, h('input', { type: 'checkbox', checked: value, disabled: this.view.lockedFields?.includes(field) ?? false, 'aria-label': label, onchange: (e) => onchange(e.target.checked) }), h('span.track'))),
         err(field),
       );
     const number = (field, label, help, value, { min, max, step = 1, unit = '', blankMeans = null, onchange }) => {
@@ -226,7 +226,7 @@ export class SettingsView {
         section(
           'Search',
           h('p.help', { style: { margin: '0 0 0.5rem', color: 'var(--text-muted)', fontSize: '0.85rem' } }, 'Searches go from this device straight to the torrent indexes Knaben (api.knaben.org) and The Pirate Bay (apibay.org), which see your search terms and IP address. Pasting a magnet link needs nothing but the swarm.'),
-          toggle('search.hideAdult', 'Hide adult categories', null, s.search.hideAdult, (v) => this.update({ search: { hideAdult: v } })),
+          toggle('search.hideAdult', 'Hide adult categories', this.view.lockedFields?.includes('search.hideAdult') ? 'Adult categories stay hidden in this edition.' : null, s.search.hideAdult, (v) => this.update({ search: { hideAdult: v } })),
           toggle('search.preloadTopResult', 'Preload the best pick', 'Fetch the start of the best search result, and of the title opened on Browse, so Play starts at once. Uses your connection for videos you may not watch; never uploaded, deleted if unused.', s.search.preloadTopResult, (v) => this.update({ search: { preloadTopResult: v } })),
           toggle('search.prefetchResults', 'Fetch details and pictures from results', 'Joins the swarms of the results on screen for their file lists and a picture from inside each torrent. Posters from TVmaze and Wikipedia show either way.', s.search.prefetchResults, (v) => this.update({ search: { prefetchResults: v } })),
           number('search.resultsPerSearch', 'Results per search', null, s.search.resultsPerSearch, { min: 10, max: 500, onchange: (v) => this.update({ search: { resultsPerSearch: v } }) }),
@@ -296,16 +296,19 @@ export class SettingsView {
               onComputer ? number('bridge.quicPort', 'QUIC port', 'UDP.', s.bridge.quicPort, { min: 1024, max: 65535, unit: '', onchange: (v) => this.update({ bridge: { quicPort: v } }) }) : null,
             )
           : null,
-        section(
-          'Social',
-          toggle(
-            'community.service',
-            'Torflix Social',
-            'Members post torrents, review films and series, and like, comment on and repost each other’s posts. An account is a Solana wallet address. The service (torflix-social.vercel.app, open source) sees a member’s address and what they do there; it is asked nothing until you make an account. Off: the Social page, its row on Browse and the reviews on title pages are gone.',
-            Boolean(s.community.service),
-            (v) => this.update({ community: { service: v ? DEFAULT_COMMUNITY_SERVICE : '' } }),
-          ),
-        ),
+        // An edition without Social (STORE_LOCKS) has no switch to show.
+        this.view.lockedFields?.includes('community.service')
+          ? null
+          : section(
+              'Social',
+              toggle(
+                'community.service',
+                'Torflix Social',
+                'Members post torrents, review films and series, and like, comment on and repost each other’s posts. An account is a Solana wallet address. The service (torflix-social.vercel.app, open source) sees a member’s address and what they do there; it is asked nothing until you make an account. Off: the Social page, its row on Browse and the reviews on title pages are gone.',
+                Boolean(s.community.service),
+                (v) => this.update({ community: { service: v ? DEFAULT_COMMUNITY_SERVICE : '' } }),
+              ),
+            ),
         section(
           'Advanced',
           this.api.platform === 'web'
