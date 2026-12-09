@@ -33,12 +33,13 @@ export function readSettingNumber(input, { min, max, step = 1, optional = false,
 }
 
 export class SettingsView {
-  constructor(root, { api, onChanged, onError, onViewDownloads }) {
+  constructor(root, { api, onChanged, onError, onViewDownloads, onCheckUpdates }) {
     this.root = root;
     this.api = api;
     this.onChanged = onChanged;
     this.onError = onError;
     this.onViewDownloads = onViewDownloads;
+    this.onCheckUpdates = onCheckUpdates;
     this.view = null;
     this.info = null;
     this.usage = null;
@@ -496,6 +497,8 @@ export class SettingsView {
         ),
         section(
           'About',
+          this.onCheckUpdates ? field('updates.check', 'Software updates', 'Read release notes and install an official GitHub release.',
+            (attrs) => h('button.btn.secondary', { ...attrs, type: 'button', onclick: this.onCheckUpdates }, 'Check for updates')) : null,
           h(
             'div.about',
             null,

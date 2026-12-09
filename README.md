@@ -64,7 +64,7 @@ and a native player.
   leaving, since leaving stops the engine.
 - **Search** public torrent indexes at once, straight from the box, with one Best pick ranked
   for watching.
-- **Updates itself** from this repository's releases (below).
+- **Release notes and updates** from this repository's stable GitHub releases.
 
 ### Install it on a TV
 
@@ -100,14 +100,13 @@ adb install -r torflix-<version>-armeabi-v7a.apk
 Torflix appears with the TV's apps. The APKs are signed by this project, not by Google Play, so
 Play Protect may ask you to confirm an app from an unknown developer.
 
-**Updates.** Each time it starts, Torflix asks this repository for its latest release. If that
-release is newer and has an APK for the TV's processor, a screen shows the download filling a
-bar (size, speed, percent), then hands the APK to Android to install. The download is checked
-against the release's size and SHA-256, and Android only installs it over Torflix if it carries
-the same package name and signing key. The first time, Torflix asks to be allowed to install
-apps (Android 8 and later), and Android usually asks to confirm each update. Back puts the
-update off until the next start. Android 10 and later don't let an app reopen itself after it
-installs, so Torflix says it will close, and on the next start it says it was updated.
+**Updates.** When a newer stable release appears, **What's new** shows the installed version,
+the available version and the maintainer's GitHub release notes. Open **Settings → About →
+Check for updates** to read them again, including for the current release. Choose **Later** to
+keep watching, or **Download update** to get the installer for your device. Torflix checks
+its size and SHA-256. Android also checks the package name and signing key, and may ask for
+permission to install. Desktop opens the verified system installer or shows the downloaded
+AppImage in your file manager.
 
 ## Desktop: Windows, macOS and Linux
 
@@ -268,7 +267,8 @@ Torflix has no telemetry. Its traffic is:
 - Posters load from `static.tvmaze.com` and `*.wikimedia.org`. For wide artwork, the app may
   ask `images.metahub.space` for a backdrop by IMDb ID. Information can be turned off in
   Settings → Browse.
-- On a TV, this repository's latest release on GitHub, once per start, for updates.
+- On desktop and Android, this repository's public GitHub release feed for update checks
+  and the selected release asset when you choose to download an update.
 - With Share to TVs on, the players on the local network: it answers their searches (SSDP,
   UDP 1900) and serves its folders and videos to them on port 8327, to their addresses only.
 

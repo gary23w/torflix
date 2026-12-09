@@ -16,7 +16,7 @@ For title information and artwork, Torflix sends a title's kind, name, and year 
 
 BitTorrent connects directly to trackers and peers to find and exchange pieces of the content you select. Those participants can see your IP address and information identifying the torrent. Opening a title page can prepare its first torrent for playback; optional search preloading, preview fetching, full-video downloading, and continued sharing can create additional torrent traffic. These features have controls in Settings. Torflix does not conceal your IP address.
 
-On Android TV, Torflix contacts GitHub at startup to check for a newer release. If an update proceeds, the APK is downloaded from GitHub and installation is handled by Android. GitHub receives ordinary request information.
+On desktop and Android, Torflix contacts GitHub at startup and when you check for updates in Settings. An open desktop app also checks daily while its window is visible. The response supplies the official release notes and installer information. Choosing Download update requests the installer from GitHub. These requests include ordinary connection information such as your IP address.
 
 
 

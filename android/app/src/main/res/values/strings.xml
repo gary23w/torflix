@@ -74,4 +74,16 @@
     <string name="update_storage">This TV does not have enough free space for the new version.</string>
     <string name="update_install_failed">The new version could not be installed. Torflix will try again the next time it starts.</string>
     <string name="update_done">Torflix is updated to version %1$s.</string>
+    <string name="update_whats_new">What’s new in Torflix %1$s</string>
+    <string name="update_notes_body">Installed %1$s · Official GitHub release\n\n%2$s\n\n%3$s</string>
+    <string name="update_official_build">Updating to the official build can replace local customisations.</string>
+    <string name="update_no_package">This release has no verified installer for this device.</string>
+    <string name="update_close_action">Close</string>
+    <string name="update_no_notes">The maintainer has not supplied release notes for this version.</string>
+    <string name="update_download_action">Download update</string>
+    <string name="update_later_action">Later</string>
+    <string name="update_install_permission">Allow Torflix to install this update</string>
+    <string name="update_open_settings">Open settings</string>
+    <string name="update_current">You have the latest stable Torflix release.</string>
+    <string name="update_check_failed">Could not check for a compatible GitHub update. Try again later.</string>
 </resources>

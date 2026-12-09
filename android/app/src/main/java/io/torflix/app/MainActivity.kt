@@ -4,6 +4,7 @@ package io.torflix.app
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -78,6 +79,8 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
     private lateinit var startupPanel: LinearLayout
     private lateinit var retryButton: Button
     private lateinit var update: UpdateScreen
+    private var updatePrompt: AlertDialog? = null
+    private var promptState: Updater.State? = null
     private var loadedBridge: NodeBackend.Bridge? = null
     private var pageUrl: String? = null
     private var pageLoad = 0L
@@ -163,7 +166,43 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
     }
 
     override fun onUpdateState(state: Updater.State) {
-        update.show(state)
+        if (promptState == state && updatePrompt?.isShowing == true) return
+        updatePrompt?.dismiss()
+        updatePrompt = null
+        promptState = null
+        val details = when (state) {
+            is Updater.State.Available -> state.release.version to state.release.notes
+            is Updater.State.Notes -> state.version to state.notes
+            else -> null
+        }
+        if (details == null && state !is Updater.State.NeedsPermission) {
+            update.show(state)
+            return
+        }
+        update.show(Updater.State.Idle)
+        promptState = state
+        val builder = AlertDialog.Builder(this)
+        if (details != null) {
+            val (version, notes) = details
+            val detail = when {
+                state is Updater.State.Available -> R.string.update_official_build
+                version == BuildConfig.VERSION_NAME -> R.string.update_current
+                else -> R.string.update_no_package
+            }
+            builder.setTitle(getString(R.string.update_whats_new, version))
+                .setMessage(getString(R.string.update_notes_body, BuildConfig.VERSION_NAME,
+                    notes.ifBlank { getString(R.string.update_no_notes) }, getString(detail)))
+            if (state is Updater.State.Available) {
+                builder.setPositiveButton(R.string.update_download_action) { _, _ -> Updater.ok(this) }
+            }
+        } else {
+            builder.setTitle(R.string.update_install_permission).setMessage(R.string.update_permission)
+                .setPositiveButton(R.string.update_open_settings) { _, _ -> Updater.ok(this) }
+        }
+        val dismiss = if (state is Updater.State.Notes) R.string.update_close_action else R.string.update_later_action
+        updatePrompt = builder.setNegativeButton(dismiss) { _, _ -> Updater.later(this) }
+            .setOnCancelListener { Updater.later(this) }.show()
+        updatePrompt?.getButton(AlertDialog.BUTTON_NEGATIVE)?.requestFocus()
     }
 
     private fun startEngine(restart: Boolean = false) {
@@ -226,6 +265,12 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
         val key = event.keyCode
         if (Updater.state !is Updater.State.Idle) {
             // The update screen has the remote: OK goes on, Back puts the update off.
+            if (event.action == KeyEvent.ACTION_DOWN && update.visibility == View.VISIBLE) {
+                when (key) {
+                    KeyEvent.KEYCODE_DPAD_UP -> update.scrollPage(View.FOCUS_UP)
+                    KeyEvent.KEYCODE_DPAD_DOWN -> update.scrollPage(View.FOCUS_DOWN)
+                }
+            }
             if (event.action == KeyEvent.ACTION_UP) {
                 when (key) {
                     KeyEvent.KEYCODE_BACK -> Updater.later(this)
@@ -262,6 +307,7 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
     }
 
     override fun onDestroy() {
+        updatePrompt?.dismiss()
         main.removeCallbacks(startTimeout)
         NodeBackend.removeListener(this)
         loadedBridge = null
@@ -340,6 +386,9 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
 
     /** `window.tpNative`. Storage queries run on the WebView thread; UI changes post to the main thread. */
     private inner class NativeBridge {
+        @JavascriptInterface
+        fun checkForUpdates() { runOnUiThread { Updater.check(this@MainActivity, manual = true) } }
+
         @JavascriptInterface
         fun usesTvLayout(): Boolean = tvLayout
 

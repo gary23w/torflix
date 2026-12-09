@@ -132,6 +132,11 @@ export function createCommands(ctx, platform) {
     engine: 'WebTorrent',
     downloadDir,
   }));
+  if (platform.updates) {
+    handle('checkForUpdates', (manual) => platform.updates.check(manual === true));
+    handle('installUpdate', (version) => platform.updates.install(version));
+    handle('cancelUpdate', (version) => platform.updates.cancel(version));
+  }
   handle('rendererReady', () => {
     ctx.onRendererReady?.();
     return true;

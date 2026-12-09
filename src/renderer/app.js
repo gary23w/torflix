@@ -28,9 +28,11 @@ import { DownloadsView } from './views/downloads.js';
 import { FilesView } from './views/files.js';
 import { SettingsView } from './views/settings.js';
 import { Player } from './views/player.js';
+import { UpdateNotice } from './views/updates.js';
 import { isAndroid, startTv } from './lib/tv.js';
 
 const api = window.tp;
+const updates = new UpdateNotice(api);
 const android = isAndroid(api);
 const native = android ? (window.tpNative ?? null) : null;
 const tvLayout = android && native?.usesTvLayout?.() !== false;
@@ -234,6 +236,7 @@ const filesView = new FilesView(views.files, {
 
 const settingsView = new SettingsView(views.settings, {
   api,
+  onCheckUpdates: api.checkForUpdates ? () => updates.check(true) : null,
   onChanged: applySettings,
   onViewDownloads: downloadsView ? () => nav.go({ view: 'downloads' }) : null,
   onError,
@@ -933,4 +936,8 @@ window.addEventListener('drop', async (e) => {
   showView(nav.current);
   if (tvLayout) androidNavigation.ensureFocus();
   api.rendererReady().catch(() => {});
+  if (!android && api.checkForUpdates) {
+    void updates.check();
+    setInterval(() => { if (!document.hidden) void updates.check(); }, 24 * 60 * 60 * 1000);
+  }
 })();
