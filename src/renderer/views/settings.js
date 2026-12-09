@@ -284,7 +284,22 @@ export class SettingsView {
         ),
         section(
           'Advanced',
-          h(
+          this.api.platform === 'web'
+            ? h(
+                'div.field.block',
+                null,
+                h('span.label', null, 'Dolby and DTS audio'),
+                h(
+                  'span.help',
+                  null,
+                  'Many releases carry Dolby Digital, Dolby Digital Plus, TrueHD or DTS audio, which browsers cannot decode. ',
+                  this.tools?.ffmpeg
+                    ? `This site converts that audio in your browser as the video plays, with FFmpeg's decoders (version ${this.tools.version}). `
+                    : 'This site was built without its audio converter, so those videos are silent. ',
+                  h('a', { href: '../licenses.html', target: '_blank', rel: 'noopener' }, 'Licences'),
+                ),
+              )
+            : h(
             'div.field.block.desktop-only',
             null,
             h('span.label', null, 'FFmpeg (for Dolby and DTS audio)'),

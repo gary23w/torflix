@@ -34,12 +34,17 @@ if (process.argv.includes('--serve')) {
   const { handle } = await import(pathToFileURL(path.join(lib, 'shared', 'meta', 'service.js')));
   const { httpGet } = await import(pathToFileURL(path.join(lib, 'shared', 'meta', 'http.js')));
   const { userAgent } = await import(pathToFileURL(path.join(lib, 'shared', 'meta', 'util.js')));
-  const get = httpGet(userAgent(version, 'metadata service, local'));
+  const { handleIndex } = await import(pathToFileURL(path.join(lib, 'shared', 'meta', 'indexes.js')));
+  const ua = userAgent(version, 'metadata service, local');
+  const get = httpGet(ua);
   http
     .createServer(async (req, res) => {
       const started = Date.now();
-      const out = await handle(new URL(req.url, 'http://x').pathname, get).catch((err) => ({ status: 500, cacheControl: 'no-store', body: { error: err.message } }));
-      res.writeHead(out.status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': out.cacheControl });
+      const pathname = new URL(req.url, 'http://x').pathname;
+      const answer = pathname.startsWith('/v1/index/') ? handleIndex(pathname, { userAgent: ua }) : handle(pathname, get);
+      const out = await answer.catch((err) => ({ status: 500, cacheControl: 'no-store', body: { error: err.message } }));
+      // Readable from the web app served on another local port, as the deployed service is.
+      res.writeHead(out.status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': out.cacheControl, 'Access-Control-Allow-Origin': '*' });
       res.end(JSON.stringify(out.body));
       console.log(`[meta] ${out.status} ${req.url} ${Date.now() - started} ms`);
     })

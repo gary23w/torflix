@@ -9,7 +9,8 @@ import path from 'node:path';
 import fsp from 'node:fs/promises';
 import { SettingsStore } from './settings.js';
 import { Library } from './library.js';
-import { Engine } from './engine.js';
+import { Engine, EXTRA_TRACKERS } from './engine.js';
+import { WEB_TRACKERS } from '../shared/web-trackers.js';
 import { ResumeStore } from './resume.js';
 import { StreamServer } from './stream-server.js';
 import { Streams } from './streams.js';
@@ -45,7 +46,11 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   // Saved metadata and piece maps: adding a torrent again needs no peer and no rehash.
   const resume = new ResumeStore(path.join(dataDir, 'resume'));
   resume.prune().catch(() => {});
-  const engine = new Engine({ downloadDir, settings, resume });
+  // On a computer the engine also meets peers over WebRTC, through WebSocket trackers: that is
+  // how Torflix in a browser tab (src/web), which can reach no ordinary peer, gets what this
+  // one has. The TV app's bundle has no WebRTC (tools/android/webrtc-stub.js).
+  const webrtc = platform !== 'android-tv';
+  const engine = new Engine({ downloadDir, settings, resume, webrtc, trackers: webrtc ? [...EXTRA_TRACKERS, ...WEB_TRACKERS] : EXTRA_TRACKERS });
   const server = new StreamServer();
   const media = new MediaTools({ settings });
   const streams = new Streams({ engine, server, library, settings, media });
