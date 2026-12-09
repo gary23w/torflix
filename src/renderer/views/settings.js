@@ -11,6 +11,7 @@ import { INDEX_PROVIDERS, indexEnabled } from '../../shared/index-providers.js';
 const DEFAULT_META_SERVICE = 'https://torflix-meta.vercel.app';
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 const fieldId = (field) => 'setting-' + field.replaceAll('.', '-');
+const pairingTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 function settingFields(patch, prefix = '') {
   return Object.entries(patch).flatMap(([key, value]) => {
@@ -419,8 +420,22 @@ export class SettingsView {
             h('div.path-row', null,
               h('button.btn.secondary.small', { type: 'button', id: 'phone-pair', onclick: () => this.api.phoneRemotePair().then((s) => this.setPhoneRemote(s)).catch(this.onError) }, 'Get pairing code'),
               this.phoneRemote.pairing ? h('strong', { role: 'status' }, this.phoneRemote.pairing.code + ' · valid for five minutes') : null),
-            h('p.settings-help', null, `${this.phoneRemote.count} paired ${this.phoneRemote.count === 1 ? 'remote' : 'remotes'}`),
-            this.phoneRemote.count ? h('button.btn.secondary.small', { type: 'button', id: 'phone-forget', onclick: () => this.api.phoneRemoteForget().then((s) => this.setPhoneRemote(s)).catch(this.onError) }, 'Forget all remotes') : null,
+          ] : null,
+          this.phoneRemote?.remotes?.length ? [
+            h('p.settings-help', null, 'A key expires after 30 days without an authenticated request. Forgetting a remote also disconnects any app using that key.'),
+            h('div', { role: 'list', 'aria-label': 'Paired remotes' }, this.phoneRemote.remotes.map(({ id, pairedAt, lastUsedAt }) => {
+              const label = `Remote ${id.slice(0, 6).toUpperCase()}`;
+              const paired = pairedAt === null ? 'Pairing date unavailable' : `Paired ${pairingTime.format(pairedAt)}`;
+              const lastUsed = lastUsedAt === null ? 'No recorded use' : `Last used ${pairingTime.format(lastUsedAt)}`;
+              return h('div.field', { role: 'listitem' },
+                h('div.settings-field-copy', null, h('strong.label', null, label), h('span.help', null, `${paired} · ${lastUsed}`)),
+                h('div.control', null, h('button.btn.secondary.small', {
+                  type: 'button', id: 'phone-forget-' + id, 'aria-label': 'Forget ' + label,
+                  onclick: () => this.api.phoneRemoteForget(id).then((s) => this.setPhoneRemote(s)).catch(this.onError),
+                }, 'Forget')),
+              );
+            })),
+            h('button.btn.secondary.small', { type: 'button', id: 'phone-forget', onclick: () => this.api.phoneRemoteForget().then((s) => this.setPhoneRemote(s)).catch(this.onError) }, 'Forget all remotes'),
           ] : null,
         ),
         section(
@@ -548,7 +563,10 @@ export class SettingsView {
       ),
     );
     this.applySearch();
-    const nextFocus = focused && document.getElementById(focused);
+    let nextFocus = focused && document.getElementById(focused);
+    if (!nextFocus && (focused === 'phone-forget' || focused?.startsWith('phone-forget-'))) {
+      nextFocus = this.root.querySelector('[id^="phone-forget-"]') ?? this.root.querySelector('#phone-pair, #setting-network-phoneRemote');
+    }
     if (nextFocus && this.root.contains(nextFocus) && !nextFocus.disabled) nextFocus.focus({ preventScroll: true });
   }
 }

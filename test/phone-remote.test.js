@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, realpath } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, realpath, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { request } from 'node:http';
 import { buffer } from 'node:stream/consumers';
 import path from 'node:path';
@@ -9,6 +10,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { PhoneRemote } from '../src/main/phone-remote.js';
+import { createCommands, invokeCommand } from '../src/main/commands.js';
 import { Player } from '../src/renderer/views/player.js';
 import { resumePosition } from '../src/shared/watch.js';
 
@@ -285,4 +287,67 @@ test('pairing survives a restart and can be revoked individually or altogether',
   assert.equal((await call('/api/state', { key: b })).status, 200);
   state.remote.forget();
   assert.equal((await call('/api/state', { key: b })).status, 401);
+});
+
+test('the player can view and forget one pairing without interrupting another bearer key', async (t) => {
+  const pending = Promise.withResolvers();
+  const { state, opts, call, pair } = await fixture(t, {
+    send(name, value) { if (name === 'phone-command') pending.resolve(value); },
+  });
+  await state.remote.apply(true);
+  const a = await pair();
+  const b = await pair();
+  const [first, second] = state.remote.status().remotes;
+  assert.ok(first.pairedAt > 0);
+  assert.equal(first.lastUsedAt, null);
+  assert.equal(second.lastUsedAt, null);
+  const hash = createHash('sha256').update(a).digest('hex');
+  const remoteView = JSON.stringify(state.remote.status().remotes);
+  assert.ok(!remoteView.includes(a) && !remoteView.includes(hash));
+
+  const command = call('/api/command/down', { key: a, method: 'POST' });
+  await pending.promise;
+  assert.ok(state.remote.status().remotes[0].lastUsedAt >= first.pairedAt);
+  const commands = createCommands({ phoneRemote: state.remote }, {});
+  const { ok, value } = await invokeCommand(commands, 'phoneRemoteForget', [first.id]);
+  assert.equal(ok, true);
+  assert.deepEqual(value.remotes.map(({ id }) => id), [second.id]);
+  assert.equal((await command).status, 409);
+  assert.equal((await call('/api/library', { key: a })).status, 401);
+  assert.equal((await call('/api/state', { key: b })).status, 200);
+
+  await state.remote.apply(false);
+  state.remote = new PhoneRemote(opts);
+  await state.remote.apply(true);
+  assert.equal((await call('/api/state', { key: a })).status, 401);
+  assert.equal((await call('/api/state', { key: b })).status, 200);
+});
+
+test('legacy pairings survive migration and idle keys expire across restarts', async (t) => {
+  const day = 24 * 60 * 60 * 1000;
+  let now = Date.UTC(2026, 0, 1);
+  t.mock.method(Date, 'now', () => now);
+  const { state, opts, call, pair } = await fixture(t);
+  const legacy = 'a'.repeat(64);
+  const hash = createHash('sha256').update(legacy).digest('hex');
+  const file = path.join(opts.dataDir, 'phone-remotes.json');
+  await writeFile(file, JSON.stringify([hash]));
+  state.remote = new PhoneRemote(opts);
+  assert.equal(state.remote.status().remotes[0].pairedAt, null);
+  assert.equal((JSON.parse(await readFile(file, 'utf8'))[0]).expiresAt, now + 30 * day);
+  await state.remote.apply(true);
+  assert.equal((await call('/api/state', { key: legacy })).status, 200);
+  const active = await pair();
+  const idle = await pair();
+  now += 20 * day;
+  assert.equal((await call('/api/state', { key: active })).status, 200);
+
+  await state.remote.apply(false);
+  now += 11 * day;
+  state.remote = new PhoneRemote(opts);
+  await state.remote.apply(true);
+  assert.equal(state.remote.status().count, 1);
+  assert.equal((await call('/api/state', { key: legacy })).status, 401);
+  assert.equal((await call('/api/state', { key: idle })).status, 401);
+  assert.equal((await call('/api/state', { key: active })).status, 200);
 });

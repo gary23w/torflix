@@ -383,7 +383,7 @@ export function createCommands(ctx, platform) {
   handle('shareStatus', () => ctx.share.status());
   handle('phoneRemoteStatus', () => ctx.phoneRemote.status());
   handle('phoneRemotePair', () => ctx.phoneRemote.pair());
-  handle('phoneRemoteForget', () => ctx.phoneRemote.forget());
+  handle('phoneRemoteForget', (id) => ctx.phoneRemote.forget(id));
   handle('phoneRemoteAck', (id, handled, outcome) => ctx.phoneRemote.ack(id, handled, outcome));
   handle('clearCache', () => cache.clear());
   handle('openDownloadDir', (which) => platform.openPath(which === 'cache' ? cache.downloadDir : downloadDir));
