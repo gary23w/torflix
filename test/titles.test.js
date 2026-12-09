@@ -14,6 +14,27 @@ import { continueWatching } from '../src/renderer/views/browse.js';
 
 const video = (index, path, length = 1e9) => ({ index, path, length, kind: 'video' });
 
+test('a multi-season root uses the nearest explicit season and never infers season one from a range', () => {
+  const files = [video(0, 'Show S01-S03/Season 1/01 - One.mkv', 10),
+    video(1, 'Show S01-S03/Season 2/Disk 1/01 - Two.mkv', 20)];
+  assert.equal(episodeFile(files, 1, 1).index, 0);
+  assert.equal(episodeFile(files, 2, 1).index, 1);
+  assert.equal(episodeOf('Show S01-S03/01 - Ambiguous.mkv'), null);
+  assert.equal(episodeOf('Show Season 1-3/01.mkv'), null);
+  for (const quality of ['1080p', '2020', '4K', '10-bit', '24 fps', '720 x 480']) {
+    assert.deepEqual(episodeOf('Show/Season 2 - ' + quality + '/03 - Third.mkv'), { season: 2, episode: 3 });
+  }
+  assert.deepEqual(episodeOf('Show S01E01-S01E07/04 - Fourth.mkv'), { season: 1, episode: 4 });
+  assert.deepEqual(episodeOf('Show S01E01-E07/04 - Fourth.mkv'), { season: 1, episode: 4 });
+  assert.equal(episodeOf('Show S01E01-S02E07/04 - Ambiguous.mkv'), null);
+  assert.equal(episodeOf('Show S01E01-E07/Video.mkv'), null);
+  assert.deepEqual(episodeOf('Show/Season 1 [S01]/04 - Fourth.mkv'), { season: 1, episode: 4 });
+  assert.equal(episodeOf('Show/Season 1/1920x1080.mkv'), null);
+  assert.equal(episodeOf('Show/Season 1/1920 x 1080.mkv'), null);
+  assert.deepEqual(episodeOf('Show/Season 1/1001 - Finale.mkv'), { season: 1, episode: 1001 });
+  assert.deepEqual(episodeOf('Show S01-S03/Season 2/Show S03E04.mkv'), { season: 3, episode: 4 });
+});
+
 test('an episode is found in a pack however its files are named', () => {
   assert.deepEqual(episodeOf('Show.S01E03.1080p.mkv'), { season: 1, episode: 3 });
   assert.deepEqual(episodeOf('Show 1x03 Title.mkv'), { season: 1, episode: 3 });

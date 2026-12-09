@@ -4,11 +4,13 @@
 
 import { fileName, isExtra } from './files.js';
 
-const SXXEYY = /(?:^|[^a-z0-9])s(\d{1,2})[ ._-]?e(\d{1,3})(?![0-9])/i;
-const NXNN = /(?:^|[^a-z0-9])(\d{1,2})x(\d{2,3})(?![0-9])/i;
-const SEASON_DIR = /(?:^|[^a-z0-9])(?:season[ ._-]?(\d{1,2})|s(\d{1,2}))(?![0-9])/i;
-const EPISODE_WORD = /(?:^|[^a-z0-9])(?:episode|ep|e)[ ._-]?(\d{1,3})(?![0-9])/i;
-const LEADING_NUMBER = /^(\d{1,3})(?![0-9])/;
+const SXXEYY = /(?:^|[^a-z0-9])s(\d{1,3})[ ._-]?e(\d{1,4})(?![0-9])/i;
+const NXNN = /(?:^|[^a-z0-9])(\d{1,2}|1\d{2})x(\d{2,4})(?![0-9])/i;
+const SEASON_DIR = /(?:^|[^a-z0-9])(?:season[ ._-]?|s)(\d{1,3})(?![a-z0-9])/gi;
+const SEASON_RANGE = /(?:^|[^a-z0-9])(?:season[ ._-]?|s)\d{1,3}\s*[-–]\s*(?:season[ ._-]?|s)?\d{1,3}(?![a-z0-9]|[ ._-]*(?:bits?\b|fps\b|[x×][ ._-]*\d))/i;
+const EPISODE_RANGE_END = /^\s*[-–]\s*e\d{1,4}(?![a-z0-9])/i;
+const EPISODE_WORD = /(?:^|[^a-z0-9])(?:episode|ep|e)[ ._-]?(\d{1,4})(?![0-9])/i;
+const LEADING_NUMBER = /^(\d{1,4})(?![0-9pi]|[ ._-]*[x×][ ._-]*\d)/i;
 
 /**
  * The season and episode a file is, from its name ("Show.S01E03.mkv", "Show 1x03.mkv") or its
@@ -20,12 +22,26 @@ export function episodeOf(path) {
   const name = fileName(full);
   let m = SXXEYY.exec(name) ?? NXNN.exec(name);
   if (m) return { season: Number(m[1]), episode: Number(m[2]) };
-  const folder = full.slice(0, full.length - name.length);
-  const dir = SEASON_DIR.exec(folder);
+  const folders = full.slice(0, full.length - name.length).split(/[\\/]/).filter(Boolean).reverse();
   const ep = EPISODE_WORD.exec(name) ?? LEADING_NUMBER.exec(name);
-  if (dir && ep) return { season: Number(dir[1] ?? dir[2]), episode: Number(ep[1]) };
-  m = SXXEYY.exec(full);
-  return m ? { season: Number(m[1]), episode: Number(m[2]) } : null;
+  for (const folder of folders) {
+    m = SXXEYY.exec(folder) ?? NXNN.exec(folder);
+    if (m) {
+      const rest = folder.slice(m.index + m[0].length);
+      const next = SXXEYY.exec(rest) ?? NXNN.exec(rest);
+      const season = Number(m[1]);
+      if (next && Number(next[1]) !== season) return null;
+      if (ep) return { season, episode: Number(ep[1]) };
+      // Only a folder that identifies one episode can supply its number.
+      if (next || EPISODE_RANGE_END.test(rest)) return null;
+      return { season, episode: Number(m[2]) };
+    }
+    if (!ep) continue;
+    const seasons = new Set([...folder.matchAll(SEASON_DIR)].map((marker) => Number(marker[1])));
+    if (seasons.size > 1 || SEASON_RANGE.test(folder)) return null;
+    if (seasons.size === 1) return { season: seasons.values().next().value, episode: Number(ep[1]) };
+  }
+  return null;
 }
 
 /** The video file of a torrent that is that episode (the largest, if several), or null. */
