@@ -208,6 +208,25 @@ test('with a database the relay serves members only, within a daily allowance', 
   assert.equal((await get(`${ticket}/${A}/Film/a.mp4`, 'bytes=0-1')).status, 401);
 });
 
+test('as a starter the relay gives a member the start of a torrent and no more', async () => {
+  const { createHash } = await import('node:crypto');
+  let at = Date.UTC(2026, 0, 1);
+  const store = fakeStore({ [`sess:${createHash('sha256').update('good').digest('hex')}`]: 'Member' }, { 'relay:blocked': [] });
+  const handle = createRelay({ makeClient: fakeClient, store, secret: 'k', now: () => at, limits: { starterBytes: 6, syncMs: 0 } });
+  const { ticket } = JSON.parse((await handle({ method: 'POST', path: 'ticket', bearer: 'good' })).body);
+  const get = (path, range = '') => handle({ method: 'GET', path, range });
+  assert.equal((await get(`${ticket}/${A}/Film/a.mp4`, 'bytes=0-3')).status, 206);
+  // 4 of 6 bytes had: 4 more are past the start. The details are always given.
+  const over = await get(`${ticket}/${A}/Film/a.mp4`, 'bytes=4-7');
+  assert.deepEqual([over.status, JSON.parse(over.body).error], [429, 'starter']);
+  assert.equal((await get(`${ticket}/${A}/Film/a.mp4`, 'bytes=4-5')).status, 206);
+  assert.equal((await get(`${ticket}/${A}.torrent`)).status, 200);
+  // The next day the start is there again.
+  at += 86_400_000;
+  const again = JSON.parse((await handle({ method: 'POST', path: 'ticket', bearer: 'good' })).body).ticket;
+  assert.equal((await get(`${again}/${A}/Film/a.mp4`, 'bytes=0-3')).status, 206);
+});
+
 test('the relay asks the database about a member in steps, not for every piece', async () => {
   const { createHash } = await import('node:crypto');
   let at = Date.UTC(2026, 0, 1);
@@ -247,4 +266,7 @@ test('the relay is left only the pieces no connected peer has', () => {
   assert.equal(leavePeersTheirs(torrent, relay), 4);
   torrent.wires = [relay, early];
   assert.equal(leavePeersTheirs(torrent, relay, { all: true }), 4);
+  // A bridge delivers: nothing is the relay's any more.
+  assert.equal(leavePeersTheirs(torrent, relay, { none: true }), 0);
+  assert.deepEqual(relay.peerPieces.have, [false, false, false, false]);
 });

@@ -19,6 +19,10 @@
 // It is used only when needed, piece by piece: what a connected peer has is asked of that
 // peer, and the relay is left the pieces nobody in reach has (`leavePeersTheirs`). A torrent that WebRTC peers are sharing plays from them, and what this
 // tab has, it shares with other tabs, so the relay carries less the more people watch.
+//
+// Where a Torflix bridge takes a torrent on (bridges.js), the relay is only its start: the
+// details and the first pieces, while the bridge finds the swarm. Once the bridge delivers,
+// the relay sends nothing more of that torrent.
 
 const DEFAULT_RELAY = 'https://torflix-relay.vercel.app/v1/relay';
 /** How long peers in reach get to send a torrent's details before the relay is asked. */
@@ -40,7 +44,12 @@ const HELP_MS = 30_000;
  * every piece (peers are there but not delivering).
  * @returns {number} how many pieces are left to the relay
  */
-export function leavePeersTheirs(torrent, relayWire, { all = false } = {}) {
+export function leavePeersTheirs(torrent, relayWire, { all = false, none = false } = {}) {
+  if (none) {
+    // A bridge is delivering: the relay was the start, and its part is over.
+    for (let i = 0; i < torrent.pieces.length; i++) relayWire.peerPieces.set(i, false);
+    return 0;
+  }
   const peers = all ? [] : torrent.wires.filter((w) => w !== relayWire && w.type !== 'webSeed' && !w.peerChoking);
   let left = 0;
   for (let i = 0; i < torrent.pieces.length; i++) {
@@ -184,8 +193,13 @@ export class Relay {
           // Peers that have what is wanted and still deliver next to nothing: the relay helps.
           slow = others.length > 0 && torrent.downloadSpeed < STALLED_BYTES_PER_S ? slow + 1 : 0;
           if (slow >= 2) helpUntil = Date.now() + HELP_MS;
+          // A bridge (bridges.js) took the torrent on and its pieces are arriving: from there the
+          // relay sends nothing, however slow the bridge is. It was only ever the start: its
+          // allowance is a film or so a day for everyone, and a bridge has the whole swarm.
+          // Should every peer leave, the relay is the start again.
+          const handedOver = entry.bridged === true && others.some((w) => w.downloaded > 0);
           try {
-            leavePeersTheirs(torrent, wire, { all: Date.now() < helpUntil });
+            leavePeersTheirs(torrent, wire, { all: !handedOver && Date.now() < helpUntil, none: handedOver });
           } catch {
             // the engine's own list stands: every piece from the relay
           }

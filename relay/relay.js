@@ -75,6 +75,12 @@ const LIMITS = {
    */
   memberDailyBytes: 3 * 1024 * MIB,
   dailyBytes: 3 * 1024 * MIB,
+  /**
+   * Most of one torrent a member gets from this relay in a day; 0 for no such limit. With it
+   * (RELAY_STARTER_MB), the relay is a torrent's start and no more: Torflix bridges carry the
+   * rest. Counted in this copy's memory, so near enough, not exact.
+   */
+  starterBytes: 0,
   ticketMs: 12 * 3600_000,
   /**
    * How often the database is asked about a member: after this long or this many bytes,
@@ -144,8 +150,13 @@ export function createRelay({ origins = [], limits = {}, makeClient = null, stor
     let ledger = ledgers.get(address);
     if (!ledger || ledger.day !== day()) {
       if (ledgers.size > 5000) ledgers.clear();
-      ledger = { day: day(), syncedAt: -Infinity, pending: 0, used: 0, usedByAll: 0, banned: false, blocked: new Map() };
+      ledger = { day: day(), syncedAt: -Infinity, pending: 0, used: 0, usedByAll: 0, banned: false, blocked: new Map(), ofTorrent: new Map() };
       ledgers.set(address, ledger);
+    }
+    if (lim.starterBytes > 0) {
+      const had = ledger.ofTorrent.get(hash) ?? 0;
+      if (had + bytes > lim.starterBytes) throw new RelayError(429, 'starter');
+      ledger.ofTorrent.set(hash, had + bytes);
     }
     ledger.pending += bytes;
     if (now() - ledger.syncedAt >= lim.syncMs || ledger.pending >= lim.syncBytes || !ledger.blocked.has(hash)) {
