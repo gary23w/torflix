@@ -173,7 +173,7 @@ test('Play fetches a Matroska file’s end with its start, an MP4’s only with 
   assert.deepEqual(mp4.criticalCalls, [[0, 3]]);
 });
 
-test('an open-ended playback read stays bounded and a cancelled seek releases unverified pieces', { timeout: 5000 }, async (t) => {
+test('a playback read keeps read-ahead and cancels only its own selections', { timeout: 5000 }, async (t) => {
   const pieceLength = 1024;
   const torrent = Object.assign(new EventEmitter(), fakeTorrent({ pieces: 128, pieceLength }));
   const file = new TorrentFile(torrent, { offset: 9, length: 120 * pieceLength, path: 'Video.mp4', name: 'Video.mp4' });
@@ -187,12 +187,24 @@ test('an open-ended playback read stays bounded and a cancelled seek releases un
   const request = http.get(url, { headers: { Range: 'bytes=0-' }, agent: false });
   request.on('error', () => {});
   await ready.promise;
-  assert.deepEqual(items(torrent), ['0-47@3s']);
+  assert.deepEqual(items(torrent), ['0-47@3s', '0-120@1s']);
   assert.equal(torrent.listenerCount('verified'), 1);
-  const [response] = server.status(1).pending;
+  const overlapReady = Promise.withResolvers();
+  torrent.critical = overlapReady.resolve;
+  const overlap = http.get(url, { headers: { Range: 'bytes=0-' }, agent: false });
+  overlap.on('error', () => {});
+  await overlapReady.promise;
+  assert.deepEqual(items(torrent), ['0-47@3s', '0-47@3s', '0-120@1s', '0-120@1s']);
+  assert.equal(torrent.listenerCount('verified'), 2);
+  const [response, overlapResponse] = server.status(1).pending;
   const closed = once(response, 'close');
   request.destroy();
   await closed;
+  assert.deepEqual(items(torrent), ['0-47@3s', '0-120@1s']);
+  assert.equal(torrent.listenerCount('verified'), 1);
+  const overlapClosed = once(overlapResponse, 'close');
+  overlap.destroy();
+  await overlapClosed;
   assert.deepEqual(items(torrent), []);
   assert.equal(torrent.listenerCount('verified'), 0);
   assert.equal(server.status(1).pending.size, 0);

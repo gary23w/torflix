@@ -10,18 +10,19 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { once } from 'node:events';
 import { extensionOf, mimeOf } from '../shared/files.js';
-import { MovingFocus } from './pieces.js';
+import { MovingFocus, addFocus, removeFocus, pieceRange } from './pieces.js';
 
 /** Readers inside the app (the audio check, the converter) come right after the playhead. */
 const INTERNAL_FOCUS_PRIORITY = 2;
+/** Read ahead of the player before filling the rest of the watched file. */
+const READ_PRIORITY = 1;
 
 const MAX_PENDING_PER_STREAM = 6;
 /** Readers inside the app (ffprobe, the audio converter) get their own allowance. */
 const MAX_PENDING_INTERNAL = 4;
 const MAX_READ_BYTES = 1024 * 1024;
 
-// WebTorrent's file iterator selects the entire requested range, including an open-ended
-// request to the end of a film. Read verified pieces within the player's moving focus.
+// Wait for verified pieces with a signal tied to this response.
 async function readBlock(file, position, end, signal) {
   const torrent = file._torrent;
   const absolute = file.offset + position;
@@ -221,11 +222,14 @@ export class StreamServer {
     if (this.debug) console.log(`${tag} requested`);
     // The player waits on these bytes: their pieces go first. Readers inside the app come next.
     const focus = new MovingFocus(file, internal ? INTERNAL_FOCUS_PRIORITY : undefined);
+    const [first, last] = pieceRange(file, start, end);
+    const ahead = addFocus(file._torrent, first, last, READ_PRIORITY, { critical: false });
     const controller = new AbortController();
     const { signal } = controller;
     const cancel = () => {
       controller.abort();
       focus.clear();
+      removeFocus(file._torrent, ahead);
       pending.delete(res);
     };
     res.once('close', cancel);
@@ -247,6 +251,7 @@ export class StreamServer {
     } finally {
       res.removeListener('close', cancel);
       focus.clear();
+      removeFocus(file._torrent, ahead);
       pending.delete(res);
       if (this.debug) console.log(`${tag} ${signal.aborted ? 'closed by the reader' : 'finished'} after ${Date.now() - t0} ms, ${(sent / 1048576).toFixed(1)} MiB sent`);
     }
