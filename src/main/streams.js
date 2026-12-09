@@ -58,7 +58,8 @@ export class Streams {
     this.startSeq = 0;
     /**
      * `(streamId, reason)` after a stream closes: 'request' (the window asked), 'replaced' (another
-     * video started), 'removed' (its torrent went away), 'quit'. The window clears its player
+   * video started), 'externalPlayback' (a network player took over), 'removed' (its torrent went away),
+   * 'quit'. The window clears its player
      * for any but 'request': a stream closed under it answers 404, which the video element
      * would report as a file it cannot play.
      */
@@ -77,13 +78,17 @@ export class Streams {
    * start (0: the start); unsaid, the saved position is used. Any other stream is closed first:
    * playing something else closes it.
    */
-  async start({ source, bytes = null, fileIndex = null, infoHash = null, pick = null, positionSecs = undefined }) {
+  async start({ source, bytes = null, fileIndex = null, infoHash = null, pick = null, positionSecs = undefined, externalPlayer = false, signal }) {
+    signal?.throwIfAborted();
     const seq = ++this.startSeq;
     const t0 = Date.now();
-    // Another torrent playing stops now, not once this one's metadata is in: until then it
-    // would keep downloading its whole file, slowing this start down.
-    for (const [id, open] of [...this.streams]) if (!infoHash || open.infoHash !== infoHash) this.stop(id, 'replaced');
+    // A shared request may be abandoned while the details are found. Keep the
+    // current playback until the shared file is ready to take over.
+    if (!externalPlayer) {
+      for (const [id, open] of [...this.streams]) if (!infoHash || open.infoHash !== infoHash) this.stop(id, 'replaced');
+    }
     const entry = await this.engine.add(source, { bytes, infoHash, origin: 'user' });
+    signal?.throwIfAborted();
     // Pressing Play on something else while this one was being found: that one wins.
     if (seq !== this.startSeq) throw new EngineError('superseded', 'Another video was started meanwhile.');
     const files = this.engine.files(entry);
@@ -98,9 +103,9 @@ export class Streams {
     if (this.engine.debug) console.log(`[timing] start ${entry.infoHash.slice(0, 8)}: metadata +${Date.now() - t0} ms, file ${target.index}`);
     // Play on what is already playing keeps it: no new stream, no second start.
     for (const open of this.streams.values()) {
-      if (open.entry === entry && open.fileIndex === target.index) return this.#info(open, target);
+      if (!externalPlayer && !open.externalPlayer && open.entry === entry && open.fileIndex === target.index) return this.#info(open, target);
     }
-    for (const id of [...this.streams.keys()]) this.stop(id, 'replaced');
+    for (const id of [...this.streams.keys()]) this.stop(id, externalPlayer ? 'externalPlayback' : 'replaced');
 
     // Quieted after an earlier watch (not sharing): reconnect at once, not on the next tick.
     entry.wake?.();
@@ -118,6 +123,7 @@ export class Streams {
       title,
       torrentName: entry.name,
       kind: target.kind,
+      externalPlayer,
       startedAt: Date.now(),
       durationSecs: null,
       positionSecs: 0,
