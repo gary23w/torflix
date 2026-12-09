@@ -1,0 +1,13 @@
+{
+  "name": "torflix-relay",
+  "private": true,
+  "description": "Torflix's relay: fetches a torrent's pieces from the swarm for browser tabs, which cannot reach it themselves.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": "22.x"
+  },
+  "dependencies": {
+    "webtorrent": "^3.0.21"
+  }
+}

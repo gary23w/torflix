@@ -9,6 +9,9 @@
 // web app often knows early that waiting is pointless, and can say so instead of sitting on
 // "Fetching torrent details…" for the engine's full minute and a half.
 //
+// With a relay (relay.js) the wait goes on while it is asked, and this notice is for when it
+// has no answer either.
+//
 // `watchReach` collects those answers for every torrent whose details are still unknown and
 // asks `givesUp` once a second; when it says yes, the add fails with a message of its own and
 // whatever asked (Play, a title page's next copy) moves on.
@@ -20,7 +23,7 @@ const NOBODY_MS = 8000;
 const SILENCE_MS = 20_000;
 /** Peers on the trackers, none of whose offers were answered. */
 const UNANSWERED_MS = 35_000;
-const NOBODY = 'Nobody a browser can reach is sharing this copy right now. Torflix on a computer or a TV reaches far more of the swarm.';
+const NOBODY = 'Nobody is sharing this copy right now, or the Torflix relay could not reach them. Torflix on a computer or a TV reaches far more of the swarm.';
 
 /**
  * Whether to stop waiting for a torrent's details.
@@ -54,6 +57,8 @@ export function watchReach(engine) {
     let hooked = null;
     const timer = setInterval(() => {
       if (entry.metadataKnown || entry.error || torrent.destroyed) return clearInterval(timer);
+      // The relay is being asked for the details (relay.js): its answer decides.
+      if (entry.relayPending) return;
       // The tracker client exists once the torrent's hash is known and discovery has started.
       const client = torrent.discovery?.tracker ?? null;
       if (client && client !== hooked) {

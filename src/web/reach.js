@@ -78,13 +78,14 @@ export class Reach {
 /**
  * Has the community's lists (feeds, the top list, profiles, the watching row) carry only posts
  * this tab can play. A member's own posts stay, so a post does not seem to vanish; how many
- * were left out is said in `unplayable`.
+ * were left out is said in `unplayable`. While `everything()` says so (the relay answers, which
+ * can fetch any torrent: relay.js), nothing is left out.
  */
-export function onlyPlayable(social, reach) {
+export function onlyPlayable(social, reach, { everything = async () => false } = {}) {
   const call = social.call.bind(social);
   social.call = async (action, args) => {
     const out = await call(action, args);
-    if (!Array.isArray(out?.posts)) return out;
+    if (!Array.isArray(out?.posts) || (await everything())) return out;
     const playable = await reach.playable(out.posts.map((p) => p.infoHash));
     const posts = out.posts.filter((p) => p.mine || playable.has(p.infoHash)).map((p) => ({ ...p, playable: playable.has(p.infoHash) }));
     return { ...out, posts, unplayable: out.posts.length - posts.length };
