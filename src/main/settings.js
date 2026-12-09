@@ -43,7 +43,8 @@ export function defaultSettings() {
     bandwidth: {
       downloadLimitKib: 0,
       uploadLimitKib: 0,
-      // Off unless turned on: only the video being watched downloads, nothing is shared after.
+      // Off unless turned on: only the video being watched downloads. Sharing after watching
+      // starts on in a new installation on a computer (core.js), and off everywhere else.
       backgroundDownloads: false,
       seedAfterWatching: false,
       seedRatioTarget: 2,
@@ -207,13 +208,20 @@ export class SettingsStore extends EventEmitter {
   /**
    * @param {string} dataDir the app's data folder
    * @param {string} defaultDownloadDir used when none is chosen
+   * @param {object} [opts]
+   * @param {boolean} [opts.shareAfterWatching] this is a first run where sharing after watching
+   *   starts on (a new installation on a computer); the choice is saved, so it is made once
    */
-  constructor(dataDir, defaultDownloadDir) {
+  constructor(dataDir, defaultDownloadDir, { shareAfterWatching = false } = {}) {
     super();
     this.store = new JsonStore(path.join(dataDir, 'settings.json'), defaultSettings);
     this.defaultDownloadDir = defaultDownloadDir;
     this.settings = normalize(this.store.loadSync());
     this.loadProblems = [...this.store.problems, ...sanitize(this.settings)];
+    if (shareAfterWatching) {
+      this.settings.bandwidth.seedAfterWatching = true;
+      this.store.save(this.settings);
+    }
     this.restartRequired = new Set();
     // The folder used this run; a change applies after a restart.
     this.activeDownloadDir = this.settings.storage.downloadDir ?? defaultDownloadDir;

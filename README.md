@@ -269,11 +269,18 @@ so opening it again needs no peer for its details and does not re-check everythi
 downloaded. A torrent can only start as fast as its swarm sends the first piece: a video already
 on disk or got ready plays at once; a cold one takes as long as its peers do.
 
-By default only the video being watched downloads, and it uploads to its peers only while it
-plays (BitTorrent peers send to those who send back). When nothing plays a torrent any more, it
-disconnects. A title page getting its first choice ready is on by default and uploads nothing
-until it plays; downloading the whole video, preloading a search's best pick, fetching from
-results, and sharing after watching are each a switch in Settings, off until turned on.
+By default only the video being watched downloads, and it uploads to its peers while it plays
+(BitTorrent peers send to those who send back). A title page getting its first choice ready is
+on by default and uploads nothing until it plays; downloading the whole video, preloading a
+search's best pick and fetching from results are each a switch in Settings, off until turned on.
+
+On a computer, a new installation keeps sharing a video after it was watched, while Torflix
+runs, until it has uploaded twice what it downloaded ("Keep sharing after watching" and "Stop at
+ratio" in Settings → Bandwidth and seeding). That is what Torflix in a browser tab plays from: a
+tab reaches peers over WebRTC only, and a computer running Torflix is such a peer. An
+installation from before version 0.33.0 keeps the setting it had (off, unless it was turned on),
+and on a TV or a Raspberry Pi it starts off: with it off, a torrent disconnects when nothing
+plays it any more.
 
 Seeder counts on the index can be stale, so a copy is judged by what arrives. If a torrent sends
 nothing within 20 seconds of Play (no peer sends its details, or no data before the first

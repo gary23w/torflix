@@ -7,6 +7,22 @@ import path from 'node:path';
 import { SettingsStore } from '../src/main/settings.js';
 import { Downloads } from '../src/main/downloads.js';
 
+test('a first run on a computer shares after watching, and the choice is saved once', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-settings-'));
+  try {
+    const first = new SettingsStore(dir, dir, { shareAfterWatching: true });
+    assert.equal(first.settings.bandwidth.seedAfterWatching, true);
+    assert.equal(first.settings.bandwidth.seedRatioTarget, 2);
+    first.update({ bandwidth: { seedAfterWatching: false } });
+    await first.store.flush?.();
+    await new Promise((r) => setTimeout(r, 100));
+    // Turned off by its owner: the next start leaves it off.
+    assert.equal(new SettingsStore(dir, dir).settings.bandwidth.seedAfterWatching, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('only the video being watched downloads by default: background work is opt-in', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-settings-'));
   try {

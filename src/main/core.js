@@ -6,6 +6,7 @@
 // they run the same services in the same order.
 
 import path from 'node:path';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import { SettingsStore } from './settings.js';
 import { Library } from './library.js';
@@ -40,7 +41,13 @@ import { JsonStore } from './store.js';
  * @param {object} [opts.share] for sharing to TVs (share.js): `deviceName`, `iconPath`, `onMulticast`
  */
 export async function createCore({ dataDir, defaultDownloadDir, send, version = '0', platform = null, share: shareOpts = {} }) {
-  const settings = new SettingsStore(dataDir, defaultDownloadDir);
+  // A new installation on a computer keeps sharing what was watched (until the ratio in
+  // Settings): Torflix in a browser tab can get a film only from a computer that still has it.
+  // An installation that was here before keeps what it had, and so do the TV and the Pi, which
+  // have no WebRTC to share with a tab over.
+  const onComputer = platform !== 'android-tv' && platform !== 'raspberry-pi';
+  const firstRun = !['settings.json', 'library.json', 'queue.json', 'browse-cache.json'].some((name) => fs.existsSync(path.join(dataDir, name)));
+  const settings = new SettingsStore(dataDir, defaultDownloadDir, { shareAfterWatching: onComputer && firstRun });
   const downloadDir = settings.activeDownloadDir;
   await fsp.mkdir(downloadDir, { recursive: true }).catch(() => {});
 
@@ -51,7 +58,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   // On a computer the engine also meets peers over WebRTC, through WebSocket trackers: that is
   // how Torflix in a browser tab (src/web), which can reach no ordinary peer, gets what this
   // one has. The TV and Raspberry Pi bundles have no WebRTC (tools/android/webrtc-stub.js).
-  const webrtc = platform !== 'android-tv' && platform !== 'raspberry-pi';
+  const webrtc = onComputer;
   const engine = new Engine({ downloadDir, settings, resume, webrtc, trackers: webrtc ? [...EXTRA_TRACKERS, ...WEB_TRACKERS] : EXTRA_TRACKERS });
   const server = new StreamServer();
   const media = new MediaTools({ settings });
