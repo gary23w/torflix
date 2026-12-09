@@ -13,7 +13,7 @@ import { watchedRelease } from '../../shared/copies.js';
 import { editionMeta, titleSeriesId, tvmazeIdOf } from '../../shared/meta/tvmaze.js';
 import { formatTime } from '../../shared/format.js';
 import { fileKey, resumePosition } from '../../shared/watch.js';
-import { BROWSE_GENRES, FIRST_RELEASE_YEAR, browseYear, genreKey, matchesBrowseFilters } from '../../shared/browse-filters.js';
+import { BROWSE_GENRES, FIRST_RELEASE_YEAR, browseYear, genreKey, indexCategoryKind, matchesBrowseFilters } from '../../shared/browse-filters.js';
 import { DEFAULT_INDEX_SCOPE, INDEX_PROVIDERS, indexEnabled, indexScope } from '../../shared/index-providers.js';
 
 /** How long Browse is on screen before its hero's best torrent is preloaded. */
@@ -89,6 +89,9 @@ function mergeBrowseTitles(first, other) {
   const torrents = [...copies.values()];
   const seeders = Math.max(first.seeders ?? 0, other.seeders ?? 0, torrents.reduce((sum, copy) => sum + (copy.seeders ?? 0), 0));
   return { ...other, ...first, meta, seeders, best: first.best ?? other.best,
+    catalogueYear: first.catalogueYear ?? other.catalogueYear,
+    catalogueCategories: [...new Set([...(first.catalogueCategories ?? []), ...(other.catalogueCategories ?? [])])],
+    catalogueGenres: [...new Set([...(first.catalogueGenres ?? []), ...(other.catalogueGenres ?? [])])],
     torrents,
   };
 }
@@ -114,7 +117,9 @@ export class BrowseView {
     this.cards = new Map();
     this.matchCards = new Map();
     this.titles = new Map();
-    this.filterSettings = '';
+    this.catalogue = null;
+    this.catalogueSettings = '';
+    this.optionsRequest = 0;
     this.explicitCategory = false;
     this.filterFrame = null;
     this.render();
@@ -155,7 +160,9 @@ export class BrowseView {
       this.reset);
     this.matches = h('ul.browse-grid', { role: 'list', dataset: { row: 'filtered' } });
     this.matchCount = h('p', { role: 'status' });
-    this.filtered = h('section.browse-matches', { hidden: true, 'aria-label': 'Filtered titles' }, this.matchCount, this.matches);
+    this.more = h('button.btn', { type: 'button', hidden: true, dataset: { key: 'browse-more' },
+      onclick: () => this.loadCatalogue() }, 'Load more');
+    this.filtered = h('section.browse-matches', { hidden: true, 'aria-label': 'Filtered titles' }, this.matchCount, this.matches, this.more);
     replace(this.root, h('div.browse', null, this.hero, this.status, this.filters, this.filtered, this.continueEl, this.rowsEl));
     this.updateFilters();
   }
@@ -165,6 +172,7 @@ export class BrowseView {
     this.visible = true;
     this.api.browseVisible(true).catch(() => {});
     if (!this.view && !this.loading) this.load();
+    this.loadIndexOptions();
     this.changeFilters();
     this.loadContinue();
   }
@@ -207,18 +215,27 @@ export class BrowseView {
 
   hide() {
     this.visible = false;
+    if (this.catalogue?.loading) {
+      this.catalogue.request++;
+      this.catalogue.loading = false;
+      this.catalogue.interrupted = true;
+    }
     this.api.browseVisible(false).catch(() => {});
   }
 
-  setFilterSettings(settings) {
+  setCatalogueSettings(settings) {
     const scope = indexScope(settings.search);
     const key = JSON.stringify([settings.browse.fetchInfo, scope]);
-    if (this.filterSettings === key) return;
+    if (this.catalogueSettings === key) return;
     const changed = this.providerScope !== scope;
     this.providerScope = scope;
-    this.filterSettings = key;
+    this.catalogueSettings = key;
     this.hasIndexes = INDEX_PROVIDERS.some(({ key }) => indexEnabled(settings.search, key));
+    this.canCheckGenres = settings.browse.fetchInfo || indexEnabled(settings.search, 'theRarBg') || indexEnabled(settings.search, 'kickassTorrents');
     this.fetchInfo = settings.browse.fetchInfo;
+    this.indexOptions = null;
+    this.optionsRequest++;
+    this.clearCatalogue();
     if (changed) {
       this.audioLanguage = settings.search?.audioLanguage ?? '';
       this.loadRequest++;
@@ -228,7 +245,27 @@ export class BrowseView {
       this.view = null;
       if (this.visible && this.enabled) this.load();
     }
+    if (this.visible) this.loadIndexOptions();
     this.changeFilters();
+  }
+
+  async loadIndexOptions() {
+    if (!this.enabled || !this.api.browseFilters) return;
+    const request = ++this.optionsRequest;
+    try {
+      const options = await this.api.browseFilters();
+      if (request !== this.optionsRequest || !this.enabled) return;
+      this.indexOptions = options;
+      const previous = this.fields.kind.value;
+      this.updateFilters();
+      if (previous !== this.fields.kind.value) this.changeFilters();
+    } catch { /* The built-in choices and cached titles still work offline. */ }
+  }
+
+  clearCatalogue() {
+    const c = this.catalogue;
+    if (c?.id && (c.loading || c.filters.genre)) this.api.browseCatalogue({ cancel: c.id }).catch(() => {});
+    this.catalogue = null;
   }
 
   resetFilters() {
@@ -238,7 +275,77 @@ export class BrowseView {
   }
 
   changeFilters() {
+    const { kind, genre, year, sort } = this.fields;
+    const active = this.enabled && Boolean(kind.value || genre.value || year.value || sort.value);
+    const category = Number(kind.value) || 0;
+    const filters = { kind: category ? '' : kind.value, category, genre: genre.value, year: year.value };
+    const key = JSON.stringify(filters);
+    if (!active || this.catalogue?.key !== key) this.clearCatalogue();
+    if (active && this.hasIndexes && this.visible && this.api.browseCatalogue) {
+      this.catalogue ??= { key, filters, items: new Map(), page: 0, request: 0, hasMore: true };
+      if (((!this.catalogue.page && !this.catalogue.error) || this.catalogue.interrupted) && !this.catalogue.loading) {
+        this.loadCatalogue();
+        return;
+      }
+    }
     this.filterTitles();
+  }
+
+  async loadCatalogue() {
+    const c = this.catalogue;
+    if (!c || c.loading || !c.hasMore) return;
+    const request = ++c.request;
+    c.id = crypto.randomUUID();
+    const focusMore = document.activeElement === this.more;
+    const previousCards = focusMore ? new Set(this.matchCards.keys()) : null;
+    c.loading = true;
+    c.interrupted = false;
+    c.error = false;
+    this.filterTitles();
+    try {
+      const target = this.matchCards.size + 12;
+      // A page of releases can collapse to one film, or none in the requested genre.
+      // Show each page as it arrives and bound the work done by one user action.
+      for (let batch = 0; batch < 3; batch++) {
+        const response = await this.api.browseCatalogue({ ...c.filters, page: c.page, id: c.id, cursor: c.cursor,
+          prefetch: Boolean(c.filters.genre && this.canCheckGenres !== false) });
+        if (c !== this.catalogue || request !== c.request) return;
+        this.#mergeCatalogueItems(c, response.items);
+        c.cursor = response.cursor;
+        if (response.cursor || !response.partial) c.page++;
+        c.hasMore = response.hasMore || response.partial;
+        c.partial = response.partial;
+        c.retry = response.partial && !response.hasMore;
+        this.filterTitles();
+        if (!response.hasMore || response.partial || this.matchCards.size >= target || (c.filters.genre && this.canCheckGenres === false)) break;
+      }
+    } catch {
+      if (c === this.catalogue && request === c.request) c.error = true;
+    } finally {
+      if (c === this.catalogue && request === c.request) {
+        c.loading = false;
+        this.updateFilters();
+        if (focusMore && (document.activeElement === this.more || (this.more.hidden && document.activeElement === document.body))) {
+          const firstNew = [...this.matchCards].find(([key]) => !previousCards.has(key))?.[1];
+          if (firstNew) firstNew.focus();
+          else if (this.more.hidden) this.fields.kind.button.focus();
+        }
+      }
+    }
+  }
+
+  handleCatalogueProgress({ id, page, items }) {
+    const c = this.catalogue;
+    if (!this.visible || !c?.loading || c.id !== id || c.page !== page) return;
+    this.#mergeCatalogueItems(c, items);
+    this.#scheduleFilterUpdate();
+  }
+
+  #mergeCatalogueItems(c, items) {
+    for (const item of items) {
+      const previous = c.items.get(item.key);
+      c.items.set(item.key, previous ? mergeBrowseTitles(previous, item) : item);
+    }
   }
 
   setEnabled(enabled) {
@@ -248,6 +355,7 @@ export class BrowseView {
     this.loading = false;
     clearTimeout(this.heroTimer);
     if (!enabled) {
+      this.clearCatalogue();
       this.continueSignature = null;
       clear(this.continueEl);
       this.setRows({ hero: null, rows: [], disabled: true });
@@ -302,6 +410,16 @@ export class BrowseView {
     const titles = this.filterableTitles();
     this.filters.hidden = !this.enabled;
     const genres = new Map((this.fetchInfo === false ? [] : BROWSE_GENRES).map((g) => [genreKey(g), g]));
+    for (const genre of this.indexOptions?.genres ?? []) genres.set(genreKey(genre), genre);
+    const categories = new Map(DEFAULT_CATEGORIES);
+    const native = [...(this.indexOptions?.categories ?? [])].sort((a, b) => a[1].localeCompare(b[1]));
+    for (const [id, label] of native) categories.set(String(id), label);
+    const previousCategory = this.fields.kind.value;
+    this.fields.kind.setOptions([...categories], !this.indexOptions);
+    if (this.indexOptions && !categories.has(previousCategory)) {
+      const parent = indexCategoryKind(Number(previousCategory));
+      this.fields.kind.value = categories.has(parent) ? parent : '';
+    }
     const years = new Set();
     for (let y = new Date().getFullYear(); y >= FIRST_RELEASE_YEAR; y--) years.add(String(y));
     for (const t of titles) {
@@ -324,16 +442,25 @@ export class BrowseView {
       this.matchCards.clear();
       return;
     }
-    const titles = available.filter((t) => matchesBrowseFilters(t, { kind: kind.value, category: 0, year: year.value, genre: genre.value }));
+    const category = Number(kind.value) || 0;
+    const titles = available.filter((t) => (!this.api.browseCatalogue || t.torrents?.length || this.catalogue?.items.has(t.key)) &&
+      matchesBrowseFilters(t, { kind: category ? '' : kind.value, category, year: year.value, genre: genre.value }));
     if (!sort.value) titles.sort((a, b) => (b.seeders ?? 0) - (a.seeders ?? 0));
     if (sort.value === 'name') titles.sort((a, b) => browseName(a).localeCompare(browseName(b)));
     if (sort.value === 'year') titles.sort((a, b) => Number(browseYear(b)) - Number(browseYear(a)));
     if (sort.value === 'rating') titles.sort((a, b) => (b.meta?.rating ?? -1) - (a.meta?.rating ?? -1));
+    const c = this.catalogue;
     const count = titles.length ? `${titles.length} matching ${titles.length === 1 ? 'title' : 'titles'}` : '';
     const state = !this.hasIndexes ? 'Enable a search index in Settings to browse titles.' :
-      genre.value && this.fetchInfo === false ? 'Turn on title information in Settings to check this genre.' : '';
-    const summary = [count, state].filter(Boolean).join(' · ') || 'No titles match these filters.';
+      c?.loading ? 'Searching the index…' : c?.error ? 'The index could not be reached.' :
+      c?.partial ? 'Some results could not be checked.' :
+      genre.value && this.fetchInfo === false && !this.indexOptions?.genres?.some((g) => genreKey(g) === genre.value)
+        ? 'Turn on title information in Settings to check this genre.' : '';
+    const summary = [count, state].filter(Boolean).join(' · ') || (c?.hasMore ? 'No matches on the pages checked so far.' : 'No titles match these filters.');
     if (this.matchCount.textContent !== summary) this.matchCount.textContent = summary;
+    this.more.hidden = !c?.hasMore;
+    this.more.setAttribute('aria-disabled', String(Boolean(c?.loading)));
+    this.more.textContent = c?.loading ? 'Loading…' : c?.error || c?.retry ? 'Try again' : 'Load more';
     const focused = this.matches.contains(document.activeElement) ? document.activeElement : null;
     const next = new Map();
     titles.forEach((t, i) => {
@@ -373,6 +500,9 @@ export class BrowseView {
   filterableTitles() {
     const byIdentity = new Map();
     const titles = new Map(this.titles);
+    for (const [key, item] of this.catalogue?.items ?? []) {
+      titles.set(key, titles.has(key) ? mergeBrowseTitles(titles.get(key), item) : item);
+    }
     for (const title of titles.values()) {
       const id = title.kind === 'tv' ? titleSeriesId(title) : null;
       const key = id ? `tvmaze:${id}` : title.key;
@@ -400,7 +530,7 @@ export class BrowseView {
 
   /** Every title on the page (a title page's "More like this"). */
   allTitles() {
-    return [...this.titles.values()];
+    return this.catalogue ? this.filterableTitles() : [...this.titles.values()];
   }
 
   /**

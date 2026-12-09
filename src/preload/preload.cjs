@@ -44,6 +44,8 @@ const commands = [
   'prefetchResults',
   'previewFrame',
   'browseRows',
+  'browseCatalogue',
+  'browseFilters',
   'browseVisible',
   'titlePage',
   'titleInfo',

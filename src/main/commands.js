@@ -256,6 +256,11 @@ export function createCommands(ctx, platform) {
 
   // ----- browse -----
   handle('browseRows', (opts) => browse.rows({ refresh: opts?.refresh === true }));
+  handle('browseFilters', () => browse.enabled ? search.catalogueOptions() : { categories: [], genres: [] });
+  handle('browseCatalogue', (filters) => {
+    if (typeof filters?.cancel === 'string') { browse.cancelCatalogue(filters.cancel); return null; }
+    return browse.catalogue(filters);
+  });
   handle('titlePage', (req) => titles.page(requireTitle(req)));
   handle('titleInfo', (req) => titles.info(requireTitle(req)));
   handle('titleById', (qid) => {
