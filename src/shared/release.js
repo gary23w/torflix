@@ -23,7 +23,8 @@ const SEASON_ONLY = /^s(\d{1,3})$/i;
 const SEASON_WORD = /^season$/i;
 const SEASON_RANGE = /^s\d{1,3}[-–]s?\d{1,3}$/i;
 const EP_X = /^(\d{1,2}|1\d{2})x(\d{1,4})$/i;
-const YEAR = /^(19|20)\d{2}$/;
+export const FIRST_RELEASE_YEAR = 1888;
+const isReleaseYear = (word) => /^\d{4}$/.test(word) && Number(word) >= FIRST_RELEASE_YEAR && Number(word) < 2100;
 
 /**
  * `{ title, year, kind: 'movie' | 'tv' | 'unknown', season, episode }` for a release name, or
@@ -34,7 +35,7 @@ export function parseRelease(name) {
   if (!text) return null;
   // Strip leading tags before treating a bracketed year after the title as an edition hint.
   text = text.replace(/^www\.[^\s]+\s*-\s*/i, '').replace(/^(?:\[[^\]]*\]\s*)+/, '')
-    .replace(/\[((?:19|20)\d{2})\]/g, ' $1 ').replace(/\[[^\]]*\]/g, ' ');
+    .replace(/\[(\d{4})\]/g, (tag, year) => isReleaseYear(year) ? ` ${year} ` : tag).replace(/\[[^\]]*\]/g, ' ');
   const raw = text.split(/[.\s_]+/).filter(Boolean);
   const words = [];
   let year = null;
@@ -72,7 +73,7 @@ export function parseRelease(name) {
       kind = 'tv';
       break;
     }
-    if (YEAR.test(w) && words.length > 0) {
+    if (isReleaseYear(w) && words.length > 0) {
       year = Number(w);
       // Everything after the year is tags, but a series may still name its episode there
       // ("Show 2026 S01E08"), so the rest is checked for one.

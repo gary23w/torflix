@@ -50,7 +50,7 @@ export class SettingsView {
     this.volumeCache = new Map();
     this.volumeCacheRequest = 0;
     this.clearingVolume = null;
-    if (this.volumeNotice) api.on('storage-cache', (event) => this.#storageCacheResult(event));
+    if (this.volumeNotice) api.on?.('storage-cache', (event) => this.#storageCacheResult(event));
     this.fieldErrors = new Map();
     this.draftErrors = new Map();
     this.drafts = new Map();
