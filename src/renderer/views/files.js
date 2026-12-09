@@ -55,7 +55,7 @@ export class FilesView {
   render() {
     this.left = h('aside.files-torrents', { 'aria-label': 'Torrents' });
     this.main = h('section.files-main', { 'aria-label': 'Files' });
-    this.preview = h('aside.files-preview', { 'aria-label': 'Preview' });
+    this.preview = h('aside.files-preview', { 'aria-label': 'Preview', tabindex: '0' });
     replace(this.root, h('div.files-layout', null, this.left, this.main, this.preview));
   }
 
@@ -108,10 +108,15 @@ export class FilesView {
         {
           class: this.selected === f.index ? 'selected' : '',
           tabindex: '0',
+          dataset: { fileIndex: f.index },
           onclick: () => this.select(f.index),
           ondblclick: () => playable && this.onPlay({ torrent: t, file: f }),
           onkeydown: (e) => {
+            if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+            e.preventDefault();
+            if (e.repeat) return;
             if (e.key === 'Enter' && playable) this.onPlay({ torrent: t, file: f });
+            else this.select(f.index);
           },
         },
         h('span.kind', null, icon(f.kind === 'audio' ? ICONS.music : f.kind === 'video' ? ICONS.film : ICONS.files, { size: 15 })),
@@ -147,8 +152,11 @@ export class FilesView {
 
   select(index) {
     this.selected = index;
-    this.renderMain();
+    this.main.querySelector('.file-row.selected')?.classList.remove('selected');
+    this.main.querySelector(`[data-file-index="${CSS.escape(String(index))}"]`)?.classList.add('selected');
     this.renderPreview();
+    // Compact layouts put the preview above the list.
+    if (this.preview.offsetTop < this.main.offsetTop) this.preview.focus();
   }
 
   async renderPreview() {
