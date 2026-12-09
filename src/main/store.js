@@ -5,6 +5,9 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const BUSY_RENAME = new Set(['EPERM', 'EACCES', 'EBUSY', 'EEXIST']);
 
 export class JsonStore {
   /**
@@ -41,15 +44,21 @@ export class JsonStore {
     this.#chain = this.#chain.then(async () => {
       await fsp.mkdir(path.dirname(this.file), { recursive: true });
       const tmp = `${this.file}.${process.pid}.tmp`;
-      await fsp.writeFile(tmp, text, 'utf8');
       try {
-        await fsp.rename(tmp, this.file);
-      } catch (err) {
-        // Windows may refuse to rename over an open file; fall back to a plain write.
-        if (err.code === 'EPERM' || err.code === 'EEXIST') {
-          await fsp.writeFile(this.file, text, 'utf8');
-          await fsp.rm(tmp, { force: true });
-        } else throw err;
+        await fsp.writeFile(tmp, text, 'utf8');
+        // A Windows file handle can briefly prevent replacement. Keep the old file until
+        // rename succeeds, even if a lock outlasts the retries.
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await fsp.rename(tmp, this.file);
+            break;
+          } catch (err) {
+            if (attempt === 3 || !BUSY_RENAME.has(err.code)) throw err;
+            await delay(25 * (attempt + 1));
+          }
+        }
+      } finally {
+        await fsp.rm(tmp, { force: true }).catch(() => {});
       }
     });
     this.#chain = this.#chain.catch((err) => {
