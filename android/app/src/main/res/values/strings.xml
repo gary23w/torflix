@@ -9,6 +9,45 @@
     <string name="retry_hint">Press OK to try again, or Back to leave.</string>
     <string name="no_browser">This TV has no web browser to open the link with.</string>
 
+    <string name="player_picture_size">Picture size</string>
+    <string name="player_picture_fit">Fit entire picture</string>
+    <string name="player_picture_fill">Fill screen (crop edges)</string>
+    <string name="player_audio_tracks">Audio tracks</string>
+    <string name="player_subtitles">Subtitles</string>
+    <string name="player_subtitles_off">Off</string>
+    <string name="player_track_automatic">Automatic</string>
+    <string name="player_embedded_subtitle">Embedded · %1$s</string>
+    <string name="player_torrent_subtitle">Torrent · %1$s</string>
+    <string name="player_local_subtitle">Local file · %1$s</string>
+    <string name="player_choose_subtitle_file">Choose subtitle file…</string>
+    <string name="player_local_subtitle_file">Subtitle file</string>
+    <string name="player_subtitle_import_error">Could not import this subtitle. Choose a non-empty SRT, VTT, ASS, SSA or TTML file up to 5 MiB.</string>
+    <string name="player_subtitle_picker_unavailable">This TV has no document picker for choosing a subtitle file.</string>
+    <string name="player_numbered_track">%1$s · track %2$d</string>
+    <string name="player_caption_appearance">Subtitle appearance</string>
+    <string name="player_caption_font">Font</string>
+    <string name="player_caption_size">Text size</string>
+    <string name="player_caption_style">Style</string>
+    <string name="player_caption_colour">Text colour</string>
+    <string name="player_caption_follow_style">Follow style</string>
+    <string name="player_caption_white">White</string>
+    <string name="player_caption_yellow">Yellow</string>
+    <string name="player_caption_cyan">Cyan</string>
+    <string name="player_caption_mint">Mint green</string>
+    <string name="player_caption_pink">Pink</string>
+    <string name="player_caption_system">System default</string>
+    <string name="player_caption_sans">Sans serif</string>
+    <string name="player_caption_serif">Serif</string>
+    <string name="player_caption_mono">Monospace</string>
+    <string name="player_caption_small">Small</string>
+    <string name="player_caption_normal">Normal</string>
+    <string name="player_caption_large">Large</string>
+    <string name="player_caption_extra_large">Extra large</string>
+    <string name="player_caption_outline">White with black outline</string>
+    <string name="player_caption_shadow">White with black shadow</string>
+    <string name="player_caption_white_on_black">White on black</string>
+    <string name="player_caption_yellow_on_black">Yellow on black</string>
+
     <!-- Updating itself (Updater, UpdateScreen). -->
     <string name="update_title">Updating Torflix</string>
     <string name="update_versions">%1$s  →  %2$s</string>
