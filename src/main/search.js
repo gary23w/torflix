@@ -8,6 +8,7 @@
 
 import { EventEmitter } from 'node:events';
 import { kindOfCategoryIds, parseQuality, rank, reason, watchScore } from '../shared/quality.js';
+import { matchesAudioLanguage, releaseAudioLanguages } from '../shared/languages.js';
 import { userAgent as torflixUserAgent } from '../shared/meta/util.js';
 import { SOURCES } from './indexers.js';
 
@@ -61,6 +62,7 @@ function candidate(raw, indexerName) {
   const seeders = suspicious ? null : numOrNull(raw.seeders);
   return {
     title,
+    audioLanguages: releaseAudioLanguages(title),
     sizeBytes: numOrNull(raw.size),
     seeders,
     peers: numOrNull(raw.peers),
@@ -89,6 +91,7 @@ class Search extends EventEmitter {
     this.categories = categories;
     this.hideAdult = hideAdult;
     this.limit = limit;
+    this.audioLanguage = '';
     this.audioConverts = audioConverts;
     this.controller = new AbortController();
     /** @type {Map<string, any>} merged by key */
@@ -119,6 +122,7 @@ class Search extends EventEmitter {
         continue;
       }
       for (const name of c.indexers) if (!prev.indexers.includes(name)) prev.indexers.push(name);
+      for (const language of c.audioLanguages) if (!prev.audioLanguages.includes(language)) prev.audioLanguages.push(language);
       if ((c.seeders ?? -1) > (prev.seeders ?? -1)) {
         prev.seeders = c.seeders;
         prev.peers = c.peers;
@@ -134,9 +138,14 @@ class Search extends EventEmitter {
   }
 
   /** The response as the UI sees it: ranked, with reasons and a best pick. */
-  response() {
-    const results = [...this.found.values()].map((c) => {
+  response(audioLanguage = '') {
+    let excludedAudioLanguage = 0;
+    const results = [...this.found.values()].flatMap((c) => {
       const quality = parseQuality(c.title, c.category, c.sizeBytes, kindOfCategoryIds(c.categoryIds), { audioConverts: this.audioConverts });
+      if (quality.kind !== 'audio' && !matchesAudioLanguage({ ...c, quality }, audioLanguage)) {
+        excludedAudioLanguage++;
+        return [];
+      }
       const r = {
         title: c.title,
         sizeBytes: c.sizeBytes,
@@ -159,16 +168,16 @@ class Search extends EventEmitter {
         bestPick: false,
         watchScore: watchScore(c.seeders, c.peers, quality),
       };
-      return r;
+      return [r];
     });
     const ranked = rank(results, this.query);
     for (const r of ranked) delete r.watchScore;
-    return { results: ranked, indexers: [...this.indexers], excludedAdult: this.excludedAdult };
+    return { results: ranked, indexers: [...this.indexers], excludedAdult: this.excludedAdult, excludedAudioLanguage };
   }
 
-  progress() {
+  progress(audioLanguage = this.audioLanguage) {
     return {
-      response: this.response(),
+      response: this.response(audioLanguage),
       completed: this.completed,
       total: Math.max(this.total, this.completed),
       done: this.done,
@@ -252,13 +261,16 @@ export class SearchService {
     this.#evict();
     const hit = this.cache.get(cacheKey);
     const id = nextSearchId++;
+    const audioLanguage = s.audioLanguage ?? '';
     if (hit) {
       const search = hit.search;
-      queueMicrotask(() => this.sink?.(id, { ...search.progress(), cached: true }));
+      // Cache the merged listings, then apply the preference of this new search.
+      queueMicrotask(() => this.sink?.(id, { ...search.progress(audioLanguage), cached: true }));
       return id;
     }
     const search = new Search({ id, query: text, categories: cats, hideAdult: s.hideAdult, limit: s.resultsPerSearch, audioConverts: this.audioConverts });
     search.on('progress', (p) => this.sink?.(id, p));
+    search.audioLanguage = audioLanguage;
     search.on('done', () => {
       if (search.error === null || search.found.size > 0) this.cache.set(cacheKey, { at: Date.now(), search });
     });

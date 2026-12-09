@@ -7,6 +7,7 @@
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { JsonStore } from './store.js';
+import { audioLanguageName } from '../shared/languages.js';
 
 export const SCHEMA_VERSION = 4;
 const SPEED_RANGE = [0.5, 3];
@@ -56,6 +57,7 @@ export function defaultSettings() {
       preloadTopResult: false,
       prefetchResults: false,
       resultsPerSearch: 100,
+      audioLanguage: '',
     },
     network: {
       incomingPeers: { enabled: false, port: 0, upnp: false },
@@ -139,6 +141,10 @@ export function problems(s) {
   if (!isBool(s.search.preloadTopResult)) push('search.preloadTopResult', 'On or off.');
   if (!isBool(s.search.prefetchResults)) push('search.prefetchResults', 'On or off.');
   if (!(isInt(s.search.resultsPerSearch) && inRange(s.search.resultsPerSearch, RESULTS_RANGE))) push('search.resultsPerSearch', 'Choose between 10 and 500 results.');
+  if (s.search.audioLanguage !== '' &&
+      (typeof s.search.audioLanguage !== 'string' || !audioLanguageName(s.search.audioLanguage))) {
+    push('search.audioLanguage', 'Choose an audio language or Any language.');
+  }
   const ip = s.network.incomingPeers;
   if (!isBool(ip.enabled)) push('network.incomingPeers.enabled', 'On or off.');
   if (!isBool(ip.upnp)) push('network.incomingPeers.upnp', 'On or off.');

@@ -3,6 +3,7 @@
 
 import { h, replace } from '../lib/dom.js';
 import { formatBytes } from '../../shared/format.js';
+import { AUDIO_LANGUAGE_CHOICES } from '../../shared/languages.js';
 
 /** What turning the metadata service back on sets (the main process' default). */
 const DEFAULT_META_SERVICE = 'https://torflix-meta.vercel.app';
@@ -225,6 +226,9 @@ export class SettingsView {
           'Search',
           h('p.help', { style: { margin: '0 0 0.5rem', color: 'var(--text-muted)', fontSize: '0.85rem' } }, 'Searches go from this device straight to the torrent indexes Knaben (api.knaben.org) and The Pirate Bay (apibay.org), which see your search terms and IP address. Pasting a magnet link needs nothing but the swarm.'),
           toggle('search.hideAdult', 'Hide adult categories', null, s.search.hideAdult, (v) => this.update({ search: { hideAdult: v } })),
+          select('search.audioLanguage', 'Preferred audio language',
+            'In Search, show videos whose release names list this audio language. This uses release tags because the audio tracks are only known once a video is opened.',
+            s.search.audioLanguage ?? '', [['', 'Any language'], ...AUDIO_LANGUAGE_CHOICES], (v) => this.update({ search: { audioLanguage: v } })),
           toggle('search.preloadTopResult', 'Preload the best pick', 'Fetch the start of the best search result, and of the title opened on Browse, so Play starts at once. Uses your connection for videos you may not watch; never uploaded, deleted if unused.', s.search.preloadTopResult, (v) => this.update({ search: { preloadTopResult: v } })),
           toggle('search.prefetchResults', 'Fetch details and pictures from results', 'Joins the swarms of the results on screen for their file lists and a picture from inside each torrent. Posters from TVmaze and Wikipedia show either way.', s.search.prefetchResults, (v) => this.update({ search: { prefetchResults: v } })),
           number('search.resultsPerSearch', 'Results per search', null, s.search.resultsPerSearch, { min: 10, max: 500, onchange: (v) => this.update({ search: { resultsPerSearch: v } }) }),
