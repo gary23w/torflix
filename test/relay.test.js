@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { Relay } from '../src/web/relay.js';
+import { Relay, leavePeersTheirs } from '../src/web/relay.js';
 import { Reach, onlyPlayable } from '../src/web/reach.js';
 import { createRelay } from '../relay/relay.js';
 
@@ -114,7 +114,7 @@ test('with a database the relay serves members only, within a daily allowance', 
   const B = 'bb'.repeat(20);
   let at = Date.UTC(2026, 0, 1);
   const store = fakeStore({ [session('good')]: 'Member', [session('bad')]: 'Banned' }, { 'relay:banned': ['Banned'], 'relay:blocked': [B] });
-  const handle = createRelay({ makeClient: fakeClient, store, secret: 'k', now: () => at, limits: { memberDailyBytes: 10, dailyBytes: 1000 } });
+  const handle = createRelay({ makeClient: fakeClient, store, secret: 'k', now: () => at, limits: { memberDailyBytes: 10, dailyBytes: 1000, syncMs: 0 } });
   const ticketOf = (bearer) => handle({ method: 'POST', path: 'ticket', bearer });
   assert.equal((await ticketOf('')).status, 401);
   assert.equal((await ticketOf('unknown')).status, 401);
@@ -146,4 +146,45 @@ test('with a database the relay serves members only, within a daily allowance', 
   at += 86_400_000;
   assert.equal((await ticketOf('good')).status, 200);
   assert.equal((await get(`${ticket}/${A}/Film/a.mp4`, 'bytes=0-1')).status, 401);
+});
+
+test('the relay asks the database about a member in steps, not for every piece', async () => {
+  const { createHash } = await import('node:crypto');
+  let at = Date.UTC(2026, 0, 1);
+  const store = fakeStore({ [`sess:${createHash('sha256').update('good').digest('hex')}`]: 'Member' }, { 'relay:blocked': [] });
+  let asked = 0;
+  const many = store.many;
+  store.many = (commands) => (asked++, many(commands));
+  const handle = createRelay({ makeClient: fakeClient, store, secret: 'k', now: () => at, limits: { syncMs: 60_000, syncBytes: 9 } });
+  const { ticket } = JSON.parse((await handle({ method: 'POST', path: 'ticket', bearer: 'good' })).body);
+  const get = (range) => handle({ method: 'GET', path: `${ticket}/${A}/Film/a.mp4`, range });
+  asked = 0;
+  for (const range of ['bytes=0-2', 'bytes=3-5', 'bytes=6-8']) assert.equal((await get(range)).status, 206);
+  // Once for the first request of this torrent; 9 bytes fetched, 3 of them written down so far.
+  assert.equal(asked, 1);
+  assert.equal(store.values['relay:use:2026-01-01:Member'], 3);
+  // Past the step in bytes: written down with what is asked now.
+  await get('bytes=9-11');
+  assert.equal(asked, 2);
+  assert.equal(store.values['relay:use:2026-01-01:Member'], 12);
+  // A block shows at the next step in time.
+  store.many = (commands) => (asked++, many(commands).then((out) => (commands[0][1] === 'relay:blocked' ? [1, ...out.slice(1)] : out)));
+  assert.equal((await get('bytes=0-0')).status, 206);
+  at += 60_000;
+  assert.equal((await get('bytes=0-0')).status, 451);
+});
+
+test('the relay is left only the pieces no connected peer has', () => {
+  const bits = (have) => ({ have: [...have], get(i) { return this.have[i]; }, set(i, v) { this.have[i] = v; } });
+  const relay = { type: 'webSeed', peerPieces: bits([true, true, true, true]) };
+  const early = { type: 'webrtc', peerChoking: false, peerPieces: bits([true, true, false, false]) };
+  const choking = { type: 'webrtc', peerChoking: true, peerPieces: bits([true, true, true, true]) };
+  const torrent = { pieces: [0, 0, 0, 0], wires: [relay, early, choking] };
+  assert.equal(leavePeersTheirs(torrent, relay), 2);
+  assert.deepEqual(relay.peerPieces.have, [false, false, true, true]);
+  // The peer leaves: everything is the relay's again. And when peers do not deliver.
+  torrent.wires = [relay];
+  assert.equal(leavePeersTheirs(torrent, relay), 4);
+  torrent.wires = [relay, early];
+  assert.equal(leavePeersTheirs(torrent, relay, { all: true }), 4);
 });

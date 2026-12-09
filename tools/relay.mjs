@@ -6,7 +6,8 @@
 //                                   anyone on it: no accounts, no allowances
 //   node tools/relay.mjs --deploy   deploys it to Vercel (project torflix-relay), in production
 //
-// What the deployed relay refuses, at once and without a deploy:
+// What the deployed relay refuses, without a deploy (it shows within two minutes: the relay
+// asks the database about a member that often):
 //
 //   node tools/relay.mjs --block <info hash or magnet link>     a torrent (--unblock undoes it)
 //   node tools/relay.mjs --ban <member's address>               a member  (--unban undoes it)

@@ -16,7 +16,8 @@
 // gets a ticket, which goes in the addresses it asks afterwards. Each member has a daily
 // allowance there.
 //
-// It is used only when needed: a torrent that WebRTC peers are sharing plays from them, and what this
+// It is used only when needed, piece by piece: what a connected peer has is asked of that
+// peer, and the relay is left the pieces nobody in reach has (`leavePeersTheirs`). A torrent that WebRTC peers are sharing plays from them, and what this
 // tab has, it shares with other tabs, so the relay carries less the more people watch.
 
 const DEFAULT_RELAY = 'https://torflix-relay.vercel.app/v1/relay';
@@ -26,6 +27,29 @@ const DETAILS_TIMEOUT_MS = 45_000;
 /** How often a torrent playing from peers is looked at, to see whether it has stalled. */
 const CHECK_MS = 8000;
 const HEALTH_KEEP_MS = 60_000;
+/** How often the relay's share of a torrent is worked out again. */
+const SHARE_MS = 2000;
+/** Peers delivering less than this, twice running, are not keeping a video playing. */
+const STALLED_BYTES_PER_S = 60_000;
+/** How long the relay then serves every piece, before peers are given another chance. */
+const HELP_MS = 30_000;
+
+/**
+ * Leaves to the relay only the pieces no connected peer has: `relayWire` is the engine's
+ * connection to the relay, whose list of pieces is what the engine picks from. With `all`,
+ * every piece (peers are there but not delivering).
+ * @returns {number} how many pieces are left to the relay
+ */
+export function leavePeersTheirs(torrent, relayWire, { all = false } = {}) {
+  const peers = all ? [] : torrent.wires.filter((w) => w !== relayWire && w.type !== 'webSeed' && !w.peerChoking);
+  let left = 0;
+  for (let i = 0; i < torrent.pieces.length; i++) {
+    const theirs = peers.some((w) => w.peerPieces.get(i));
+    relayWire.peerPieces.set(i, !theirs);
+    if (!theirs) left += 1;
+  }
+  return left;
+}
 
 /** The relay's address; `localStorage['torflix-relay']` names another, or none (empty). */
 export function relayAddress() {
@@ -144,7 +168,32 @@ export class Relay {
         const ticket = await this.ticket();
         if (!ticket || torrent.destroyed) return;
         entry.relayed = true;
-        torrent.addWebSeed(`${this.address}/${ticket}/${hash}/`);
+        const url = `${this.address}/${ticket}/${hash}/`;
+        // Peers first: the relay's share is worked out again as peers come, go and fetch.
+        let slow = 0;
+        let helpUntil = 0;
+        const tend = () => {
+          if (torrent.destroyed || torrent.done) return clearInterval(timer);
+          // A torrent nobody is playing is parked, its connections closed (downloads.js), the
+          // relay's among them: it is added again once the torrent is wanted.
+          if (torrent.paused) return;
+          if (!torrent._peers?.has(url)) return torrent.addWebSeed(url);
+          const wire = torrent._peers.get(url).wire;
+          if (!wire?.peerPieces?.set) return;
+          const others = torrent.wires.filter((w) => w !== wire && w.type !== 'webSeed');
+          // Peers that have what is wanted and still deliver next to nothing: the relay helps.
+          slow = others.length > 0 && torrent.downloadSpeed < STALLED_BYTES_PER_S ? slow + 1 : 0;
+          if (slow >= 2) helpUntil = Date.now() + HELP_MS;
+          try {
+            leavePeersTheirs(torrent, wire, { all: Date.now() < helpUntil });
+          } catch {
+            // the engine's own list stands: every piece from the relay
+          }
+        };
+        const timer = setInterval(tend, SHARE_MS);
+        tend();
+        // Never what keeps a process going (the tests' own, with no torrent to end it).
+        timer.unref?.();
       };
       const start = async () => {
         // Nobody in reach has a whole copy: the relay from the start.

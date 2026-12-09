@@ -23,6 +23,7 @@
 // What keeps the relay from being used against its operator:
 //
 //   a daily allowance   bytes per member and for everyone together, counted in the database
+//                       (in steps, not per request: the database has an allowance too)
 //   a blocklist         torrents (set `relay:blocked`) and members (set `relay:banned`) the
 //                       operator has refused, for instance after a complaint: see
 //                       tools/relay.mjs. A member the community's moderators banned
@@ -57,10 +58,21 @@ const LIMITS = {
   idleMs: 3 * 60_000,
   detailsMs: 40_000,
   piecesMs: 50_000,
-  /** What one member may fetch in a day (UTC), and all members together. */
-  memberDailyBytes: 10 * 1024 * MIB,
-  dailyBytes: 30 * 1024 * MIB,
+  /**
+   * What one member may fetch in a day (UTC), and all members together: about a film. Sized
+   * for a host's free allowance of some 100 GB a month, which the relay shares with whatever
+   * else the account runs; RELAY_MEMBER_DAILY_GB and RELAY_DAILY_GB raise them.
+   */
+  memberDailyBytes: 3 * 1024 * MIB,
+  dailyBytes: 3 * 1024 * MIB,
   ticketMs: 12 * 3600_000,
+  /**
+   * How often the database is asked about a member: after this long or this many bytes,
+   * whichever is first. In between, what the last answer said stands, so a new block or ban
+   * takes up to this long to show, and a copy that stops loses at most this much of the count.
+   */
+  syncMs: 120_000,
+  syncBytes: 128 * MIB,
 };
 
 const HASH = /^[0-9a-f]{40}$/;
@@ -114,22 +126,41 @@ export function createRelay({ origins = [], limits = {}, makeClient = null, stor
     return address;
   };
 
+  /** What the database last said of a member, and what they fetched since: address -> record. */
+  const ledgers = new Map();
+
   /** Refuses a blocked torrent or member, and counts `bytes` against the day's allowances. */
   const charge = async (address, hash, bytes) => {
-    const week = 7 * 86_400;
-    const [blocked, banned, bannedInSocial, used, usedByAll] = await store.many([
-      ['SISMEMBER', 'relay:blocked', hash],
-      ['SISMEMBER', 'relay:banned', address],
-      ['EXISTS', `ban:${address}`],
-      ['INCRBY', useKey(address), bytes],
-      ['INCRBY', useKey('all'), bytes],
-      ['EXPIRE', useKey(address), week],
-      ['EXPIRE', useKey('all'), week],
-    ]);
-    if (Number(blocked)) throw new RelayError(451, 'blocked');
-    if (Number(banned) || Number(bannedInSocial)) throw new RelayError(403, 'banned');
-    if (Number(used) > lim.memberDailyBytes) throw new RelayError(429, 'memberAllowance');
-    if (Number(usedByAll) > lim.dailyBytes) throw new RelayError(429, 'relayAllowance');
+    let ledger = ledgers.get(address);
+    if (!ledger || ledger.day !== day()) {
+      if (ledgers.size > 5000) ledgers.clear();
+      ledger = { day: day(), syncedAt: -Infinity, pending: 0, used: 0, usedByAll: 0, banned: false, blocked: new Map() };
+      ledgers.set(address, ledger);
+    }
+    ledger.pending += bytes;
+    if (now() - ledger.syncedAt >= lim.syncMs || ledger.pending >= lim.syncBytes || !ledger.blocked.has(hash)) {
+      const week = 7 * 86_400;
+      const sent = ledger.pending;
+      ledger.pending = 0;
+      const [blocked, banned, bannedInSocial, used, usedByAll] = await store.many([
+        ['SISMEMBER', 'relay:blocked', hash],
+        ['SISMEMBER', 'relay:banned', address],
+        ['EXISTS', `ban:${address}`],
+        ['INCRBY', useKey(address), sent],
+        ['INCRBY', useKey('all'), sent],
+        ['EXPIRE', useKey(address), week],
+        ['EXPIRE', useKey('all'), week],
+      ]);
+      // Asked afresh for every torrent of theirs at the next step.
+      if (now() - ledger.syncedAt >= lim.syncMs) ledger.blocked.clear();
+      ledger.blocked.set(hash, Boolean(Number(blocked)));
+      Object.assign(ledger, { syncedAt: now(), banned: Boolean(Number(banned) || Number(bannedInSocial)), used: Number(used), usedByAll: Number(usedByAll) });
+    }
+    if (ledger.blocked.get(hash)) throw new RelayError(451, 'blocked');
+    if (ledger.banned) throw new RelayError(403, 'banned');
+    if (ledger.used + ledger.pending > lim.memberDailyBytes) throw new RelayError(429, 'memberAllowance');
+    // What others fetched since the last step is not known here: near enough for a daily limit.
+    if (ledger.usedByAll + ledger.pending > lim.dailyBytes) throw new RelayError(429, 'relayAllowance');
   };
   /** Pieces in memory, oldest first: `{ store, index, bytes }`. */
   const held = [];
@@ -215,9 +246,10 @@ export function createRelay({ origins = [], limits = {}, makeClient = null, stor
 
   /** The torrent, once its details are known. */
   const torrentOf = (hash) => {
+    // First, so a torrent left idle is opened afresh: its peers will have gone by now.
+    sweep();
     let entry = open.get(hash);
     if (!entry) {
-      sweep();
       if (open.size >= lim.torrents) throw new RelayError(503, 'busy');
       const torrent = theClient().add(`magnet:?xt=urn:btih:${hash}`, { announce: TRACKERS, store: Store, storeCacheSlots: 0, deselect: true, strategy: 'sequential' });
       entry = { torrent, usedAt: Date.now(), busy: 0, ready: null };
