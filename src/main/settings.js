@@ -75,7 +75,8 @@ export function defaultSettings() {
     },
     // The bridge (bridge.js): this computer fetches torrents for members watching in a browser
     // tab, within these allowances. On a computer it is switched on once, with a notice
-    // (`switchedOn` records it); a TV or a Pi has no WebRTC to serve a tab over.
+    // (`switchedOn` records it). On a TV it is its owner's to switch on, with smaller allowances
+    // (a TV box has little storage); a Raspberry Pi has no WebRTC to serve a tab over.
     bridge: {
       enabled: false,
       switchedOn: false,
@@ -84,6 +85,11 @@ export function defaultSettings() {
       memberGb: 4,
       // Most disk held by what it fetched for others; the one unused longest goes first.
       diskGb: 20,
+      // Also listen for tabs over QUIC (quic.js), on this UDP port. A computer only.
+      quic: true,
+      quicPort: 46881,
+      // On a TV: the allowances were made small once (SMALL_BRIDGE); after that they are the owner's.
+      sized: false,
     },
     community: {
       // The Torflix community service (social/); empty turns Community off. Nothing is asked
@@ -175,6 +181,8 @@ export function problems(s) {
   if (!(isInt(s.bridge.dailyGb) && inRange(s.bridge.dailyGb, [1, 1000]))) push('bridge.dailyGb', 'Choose between 1 and 1000 GB a day.');
   if (!(isInt(s.bridge.memberGb) && inRange(s.bridge.memberGb, [1, 1000]))) push('bridge.memberGb', 'Choose between 1 and 1000 GB a day.');
   if (!(isInt(s.bridge.diskGb) && inRange(s.bridge.diskGb, [1, 10000]))) push('bridge.diskGb', 'Choose between 1 and 10000 GB.');
+  if (!isBool(s.bridge.quic)) push('bridge.quic', 'On or off.');
+  if (!(isInt(s.bridge.quicPort) && inRange(s.bridge.quicPort, [1024, 65535]))) push('bridge.quicPort', 'Choose a port between 1024 and 65535.');
   if (!isBool(s.advanced.debugOverlay)) push('advanced.debugOverlay', 'On or off.');
   if (s.advanced.ffmpegDir !== null) {
     const m = checkFolder(s.advanced.ffmpegDir);
@@ -222,6 +230,9 @@ function sanitize(s) {
   return fixes;
 }
 
+/** A TV's bridge, until its owner chooses otherwise: a box has a few GB to spare, not twenty. */
+export const SMALL_BRIDGE = { dailyGb: 5, memberGb: 2, diskGb: 2 };
+
 export class SettingsStore extends EventEmitter {
   /**
    * @param {string} dataDir the app's data folder
@@ -231,8 +242,9 @@ export class SettingsStore extends EventEmitter {
    *   switched on, once. An installation that had it off is told so at this start.
    * @param {boolean} [opts.usedBefore] Torflix ran here before, though it saved no settings
    * @param {boolean} [opts.bridge] on a computer: the bridge is switched on, once, and says so
+   * @param {boolean} [opts.smallBridge] on a TV: the bridge's allowances start small
    */
-  constructor(dataDir, defaultDownloadDir, { shareAfterWatching = false, usedBefore = false, bridge = false } = {}) {
+  constructor(dataDir, defaultDownloadDir, { shareAfterWatching = false, usedBefore = false, bridge = false, smallBridge = false } = {}) {
     super();
     this.store = new JsonStore(path.join(dataDir, 'settings.json'), defaultSettings);
     this.defaultDownloadDir = defaultDownloadDir;
@@ -247,6 +259,10 @@ export class SettingsStore extends EventEmitter {
       }
       b.seedAfterWatching = true;
       b.sharingSwitchedOn = true;
+      this.store.save(this.settings);
+    }
+    if (smallBridge && !this.settings.bridge.sized) {
+      Object.assign(this.settings.bridge, SMALL_BRIDGE, { sized: true });
       this.store.save(this.settings);
     }
     if (bridge && !this.settings.bridge.switchedOn) {

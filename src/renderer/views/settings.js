@@ -39,7 +39,7 @@ export class SettingsView {
       this.info = info;
       this.view = view;
       this.render();
-      [this.usage, this.tools, this.share] = await Promise.all([this.api.cacheUsage(), this.api.mediaTools().catch(() => null), this.api.shareStatus().catch(() => null)]);
+      [this.usage, this.tools, this.share, this.bridgeStatus] = await Promise.all([this.api.cacheUsage(), this.api.mediaTools().catch(() => null), this.api.shareStatus().catch(() => null), Promise.resolve(this.api.bridge?.('status')).catch(() => null)]);
       this.render();
     } catch (err) {
       this.onError(err);
@@ -83,6 +83,8 @@ export class SettingsView {
   render() {
     if (!this.view) return replace(this.root, h('section.page', null, h('h2', null, 'Settings'), h('p.empty', null, 'Loading…')));
     const s = this.view.settings;
+    const onComputer = this.api.platform === 'desktop' || this.api.platform === undefined || this.api.platform === null;
+    const onTv = this.api.platform === 'android-tv';
     const err = (field) => (this.fieldErrors.has(field) ? h('span.error', null, this.fieldErrors.get(field)) : null);
 
     const toggle = (field, label, help, value, onchange) =>
@@ -283,13 +285,15 @@ export class SettingsView {
             err('browse.region'),
           ),
         ),
-        this.api.platform === 'desktop' || this.api.platform === undefined || this.api.platform === null
+        onComputer || onTv
           ? section(
               'Bridge',
-              toggle('bridge.enabled', 'Fetch for people watching in a browser', 'Torflix in a browser tab cannot reach ordinary peers. On: when a member of Torflix Social asks, this computer fetches the torrent they chose from the ordinary swarm and passes it to their tab, then keeps sharing it. Your connection downloads and uploads what they chose, within the allowances below; blocked torrents are refused. Off: it shares only what you watched yourself.', s.bridge.enabled, (v) => this.update({ bridge: { enabled: v } })),
+              toggle('bridge.enabled', 'Fetch for people watching in a browser', `Torflix in a browser tab cannot reach ordinary peers. On: when a member of Torflix Social asks, this ${onTv ? 'TV' : 'computer'} fetches the torrent they chose from the ordinary swarm and passes it to their tab, then keeps sharing it. Your connection downloads and uploads what they chose, within the allowances below; blocked torrents are refused. Off: it shares only what you watched yourself.`, s.bridge.enabled, (v) => this.update({ bridge: { enabled: v } })),
               number('bridge.dailyGb', 'Fetch at most', 'For everyone together, each day.', s.bridge.dailyGb, { min: 1, max: 1000, unit: 'GB a day', onchange: (v) => this.update({ bridge: { dailyGb: v } }) }),
               number('bridge.memberGb', 'For one member', 'Each day.', s.bridge.memberGb, { min: 1, max: 1000, unit: 'GB a day', onchange: (v) => this.update({ bridge: { memberGb: v } }) }),
               number('bridge.diskGb', 'Keep at most', 'Of what was fetched for others; the one unused longest is deleted first.', s.bridge.diskGb, { min: 1, max: 10000, unit: 'GB', onchange: (v) => this.update({ bridge: { diskGb: v } }) }),
+              onComputer ? toggle('bridge.quic', 'Also listen over QUIC', `Tabs that are told of this computer connect to it directly, on the UDP port below, with no tracker in between. It is told of only while your router lets that port through. ${quicLine(this.bridgeStatus?.quic)}`, s.bridge.quic, (v) => this.update({ bridge: { quic: v } })) : null,
+              onComputer ? number('bridge.quicPort', 'QUIC port', 'UDP.', s.bridge.quicPort, { min: 1024, max: 65535, unit: '', onchange: (v) => this.update({ bridge: { quicPort: v } }) }) : null,
             )
           : null,
         section(
@@ -380,4 +384,13 @@ export class SettingsView {
       ),
     );
   }
+}
+
+/** What the bridge's QUIC listener is doing, in a sentence for Settings. */
+function quicLine(quic) {
+  if (!quic) return '';
+  if (quic.listening) return quic.announced ? `Listening on UDP ${quic.port}; tabs are told of it.` : `Listening on UDP ${quic.port}; your router did not let the port through, so tabs are not told of it.`;
+  if (quic.why === 'unavailable') return 'Not available in this build of Torflix.';
+  if (quic.why === 'port') return 'The port is in use: choose another.';
+  return '';
 }

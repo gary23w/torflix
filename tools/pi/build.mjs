@@ -45,7 +45,7 @@ await build({
   alias: { 'webrtc-polyfill': path.join(ROOT, 'tools', 'android', 'webrtc-stub.js') },
   // Native addons with no 32-bit ARM build here. Each is loaded inside a try/catch, so the
   // engine runs without them, as on Android: TCP only (no uTP), no file locking, plain buffers.
-  external: ['utp-native', 'fs-native-extensions', 'bufferutil', 'utf-8-validate'],
+  external: ['utp-native', 'fs-native-extensions', 'bufferutil', 'utf-8-validate', '@fails-components/webtransport'],
   define: { 'process.env.TORFLIX_VERSION': JSON.stringify(pkg.version) },
   legalComments: 'eof',
   logLevel: 'warning',

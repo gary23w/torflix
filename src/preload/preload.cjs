@@ -68,6 +68,7 @@ const commands = [
   'openDownloadDir',
   'openLink',
   'social',
+  'bridge',
   'previewFile',
 ];
 

@@ -66,6 +66,7 @@
     'openDownloadDir',
     'openLink',
     'social',
+    'bridge',
     'previewFile',
   ];
 

@@ -293,7 +293,28 @@ to its owner's allowances: 20 GB a day for everyone, 4 GB a day for one member, 
 at once, 20 GB of disk for what it fetched (the one unused longest is deleted first). What it
 fetched it keeps sharing, so the next tab finds it. The bridge is switched on once, on a
 computer, with a notice saying so; its owner's connection downloads and uploads what other
-people chose, and the switch turns that off. A TV or a Raspberry Pi is not a bridge.
+people chose, and the switch turns that off.
+
+A bridge can be reached two more ways, and in both the connection the tab asks on then becomes
+its connection to the torrent: the bridge copies it to and from its own engine's listening port
+(`src/main/pipes.js`), so the engine sees one more TCP peer.
+
+- Over QUIC ("Also listen over QUIC", a computer only). The bridge listens for WebTransport on
+  a UDP port (46881 unless changed) with a certificate it makes for itself and renews every few
+  days (`src/main/cert.js`, `src/main/quic.js`). It asks the router to let that port through
+  (UPnP or NAT-PMP), and only while the router does, tells Torflix Social its port and the
+  certificate's hash. The service lists it under the address the request came from and gives
+  members a few such bridges; a tab connects to them directly by that hash, with no tracker and
+  no WebRTC signalling in between, and asks those first. The listener is a native module
+  (`@fails-components/webtransport`); a build without it has no QUIC and is otherwise the same.
+- On Android TV. The TV's engine has no WebRTC, but the app's WebView does: the page waits in
+  the bridge swarm, brings each ask to the engine, and copies the tab's connection to it
+  (`src/android/tv-bridge.js`, `src/android/pipe-server.js`). On a TV the bridge is off until
+  its owner switches it on (Settings → Bridge), and its allowances start smaller: 5 GB a day,
+  2 GB for one member, 2 GB of disk. While the TV's own player covers the page, Android slows
+  the page down, and new asks are answered late.
+
+A Raspberry Pi is not a bridge.
 
 Seeder counts on the index can be stale, so a copy is judged by what arrives. If a torrent sends
 nothing within 20 seconds of Play (no peer sends its details, or no data before the first
