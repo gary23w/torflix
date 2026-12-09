@@ -639,6 +639,7 @@ api.on('stream-stopped', ({ streamId, reason }) => {
   updateRail();
   // Replaced: the new video is on its way and takes the stage when it opens.
   if (reason === 'replaced') return showLoadingStage(state.opening ?? 'the next video');
+  if (reason === 'externalPlayback') return showIdleStage('Playback moved to a device on your network.');
   showIdleStage(reason === 'removed' ? 'Its torrent was removed, so playback stopped.' : 'Playback stopped.');
 });
 
