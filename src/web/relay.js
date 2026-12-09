@@ -60,6 +60,17 @@ export function leavePeersTheirs(torrent, relayWire, { all = false, none = false
   return left;
 }
 
+/**
+ * Where the engine asks the relay for a torrent's pieces. To a torrent of several files the
+ * engine adds each file's path itself. A torrent of one file it asks at this very address, and
+ * an address that ends in a slash is one the relay's host does not pass on to the relay: every
+ * piece then fails. So a name follows the slash; the relay has one file to mean by it.
+ */
+export function seedAddress(address, ticket, hash, torrent) {
+  const base = `${address}/${ticket}/${hash}/`;
+  return (torrent.files?.length ?? 0) <= 1 ? `${base}file` : base;
+}
+
 /** The relay's address; `localStorage['torflix-relay']` names another, or none (empty). */
 export function relayAddress() {
   try {
@@ -177,7 +188,7 @@ export class Relay {
         const ticket = await this.ticket();
         if (!ticket || torrent.destroyed) return;
         entry.relayed = true;
-        const url = `${this.address}/${ticket}/${hash}/`;
+        const url = seedAddress(this.address, ticket, hash, torrent);
         // Peers first: the relay's share is worked out again as peers come, go and fetch.
         let slow = 0;
         let helpUntil = 0;

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { Relay, leavePeersTheirs } from '../src/web/relay.js';
+import { Relay, leavePeersTheirs, seedAddress } from '../src/web/relay.js';
 import { Reach, onlyPlayable } from '../src/web/reach.js';
 import { createRelay } from '../relay/relay.js';
 
@@ -48,12 +48,21 @@ test('a torrent nobody in reach has gets the relay as a source once its details 
   engine.emit('added', entry);
   torrent.emit('ready');
   await new Promise((r) => setTimeout(r, 5));
-  assert.deepEqual(seeds, [`https://relay.test/v1/relay/TICKET/${A}/`]);
+  // No files known of this stand-in: asked as a torrent of one file, by a name after the slash.
+  assert.deepEqual(seeds, [`https://relay.test/v1/relay/TICKET/${A}/file`]);
   // Signed in first, then one ticket, kept for the next torrent.
   assert.deepEqual(calls, [['https://relay.test/v1/relay/ticket', 'Bearer session']]);
   assert.equal(await relay.ticket(), 'TICKET');
   assert.equal(calls.length, 1);
   assert.equal(entry.relayed, true);
+});
+
+test('the relay is asked for a torrent of one file at an address that does not end in a slash', () => {
+  // The relay's host does not pass on an address ending in a slash, and the engine asks a
+  // torrent of one file at the very address it was given.
+  assert.equal(seedAddress('https://relay.test/v1/relay', 'T', A, { files: [{}] }), `https://relay.test/v1/relay/T/${A}/file`);
+  // Several files: the engine adds each file's path after the slash itself.
+  assert.equal(seedAddress('https://relay.test/v1/relay', 'T', A, { files: [{}, {}] }), `https://relay.test/v1/relay/T/${A}/`);
 });
 
 /** A torrent client that has one torrent of two files, every piece held. */
