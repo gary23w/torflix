@@ -282,6 +282,19 @@ from before version 0.33.1 that had it off is switched on once when it updates, 
 that start; turned off after that, it stays off. On a TV or a Raspberry Pi it is off unless
 turned on: with it off, a torrent disconnects when nothing plays it any more.
 
+A computer running Torflix is also a bridge ("Fetch for people watching in a browser" in
+Settings → Bridge). A tab that finds nobody with a torrent asks the bridges it meets on the
+WebSocket trackers; a bridge that accepts joins the torrent's ordinary swarm, downloads the
+video and is, to the tab, a WebRTC peer that has it. No server carries the video. A bridge
+serves members of Torflix Social only and checks that itself: the ask carries a pass the service
+signed (good for a day, none for a banned member) and is signed with the key the pass names
+(`src/shared/social/pass.js`). It refuses torrents on the blocklist the service signs, and keeps
+to its owner's allowances: 20 GB a day for everyone, 4 GB a day for one member, three torrents
+at once, 20 GB of disk for what it fetched (the one unused longest is deleted first). What it
+fetched it keeps sharing, so the next tab finds it. The bridge is switched on once, on a
+computer, with a notice saying so; its owner's connection downloads and uploads what other
+people chose, and the switch turns that off. A TV or a Raspberry Pi is not a bridge.
+
 Seeder counts on the index can be stale, so a copy is judged by what arrives. If a torrent sends
 nothing within 20 seconds of Play (no peer sends its details, or no data before the first
 frame), the next copy of the same film or episode that Browse or a search found plays instead,

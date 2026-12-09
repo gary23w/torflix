@@ -57,6 +57,7 @@
 // · featured.
 
 import { decode58, encode58, isAddress } from './base58.js';
+import { BLOCKLIST_MAX, PASS_SECS, blocklistText, passText, sha256Hex as sha256 } from './pass.js';
 import { rank } from './rank.js';
 
 const CHALLENGE_SECS = 300;
@@ -87,7 +88,7 @@ export const ACCOUNT_SECS = 180 * 86400;
 /** New accounts a day, over the whole community: an address costs nothing to make. */
 export const NEW_ACCOUNTS_A_DAY = 500;
 const REVIEWS_SHOWN = REVIEWS_KEPT;
-const LIMITS = { challenge: [20, 600], post: [10, 86400], comment: [60, 3600], action: [600, 3600], review: [30, 86400], report: [30, 86400] };
+const LIMITS = { pass: [48, 86400], challenge: [20, 600], post: [10, 86400], comment: [60, 3600], action: [600, 3600], review: [30, 86400], report: [30, 86400] };
 /** Why a member reports something. */
 export const REASONS = ['spam', 'wrong', 'harmful', 'abuse', 'other'];
 /** What can be liked, reported and removed, and where each is kept. */
@@ -164,8 +165,13 @@ async function signedBy(address, message, signature) {
  * @param {string[]} [opts.owners] the addresses of the members who run the community
  * @param {{posts?: number, comments?: number, reviews?: number}} [opts.keep] other limits than
  *   POSTS_KEPT, COMMENTS_KEPT and REVIEWS_KEPT (tests use small ones)
+ * @param {{key: string, sign: (message: string) => Promise<string>}|null} [opts.signer] the
+ *   service's signing key (pass.js): with it, members get passes that Torflix bridges accept,
+ *   and the blocklist is signed
  */
-export function createSocial({ store, now = Date.now, adminToken = null, owners = [], keep = {} }) {
+export function createSocial({ store, now = Date.now, adminToken = null, owners = [], keep = {}, signer = null }) {
+  /** The signed blocklist, worked out at most every five minutes. */
+  let blocklist = { at: -Infinity, body: null };
   const kept = { posts: POSTS_KEPT, comments: COMMENTS_KEPT, reviews: REVIEWS_KEPT, ...keep };
   const token = () => encode58(crypto.getRandomValues(new Uint8Array(24)));
   const short = (address) => `${address.slice(0, 4)}…${address.slice(-4)}`;
@@ -377,6 +383,20 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
   const routes = {
     async 'GET /me'({ me, role, banned }) {
       return answer(200, { user: { ...(await userOf(me)), role, banned } });
+    },
+
+    /**
+     * A member's pass for Torflix bridges: this service's word, for a day, that the address
+     * is a member in good standing and that `key` (made in the app) speaks for it. A banned
+     * member gets none: writing is refused before this is reached.
+     */
+    async 'POST /pass'({ me, body }) {
+      if (!signer) return refuse(404, 'noSigner', 'This service signs no passes.');
+      if (!me) return refuse(400, 'account', 'A pass is for a member.');
+      if (decode58(String(body.key ?? ''))?.length !== 32) return refuse(400, 'key', 'A pass needs the key it is for.');
+      if (await over('pass', me)) return refuse(429, 'slowDown', 'Too many passes today. Try again tomorrow.');
+      const pass = { address: me, key: body.key, expires: now() + PASS_SECS * 1000 };
+      return answer(200, { pass: { ...pass, signature: await signer.sign(passText(pass)) } });
     },
 
     async 'PUT /me'({ me, body }) {
@@ -733,6 +753,23 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
    */
   return async function handle({ method, path, query = new URLSearchParams(), body = null, token: bearer = null }) {
     body = body && typeof body === 'object' ? body : {};
+
+    // What bridges read: they have no account, and neither answer is anyone's secret.
+    if (method === 'GET' && path === '/signer') {
+      return signer ? answer(200, { key: signer.key }) : refuse(404, 'noSigner', 'This service signs no passes.');
+    }
+    if (method === 'GET' && path === '/blocklist') {
+      if (!signer) return refuse(404, 'noSigner', 'This service signs no blocklist.');
+      if (now() - blocklist.at > 5 * 60_000) {
+        // The torrents taken down (the relay's list, kept in this database), each as the
+        // SHA-256 of its hash: a bridge can check a torrent against it, and nobody can read it.
+        const blocked = (await store.run('SMEMBERS', 'relay:blocked')) ?? [];
+        const hashes = (await Promise.all(blocked.slice(0, BLOCKLIST_MAX).map((h) => sha256(String(h).toLowerCase())))).sort();
+        const body = { issued: now(), hashes };
+        blocklist = { at: now(), body: { ...body, signature: await signer.sign(blocklistText(body)) } };
+      }
+      return answer(200, blocklist.body);
+    }
 
     if (method === 'GET' && path === '/challenge') {
       const address = query.get('address');
