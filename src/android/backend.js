@@ -83,6 +83,7 @@ async function main() {
   const ctx = await createCore({
     dataDir,
     defaultDownloadDir: downloadDir,
+    fallbackDownloadVolume: process.env.TORFLIX_DOWNLOADS_FALLBACK === '1',
     send,
     version: process.env.TORFLIX_VERSION ?? '0.0.0',
     platform: 'android-tv',

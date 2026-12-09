@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //
 // The play queue and the playback library (watch progress, resume positions), kept in two JSON
-// files in the app's data folder. The queue is the UI's: it saves whole queues and the
-// background downloader reads them. The library is written by playback reports.
+// files in the app's data folder. The queue saves playback order. Player reports update
+// each file's resume position and measured watch time.
 
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { JsonStore } from './store.js';
+import { MAX_TORRENT_LINK_LENGTH } from '../shared/files.js';
 import { watchedRelease } from '../shared/copies.js';
 import { seriesKey } from '../shared/release.js';
 import { resumePosition, watchCheckpoint } from '../shared/watch.js';
@@ -26,15 +27,16 @@ export function emptyQueue() {
 }
 
 /** Checks a queue sent by the UI; returns the cleaned queue or throws. */
-export function validateQueue(q) {
+export function validateQueue(q, maxItems = MAX_QUEUE_ITEMS) {
   if (q === null || typeof q !== 'object' || !Array.isArray(q.items)) throw new Error('Not a queue.');
-  if (q.items.length > MAX_QUEUE_ITEMS) throw new Error('The queue is too long.');
+  const playbackRows = q.items.filter((item) => item?.playbackOnly === true).length;
+  if (playbackRows > 1 || q.items.length - playbackRows > maxItems) throw new Error('The queue is too long.');
   const ids = new Set();
   const items = q.items.map((it) => {
     if (it === null || typeof it !== 'object') throw new Error('Bad queue item.');
     if (!isStr(it.id, 64) || !ID_RE.test(it.id) || ids.has(it.id)) throw new Error('Bad queue item id.');
     ids.add(it.id);
-    if (!isStr(it.source) || it.source.length === 0) throw new Error('Bad queue item source.');
+    if (!isStr(it.source, MAX_TORRENT_LINK_LENGTH) || it.source.length === 0) throw new Error('Bad queue item source.');
     if (!(it.infoHash === null || (isStr(it.infoHash, 40) && HASH_RE.test(it.infoHash)))) throw new Error('Bad info hash.');
     if (!(it.fileIndex === null || (Number.isInteger(it.fileIndex) && it.fileIndex >= 0))) throw new Error('Bad file index.');
     if (!isStr(it.title, 1024)) throw new Error('Bad title.');
@@ -51,6 +53,7 @@ export function validateQueue(q) {
       paused: Boolean(it.paused),
       skipped: Boolean(it.skipped),
       played: Boolean(it.played),
+      ...(it.playbackOnly === true ? { playbackOnly: true } : {}),
     };
   });
   const current = q.current === null || q.current === undefined ? null : ids.has(q.current) ? q.current : null;
@@ -89,10 +92,17 @@ export class Library extends EventEmitter {
 
   saveQueue(q) {
     const clean = validateQueue(q);
+    this.queueStore.saveSync(clean);
     this.queue = clean;
-    this.queueStore.save(clean);
     this.emit('queue-changed', clean);
     return clean;
+  }
+
+  /** Drop the automatic last-played row only if it is still the one observed before cleanup. */
+  forgetPlaybackCursor(row) {
+    if (!row?.playbackOnly || this.queue.current !== row.id || !this.queue.items.includes(row)) return;
+    this.saveQueue({ ...this.queue, items: this.queue.items.filter((item) => item !== row), current: null });
+    this.emit('expired-playback-row', row.id);
   }
 
   // ----- library -----
@@ -124,7 +134,7 @@ export class Library extends EventEmitter {
   }
 
   /** Records that a file was opened; keeps its progress. */
-  opened({ infoHash, fileIndex, source, title, torrentName, filePath, episode, sizeBytes }) {
+  opened({ infoHash, fileIndex, source, title, torrentName, filePath, cacheRoot, episode, sizeBytes, mediaKind }) {
     const key = Library.key(infoHash, fileIndex);
     const now = Math.floor(Date.now() / 1000);
     const prev = this.items[key];
@@ -136,6 +146,10 @@ export class Library extends EventEmitter {
       source,
       title,
       torrentName,
+      filePath: filePath ?? prev?.filePath ?? null,
+      mediaKind: mediaKind ?? prev?.mediaKind,
+      cacheRoot: cacheRoot ?? null,
+      watchedCacheRoot: prev?.watchedCacheRoot ?? null,
       ...(release?.kind === 'tv' && Number.isInteger(release.episode) ? {
         episode: { series: release.title, seriesKey: release.seriesKey ?? seriesKey(release.title, release.year),
           ...(Number.isInteger(release.tvmazeId) ? { tvmazeId: release.tvmazeId } : {}),
@@ -186,6 +200,7 @@ export class Library extends EventEmitter {
     if (ended) {
       it.completed = true;
       it.watchedAt = now;
+      it.watchedCacheRoot = it.cacheRoot;
       it.positionSecs = it.durationSecs ?? it.positionSecs;
       delete it.replaying;
     } else if (rewatching) it.replaying = true;

@@ -71,6 +71,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   main().catch((err) => {
     console.error('[main] start-up failed:', err?.stack ?? err);
+    if (!SMOKE && err?.kind === 'offlineCatalogue') dialog.showErrorBox('Torflix storage', err.message);
     app.exit(1);
   });
 }
@@ -198,7 +199,7 @@ async function recoverDownloadFolder(folder, reason) {
   for (;;) {
     const { response } = await dialog.showMessageBox({
       type: 'warning', title: 'Torflix storage', message: 'The download folder is unavailable.',
-      detail: `${folder}\n${reason}\n\nReconnect the drive and retry, or choose another folder. Existing files stay in their original folder.`,
+      detail: `${folder}\n${reason}\n\nReconnect the drive and retry, or choose another folder. Existing offline downloads stay on their original drive. Choosing a different folder pauses the playback queue.`,
       buttons: ['Retry', 'Choose folder…', 'Quit'], defaultId: 0, cancelId: 2, noLink: true,
     });
     if (response === 0) return folder;

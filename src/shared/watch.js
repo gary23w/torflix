@@ -17,3 +17,5 @@ export function watchCheckpoint(item) {
   );
   return at > 0 ? { at, positionSecs, durationSecs, completed, replaying } : null;
 }
+
+export const fileKey = (item) => item.infoHash.toLowerCase() + ':' + item.fileIndex;

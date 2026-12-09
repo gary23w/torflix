@@ -7,6 +7,7 @@
 
 import { parseRelease, seriesYearMatches, titleKey } from './release.js';
 import { episodeOf } from './episodes.js';
+import { matchesAudioLanguage } from './languages.js';
 import { pickable, watchScore } from './quality.js';
 
 /** How long a copy has to start sending before another one is tried. */
@@ -66,7 +67,7 @@ export function watchedRelease({ title, torrentName, filePath, episode }) {
  * `candidates` are search results or Browse torrents (`title`, `link`, `infoHash`, `seeders`,
  * `peers`, `quality`); duplicates are dropped.
  */
-export function otherCopies(name, candidates, tried = new Set(), seriesYear = null) {
+export function otherCopies(name, candidates, tried = new Set(), seriesYear = null, audioLanguage = '') {
   const want = copyIdentity(name);
   if (!want) return [];
   if (want.kind === 'tv' && Number.isInteger(seriesYear)) want.year = seriesYear;
@@ -79,6 +80,7 @@ export function otherCopies(name, candidates, tried = new Set(), seriesYear = nu
     const hash = c?.infoHash?.toLowerCase() ?? null;
     if (!c?.link || !hash || tried.has(hash) || seen.has(hash)) continue;
     if (!c.quality || c.quality.kind === 'audio' || !pickable(c)) continue;
+    if (!matchesAudioLanguage(c, audioLanguage)) continue;
     if (!sameTitle(want, id, years)) continue;
     seen.add(hash);
     out.push(c);

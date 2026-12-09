@@ -22,6 +22,7 @@ import { Metadata } from './metadata.js';
 import { Browse } from './browse.js';
 import { Titles } from './titles.js';
 import { Downloads } from './downloads.js';
+import { OfflineDownloads } from './offline-downloads.js';
 import { Cache, legacyCacheHashes, managedCacheDir, verifyDownloadFolder } from './cache.js';
 import { Bridge } from './bridge.js';
 import { Pipes } from './pipes.js';
@@ -76,8 +77,9 @@ async function openDownloadStorage(dataDir, savedDir, { recoverFolder, desktop, 
  * @param {object} [opts.share] for sharing to TVs (share.js): `deviceName`, `iconPath`, `onMulticast`
  * @param {boolean} [opts.storeEdition] a store's package (Microsoft Store, Google Play): the
  *   settings in STORE_LOCKS stay fixed, and the bridge waits to be switched on
+ * @param {boolean} [opts.fallbackDownloadVolume] Android is using a fallback volume for this run
  */
-export async function createCore({ dataDir, defaultDownloadDir, send, version = '0', platform = null, share: shareOpts = {}, storeEdition = false, recoverFolder }) {
+export async function createCore({ dataDir, defaultDownloadDir, send, version = '0', platform = null, share: shareOpts = {}, storeEdition = false, recoverFolder, fallbackDownloadVolume = false }) {
   // On a computer Torflix keeps sharing what was watched (until the ratio in Settings):
   // Torflix in a browser tab can get a film only from a computer that still has it. It is
   // switched on once, with a notice where it was off (settings.js). The TV and the Pi, which
@@ -95,6 +97,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
     bridge: (onComputer || onTv) && !storeEdition,
     smallBridge: onTv,
     locks: storeEdition ? STORE_LOCKS : {},
+    managedVolume: onTv,
   });
   const savedDir = settings.activeDownloadDir;
   const storage = await openDownloadStorage(dataDir, savedDir, {
@@ -103,7 +106,8 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   if (!storage) return null;
   const { downloadDir, cacheDir } = storage;
   const changedLocation = path.relative(savedDir, downloadDir) !== '';
-  const legacyHashes = await legacyCacheHashes(dataDir, downloadDir, cacheDir, savedDir);
+  // A fallback drive cannot establish ownership of the original volume's flat files.
+  const legacyHashes = fallbackDownloadVolume ? new Set() : await legacyCacheHashes(dataDir, downloadDir, cacheDir, savedDir);
 
   const library = new Library(dataDir);
   // Saved metadata and volume-bound piece maps let unchanged downloads reopen directly.
@@ -130,6 +134,8 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   const prefetch = new Prefetch({ engine });
   const metadata = new Metadata({ dataDir, settings, version, platform });
   const browse = new Browse({ dataDir, search, metadata, settings });
+  const offline = new OfflineDownloads({ dataDir, downloadDir, legacyDownloadDir: savedDir, engine, preloader, settings, library,
+    holdUnscoped: fallbackDownloadVolume });
   if (changedLocation) {
     if (platform !== 'android-tv') {
       settings.update({ storage: { downloadDir: path.relative(downloadDir, defaultDownloadDir) === '' ? null : downloadDir } });
@@ -137,12 +143,17 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
     settings.activeDownloadDir = downloadDir;
     settings.restartRequired.delete('storage.downloadDir');
   }
-  engine.keepPreviewStorage = (entry) =>
+  const retainedMetadata = new Set([
+    ...legacyHashes,
+    ...offline.items.map((item) => item.infoHash),
+    ...offline.otherRoots.map((item) => item.infoHash),
+  ]);
+  engine.keepPreviewStorage = (entry) => offline.items.some((item) => item.infoHash === entry.infoHash) ||
     library.queue.items.some((item) => item.infoHash === entry.infoHash || item.source === entry.source) || library.watched(entry.infoHash);
-  resume.prune(undefined, legacyHashes).catch(() => {});
-  const downloads = new Downloads({ engine, library, streams, settings });
+  if (!fallbackDownloadVolume) resume.prune(undefined, retainedMetadata).catch(() => {});
+  const downloads = new Downloads({ engine, library, streams, settings, offline });
   const titles = new Titles({ browse, metadata, search, library });
-  const cache = new Cache({ managedDir: cacheDir, engine, library, settings });
+  const cache = new Cache({ managedDir: cacheDir, engine, library, settings, offline });
   const social = new Social({ store: new JsonStore(path.join(dataDir, 'account.json'), () => ({})), serviceOf: () => settings.settings.community.service });
   const share = new ShareServer({ dataDir, settings, library, browse, titles, streams, version, ...shareOpts });
   await Promise.all([engine.start(), server.listen()]);
@@ -150,6 +161,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   share.apply();
 
   search.setSink((searchId, progress) => send('search-progress', { searchId, progress }));
+  library.on('expired-playback-row', (id) => send('expired-playback-row', id));
   library.on('library-changed', () => send('library-changed', null));
   preloader.on('status', (status) => send('preload-status', status));
   prefetch.on('thumbnail', (payload) => send('thumbnail', payload));
@@ -177,7 +189,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   const bridge = new Bridge({ engine, settings, store: new JsonStore(path.join(dataDir, 'bridge.json'), () => ({})), serviceOf, trackers: WEB_TRACKERS, pipes, remote: onTv });
   const quic = onComputer ? new Quic({ bridge, settings, serviceOf }) : null;
 
-  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, dataDir, downloadDir, browse, titles, metadata, media, share, social, bridge, pipes, quic };
+  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, dataDir, downloadDir, browse, titles, metadata, media, share, offline, social, bridge, pipes, quic };
 
   ctx.verifyDownloadFolder = (folder) => verifyDownloadFolder(dataDir, folder);
   ctx.startBackground = () => {
@@ -212,6 +224,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
         await releaseNative();
         await settings.flush();
         await library.flush();
+        await offline.flush();
         await metadata.flush();
         await browse.flush();
       })(),

@@ -201,3 +201,34 @@ test('shared startup registers the cache, records legacy hashes and clears only 
   assert.equal(fs.existsSync(film), false);
   assert.equal(fs.readFileSync(personal, 'utf8'), 'personal');
 });
+
+test('temporary expiry waits for every downloaded episode sharing the same torrent', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-episode-expiry-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const infoHash = 'b'.repeat(40);
+  const file = managedFile(root, infoHash);
+  fs.writeFileSync(file, 'fixture');
+  const cache = cacheOf(root, { limitGb: null });
+  cache.offline = { items: [{ infoHash, expired: true }, { infoHash, expired: false }],
+    isExpired: (item) => item.expired, isCachedTemporary: () => true, evictCached: (_hash, remove) => remove() };
+  await cache.enforce();
+  assert.equal(fs.existsSync(file), true);
+  cache.offline.items[1].expired = true;
+  await cache.enforce();
+  assert.equal(fs.existsSync(file), false);
+});
+
+test('an expiry scan rechecks a pack when a fresh sibling arrives during the scan', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-expiry-race-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const infoHash = 'e'.repeat(40);
+  const file = managedFile(root, infoHash);
+  fs.writeFileSync(file, 'keep the fresh episode');
+  const cache = cacheOf(root, { limitGb: null });
+  cache.offline = { items: [{ infoHash, expired: true }],
+    isExpired: (item) => item.expired, isCachedTemporary: () => true, evictCached: (_hash, remove) => remove() };
+  const scan = cache.enforce();
+  cache.offline.items.push({ infoHash, expired: false });
+  await scan;
+  assert.equal(fs.readFileSync(file, 'utf8'), 'keep the fresh episode');
+});
