@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Streams } from '../src/main/streams.js';
+import { MediaTools as BrowserMediaTools } from '../src/web/media-tools.js';
 import { AudioSync } from '../src/renderer/lib/audio-sync.js';
 import { Player } from '../src/renderer/views/player.js';
 
@@ -197,4 +198,32 @@ test('A opens the desktop audio track control from Playing', () => {
   } };
   assert.equal(player.handleKey({ key: 'a' }), true);
   assert.equal(opens, 1);
+});
+
+test('the browser converter provides audio through the shared track probe', async (t) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
+  let stopped = false;
+  class WorkerFixture {
+    postMessage(request) {
+      assert.equal(request.mode, 'probe');
+      queueMicrotask(() => this.onmessage({ data: { probe: { streams: [
+        { codec_name: 'dts', channels: 6, tags: { language: 'eng' } },
+      ] } } }));
+    }
+
+    terminate() {
+      stopped = true;
+    }
+  }
+  Object.defineProperty(globalThis, 'Worker', { configurable: true, value: WorkerFixture });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'Worker', previous);
+    else delete globalThis.Worker;
+  });
+  const media = new BrowserMediaTools({ base: 'https://torflix.example.invalid/' });
+  t.mock.method(media, 'tools', async () => ({ ffprobe: 'test converter' }));
+  const { audio, subtitles } = await media.probeTracks('https://torflix.example.invalid/media');
+  assert.equal(audio[0].codec, 'dts');
+  assert.deepEqual(subtitles, []);
+  assert.equal(stopped, true);
 });
