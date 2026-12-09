@@ -48,8 +48,8 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   resume.prune().catch(() => {});
   // On a computer the engine also meets peers over WebRTC, through WebSocket trackers: that is
   // how Torflix in a browser tab (src/web), which can reach no ordinary peer, gets what this
-  // one has. The TV app's bundle has no WebRTC (tools/android/webrtc-stub.js).
-  const webrtc = platform !== 'android-tv';
+  // one has. The TV and Raspberry Pi bundles have no WebRTC (tools/android/webrtc-stub.js).
+  const webrtc = platform !== 'android-tv' && platform !== 'raspberry-pi';
   const engine = new Engine({ downloadDir, settings, resume, webrtc, trackers: webrtc ? [...EXTRA_TRACKERS, ...WEB_TRACKERS] : EXTRA_TRACKERS });
   const server = new StreamServer();
   const media = new MediaTools({ settings });
