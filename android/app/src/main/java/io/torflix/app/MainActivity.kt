@@ -60,11 +60,11 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
     }
 
     private val main = Handler(Looper.getMainLooper())
+    private var updatePrompt: AlertDialog? = null
+    private var promptState: Updater.State? = null
     private lateinit var web: WebView
     private lateinit var status: TextView
     private lateinit var update: UpdateScreen
-    private var updatePrompt: AlertDialog? = null
-    private var promptState: Updater.State? = null
     private var loadedOrigin: String? = null
     private var failed = false
     private var leaving = false
