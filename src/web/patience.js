@@ -58,8 +58,9 @@ export function watchReach(engine) {
     let hooked = null;
     const timer = setInterval(() => {
       if (entry.metadataKnown || entry.error || torrent.destroyed) return clearInterval(timer);
-      // The relay is being asked for the details (relay.js): its answer decides.
-      if (entry.relayPending) return;
+      // The relay is being asked for the details (relay.js), or a bridge is finding the
+      // torrent (bridges.js): their answer decides.
+      if (entry.relayPending || entry.bridgePending) return;
       // The tracker client exists once the torrent's hash is known and discovery has started.
       const client = torrent.discovery?.tracker ?? null;
       if (client && client !== hooked) {
