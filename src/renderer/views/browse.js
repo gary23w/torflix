@@ -60,7 +60,9 @@ export function continueWatching(items) {
 const SCROLL_STEP = 0.8;
 
 export class BrowseView {
-  constructor(root, { api, onPlay, onOpenTitle, onSearch, onError }) {
+  constructor(root, { api, onPlay, onOpenTitle, onSearch, onError, onPlayPost = () => {}, onCommunity = () => {} }) {
+    this.onPlayPost = onPlayPost;
+    this.onCommunity = onCommunity;
     this.root = root;
     this.api = api;
     this.onPlay = onPlay;
@@ -79,7 +81,8 @@ export class BrowseView {
     this.rowsEl = h('div.rows');
     this.status = h('p.browse-status', { 'aria-live': 'polite' });
     this.continueEl = h('div.rows.continue-rows');
-    replace(this.root, h('div.browse', null, this.hero, this.status, this.continueEl, this.rowsEl));
+    this.watchingEl = h('div.rows.continue-rows');
+    replace(this.root, h('div.browse', null, this.hero, this.status, this.continueEl, this.watchingEl, this.rowsEl));
   }
 
   /** The page is on screen: load it (once) and let the main process fill in information. */
@@ -87,6 +90,49 @@ export class BrowseView {
     this.api.browseVisible(true).catch(() => {});
     if (!this.view && !this.loading) this.load();
     this.loadContinue();
+    this.loadWatching();
+  }
+
+  /**
+   * The "What people are watching" row: what members of the community played today and
+   * yesterday, then the newest posts. Members see it; someone with no account is shown where
+   * to make one, and nothing is asked of the community's service for them.
+   */
+  async loadWatching() {
+    if (this.watchingEl.contains(document.activeElement)) return;
+    const heading = h('h2', null, 'What people are watching');
+    const status = await this.api.social('status').catch(() => null);
+    if (!status?.available) return clear(this.watchingEl);
+    if (!status.account) {
+      if (this.watchingSignature === 'gate') return;
+      this.watchingSignature = 'gate';
+      return replace(
+        this.watchingEl,
+        h('section.browse-row', { 'aria-label': 'What people are watching' }, heading, h('p.watching-gate', null, 'Members of the Torflix community see here what other members are playing. ', h('button.btn.secondary.small', { type: 'button', onclick: () => this.onCommunity() }, 'Join the community'))),
+      );
+    }
+    const posts = (await this.api.social('watching').catch(() => null))?.posts ?? null;
+    if (!posts) return;
+    const signature = posts.map((p) => `${p.id}|${p.plays}`).join(',');
+    if (signature === this.watchingSignature) return;
+    this.watchingSignature = signature;
+    if (posts.length === 0) {
+      return replace(this.watchingEl, h('section.browse-row', { 'aria-label': 'What people are watching' }, heading, h('p.watching-gate', null, 'Nothing posted yet. ', h('button.btn.secondary.small', { type: 'button', onclick: () => this.onCommunity() }, 'Post the first'))));
+    }
+    const cards = posts.map((post) => {
+      const parsed = parseRelease(post.title);
+      const t = { key: `post:${post.id}`, kind: parsed?.kind ?? 'movie', title: parsed?.title || post.title, year: parsed?.year ?? null, seeders: null, meta: null };
+      const card = posterCard(t, { onOpen: () => this.onPlayPost(post) });
+      const fill = (meta) => {
+        if (meta) t.meta = meta;
+        fillCard(card, t);
+        card.querySelector('.card-sub').textContent = `${post.watched ? `${post.plays} ${post.plays === 1 ? 'play' : 'plays'}` : 'new'} · ${post.authorName}`;
+      };
+      fill(null);
+      this.api.lookupRelease(post.title).then((meta) => meta && fill(meta), () => {});
+      return card;
+    });
+    replace(this.watchingEl, h('section.browse-row', { 'aria-label': 'What people are watching' }, heading, h('div.row-scroller', null, h('ul.poster-row', { role: 'list', dataset: { row: 'watching' } }, cards))));
   }
 
   /** The Continue watching row, from the library: what was stopped partway, newest first. */

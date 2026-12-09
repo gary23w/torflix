@@ -25,6 +25,8 @@ import { Browse } from '../main/browse.js';
 import { Titles } from '../main/titles.js';
 import { Downloads } from '../main/downloads.js';
 import { MediaTools } from './media-tools.js';
+import { Social } from '../main/social.js';
+import { JsonStore } from './shims/store.js';
 import { StreamServer } from './stream-server.js';
 import { indexFetch } from './index-fetch.js';
 import { watchReach } from './patience.js';
@@ -130,7 +132,16 @@ export async function createCore({ send, version = '0', base }) {
   engine.on('removed', (entry) => streams.stopEntry(entry));
   settings.on('change', () => send('settings-changed', settings.view()));
 
-  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, downloadDir: null, browse, titles, metadata, media, share: noShare };
+  // The member's account: a key made here, or the browser's wallet extension (Phantom and
+  // others put a provider on the page), which then signs the sign-in itself.
+  const provider = () => globalThis.phantom?.solana ?? globalThis.solana ?? null;
+  const wallet = {
+    available: () => typeof provider()?.signMessage === 'function',
+    connect: async () => (await provider().connect()).publicKey.toString(),
+    sign: async (bytes) => (await provider().signMessage(bytes, 'utf8')).signature,
+  };
+  const social = new Social({ store: new JsonStore(`${DATA_DIR}/account.json`, () => ({})), serviceOf: () => settings.settings.community.service, wallet });
+  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, downloadDir: null, browse, titles, metadata, media, share: noShare, social };
   ctx.startBackground = () => downloads.start();
   return ctx;
 }

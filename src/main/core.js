@@ -24,6 +24,8 @@ import { Downloads } from './downloads.js';
 import { Cache } from './cache.js';
 import { MediaTools } from './media-tools.js';
 import { ShareServer } from './share.js';
+import { Social } from './social.js';
+import { JsonStore } from './store.js';
 
 /**
  * Starts the services and wires their events to `send(name, payload)`. Background downloads
@@ -70,6 +72,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   const titles = new Titles({ browse, metadata, search, library });
   const downloads = new Downloads({ engine, library, streams, settings });
   const cache = new Cache({ downloadDir, engine, library, settings });
+  const social = new Social({ store: new JsonStore(path.join(dataDir, 'account.json'), () => ({})), serviceOf: () => settings.settings.community.service });
   const share = new ShareServer({ dataDir, settings, library, browse, titles, streams, version, ...shareOpts });
 
   await Promise.all([engine.start(), server.listen()]);
@@ -95,7 +98,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   });
   share.on('status', () => share.status().then((status) => send('share-status', status)));
 
-  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, downloadDir, browse, titles, metadata, media, share };
+  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, downloadDir, browse, titles, metadata, media, share, social };
 
   ctx.startBackground = () => {
     downloads.start();
