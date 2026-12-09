@@ -6,8 +6,13 @@
     <string name="start_timeout">Torflix\'s engine did not start.</string>
     <string name="no_engine">This build of Torflix has no engine for this TV\'s processor (%1$s). Install the APK for its processor.</string>
     <string name="engine_failed">Torflix\'s engine keeps stopping.</string>
-    <string name="retry_hint">Press OK to try again, or Back to leave.</string>
+    <string name="engine_stop_timeout">Torflix\'s engine did not stop. Force stop Torflix from Android\'s app settings, then reopen it.</string>
+    <string name="engine_page_failed">Torflix could not load its page. Choose Retry to start again.</string>
+    <string name="retry_action">Retry</string>
     <string name="no_browser">This TV has no web browser to open the link with.</string>
+
+    <string name="storage_app">Torflix app storage</string>
+    <string name="storage_internal">Internal storage</string>
 
     <string name="player_picture_size">Picture size</string>
     <string name="player_picture_fit">Fit entire picture</string>

@@ -6,6 +6,9 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
@@ -18,20 +21,26 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
+import org.json.JSONArray
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.lang.ref.WeakReference
@@ -47,7 +56,7 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
     companion object {
         private const val TAG = "TorflixPage"
         private const val START_TIMEOUT_MS = 45_000L
-        /** Poster images come from these two keyless sources, as on the desktop. */
+        /** The same artwork hosts as on the desktop. */
         private val IMAGE_HOSTS = Regex("""(^|\.)(tvmaze\.com|wikimedia\.org)$""")
 
         private var current: WeakReference<MainActivity>? = null
@@ -59,17 +68,29 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
     }
 
     private val main = Handler(Looper.getMainLooper())
+    private val tvLayout by lazy {
+        val mode = resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
+        mode == Configuration.UI_MODE_TYPE_TELEVISION ||
+            packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    }
     private lateinit var web: WebView
     private lateinit var status: TextView
+    private lateinit var startupPanel: LinearLayout
+    private lateinit var retryButton: Button
     private lateinit var update: UpdateScreen
-    private var loadedOrigin: String? = null
+    private var loadedBridge: NodeBackend.Bridge? = null
+    private var pageUrl: String? = null
+    private var pageLoad = 0L
     private var failed = false
     private var leaving = false
-    private val startTimeout = Runnable { showProblem(getString(R.string.start_timeout)) }
+    private val startTimeout = Runnable {
+        showProblem(getString(if (loadedBridge == null) R.string.start_timeout else R.string.engine_page_failed))
+    }
 
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (tvLayout) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         current = WeakReference(this)
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         web = WebView(this).apply {
@@ -93,23 +114,47 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
             addJavascriptInterface(NativeBridge(), "tpNative")
         }
         status = TextView(this).apply {
-            setBackgroundColor(Color.rgb(11, 11, 15))
             setTextColor(Color.WHITE)
             textSize = 20f
             gravity = Gravity.CENTER
-            setPadding(64, 64, 64, 64)
             text = getString(R.string.starting)
+        }
+        retryButton = Button(this).apply {
+            setText(R.string.retry_action)
+            visibility = View.GONE
+            setOnClickListener {
+                loadedBridge = null
+                pageUrl = null
+                startEngine(restart = true)
+            }
+        }
+        startupPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            val padding = (24 * resources.displayMetrics.density).toInt()
+            setPadding(padding, padding, padding, padding)
+            setBackgroundColor(Color.rgb(11, 11, 15))
+            addView(ScrollView(this@MainActivity).apply {
+                isFillViewport = true
+                addView(status)
+            }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(retryButton, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         }
         update = UpdateScreen(this)
         setContentView(FrameLayout(this).apply {
             addView(web, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            addView(status, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(startupPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(update, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         })
         startEngine()
         // A start of the app, not the window coming back after its page's renderer stopped.
         if (savedInstanceState == null) Updater.check(this)
         if (intent?.action == Updater.ACTION_STATUS) Updater.onStatus(this, intent)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        web.invalidate()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -121,28 +166,43 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
         update.show(state)
     }
 
-    private fun startEngine() {
+    private fun startEngine(restart: Boolean = false) {
         failed = false
         status.text = getString(R.string.starting)
-        status.visibility = View.VISIBLE
+        retryButton.visibility = View.GONE
+        startupPanel.visibility = View.VISIBLE
         main.removeCallbacks(startTimeout)
         main.postDelayed(startTimeout, START_TIMEOUT_MS)
         NodeBackend.addListener(this)
-        NodeBackend.retry(this)
+        if (restart) NodeBackend.retry(this) else NodeBackend.start(this)
     }
 
     override fun onReady(bridge: NodeBackend.Bridge) {
+        if (leaving || isDestroyed || loadedBridge === bridge) return
+        // A new engine has a new cookie, even when it reuses the previous loopback port.
+        loadedBridge = bridge
+        val url = "${bridge.origin}/renderer/index.html?load=${++pageLoad}"
+        pageUrl = url
         main.removeCallbacks(startTimeout)
+        main.postDelayed(startTimeout, START_TIMEOUT_MS)
         failed = false
-        if (loadedOrigin == bridge.origin) return
-        // A new engine (first start, or a restart on a new port): the page starts over with it.
-        loadedOrigin = bridge.origin
+        retryButton.visibility = View.GONE
+        status.text = getString(R.string.starting)
+        startupPanel.visibility = View.VISIBLE
         val cookies = CookieManager.getInstance()
-        cookies.setCookie(bridge.origin, "tp=${bridge.token}; Path=/; SameSite=Strict") {
+        cookies.setCookie(bridge.origin, "tp=${bridge.token}; Path=/; SameSite=Strict") { saved ->
+            if (!isCurrentPage(url) || failed) return@setCookie
+            if (!saved) {
+                showProblem(getString(R.string.engine_page_failed))
+                return@setCookie
+            }
             cookies.flush()
-            web.loadUrl("${bridge.origin}/renderer/index.html")
+            web.loadUrl(url)
         }
     }
+
+    private fun isCurrentPage(url: String): Boolean =
+        url == pageUrl && loadedBridge != null && loadedBridge === NodeBackend.bridge && !leaving && !isDestroyed
 
     override fun onFailed(message: String) {
         showProblem(message)
@@ -151,8 +211,10 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
     private fun showProblem(message: String) {
         main.removeCallbacks(startTimeout)
         failed = true
-        status.text = "$message\n\n${getString(R.string.retry_hint)}"
-        status.visibility = View.VISIBLE
+        status.text = message
+        startupPanel.visibility = View.VISIBLE
+        retryButton.visibility = View.VISIBLE
+        retryButton.requestFocus()
     }
 
     private fun emitToPage(name: String, payload: JSONObject?) {
@@ -175,13 +237,8 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
         if (key == KeyEvent.KEYCODE_BACK) {
             // The page decides what Back does (close a panel, go back a page, or leave).
             if (event.action == KeyEvent.ACTION_UP) {
-                if (failed || status.visibility == View.VISIBLE) leave() else emitToPage("tv-back", null)
+                if (startupPanel.visibility == View.VISIBLE) leave() else emitToPage("tv-back", null)
             }
-            return true
-        }
-        if (failed && event.action == KeyEvent.ACTION_UP && (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER)) {
-            loadedOrigin = null
-            startEngine()
             return true
         }
         return super.dispatchKeyEvent(event)
@@ -207,10 +264,12 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
     override fun onDestroy() {
         main.removeCallbacks(startTimeout)
         NodeBackend.removeListener(this)
-        if (current?.get() === this) current = null
+        loadedBridge = null
+        val ownsEngine = current?.get() === this
+        if (ownsEngine) current = null
         web.destroy()
-        // Leaving the app stops the engine; the system closing the window does not.
-        if (leaving) NodeBackend.stop()
+        // Let a replacement Activity keep using the engine.
+        if (leaving && ownsEngine) NodeBackend.stop()
         super.onDestroy()
     }
 
@@ -226,7 +285,7 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
     private inner class PageClient : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             // The page never navigates away from the app.
-            val origin = loadedOrigin ?: return true
+            val origin = loadedBridge?.origin ?: return true
             return !request.url.toString().startsWith("$origin/")
         }
 
@@ -237,9 +296,24 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
         }
 
         override fun onPageFinished(view: WebView, url: String) {
-            if (failed) return
-            status.visibility = View.GONE
+            if (failed || !isCurrentPage(url)) return
+            main.removeCallbacks(startTimeout)
+            startupPanel.visibility = View.GONE
             web.requestFocus()
+        }
+
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            pageFailed(request)
+        }
+
+        override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+            pageFailed(request)
+        }
+
+        private fun pageFailed(request: WebResourceRequest) {
+            if (request.isForMainFrame && isCurrentPage(request.url.toString())) {
+                showProblem(getString(R.string.engine_page_failed))
+            }
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -264,8 +338,24 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
         override fun getDefaultVideoPoster(): Bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
     }
 
-    /** `window.tpNative`. Called on a WebView thread; everything runs on the main thread. */
+    /** `window.tpNative`. Storage queries run on the WebView thread; UI changes post to the main thread. */
     private inner class NativeBridge {
+        @JavascriptInterface
+        fun usesTvLayout(): Boolean = tvLayout
+
+        @JavascriptInterface
+        fun storageVolumes(): String {
+            val bridge = NodeBackend.bridge
+            return DownloadVolumes.snapshot(applicationContext, bridge?.volumeId, bridge?.downloadDirectory)
+        }
+
+        @JavascriptInterface
+        fun selectStorageVolume(id: String): Boolean {
+            val active = NodeBackend.bridge?.let { DownloadVolumes.Target(it.volumeId, it.downloadDirectory) }
+            return DownloadVolumes.select(applicationContext, id, active)
+        }
+
+
         /** Play was pressed: the TV's player opens now and waits for the stream (`play`). */
         @JavascriptInterface
         fun prepare(spec: String) {
