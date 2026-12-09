@@ -31,6 +31,13 @@
 //   GET    /watching                what members played today and yesterday
 //   GET    /places                  what a place in the top list costs: nothing is sold yet
 //
+// Nothing is kept for good. The database is small, so everything rotates: the newest
+// POSTS_KEPT posts (reposts included) are kept and the oldest is deleted, with its comments,
+// ratings and likes, when one more arrives; a post holds its newest COMMENTS_KEPT comments, a
+// title its newest REVIEWS_KEPT reviews; and every key expires by itself KEEP_SECS after it
+// was last written to (an account, ACCOUNT_SECS after its last sign-in). Removing something
+// deletes it. The limits are the constants below.
+//
 // Moderation. A report removes nothing, however many there are: it puts the post, comment or
 // review in a queue that moderators read, and a moderator keeps it or removes it. Moderators
 // are members the owners name; owners are the addresses in the service's configuration.
@@ -59,9 +66,27 @@ const FEED_SIZE = 50;
 const CANDIDATES = 200;
 const COMMENTS_SHOWN = 100;
 const WATCHING_SIZE = 24;
-const REVIEWS_SHOWN = 100;
 const QUEUE_SHOWN = 50;
-const LOG_KEPT = 500;
+
+// ----- how much is kept, and for how long (raise these when the database can hold more) -----
+/** Posts and reposts kept, newest first; one more deletes the oldest. */
+export const POSTS_KEPT = 2000;
+/** Comments kept on one post. */
+export const COMMENTS_KEPT = 200;
+/** Reviews kept of one title (all of them are read to show the title, so keep this small). */
+export const REVIEWS_KEPT = 100;
+/** Posts and reposts listed on one profile; reviews listed on one profile. */
+export const PROFILE_KEPT = 200;
+/** Reported things waiting, and lines of the moderators' log. */
+export const QUEUE_KEPT = 500;
+export const LOG_KEPT = 500;
+/** A post, comment or review lapses this long after it was last written to. */
+export const KEEP_SECS = 90 * 86400;
+/** An account (profile, name, follows) lapses this long after its last sign-in. */
+export const ACCOUNT_SECS = 180 * 86400;
+/** New accounts a day, over the whole community: an address costs nothing to make. */
+export const NEW_ACCOUNTS_A_DAY = 500;
+const REVIEWS_SHOWN = REVIEWS_KEPT;
 const LIMITS = { challenge: [20, 600], post: [10, 86400], comment: [60, 3600], action: [600, 3600], review: [30, 86400], report: [30, 86400] };
 /** Why a member reports something. */
 export const REASONS = ['spam', 'wrong', 'harmful', 'abuse', 'other'];
@@ -137,8 +162,11 @@ async function signedBy(address, message, signature) {
  * @param {() => number} [opts.now]
  * @param {string|null} [opts.adminToken] a token that acts as an owner, for tools
  * @param {string[]} [opts.owners] the addresses of the members who run the community
+ * @param {{posts?: number, comments?: number, reviews?: number}} [opts.keep] other limits than
+ *   POSTS_KEPT, COMMENTS_KEPT and REVIEWS_KEPT (tests use small ones)
  */
-export function createSocial({ store, now = Date.now, adminToken = null, owners = [] }) {
+export function createSocial({ store, now = Date.now, adminToken = null, owners = [], keep = {} }) {
+  const kept = { posts: POSTS_KEPT, comments: COMMENTS_KEPT, reviews: REVIEWS_KEPT, ...keep };
   const token = () => encode58(crypto.getRandomValues(new Uint8Array(24)));
   const short = (address) => `${address.slice(0, 4)}…${address.slice(-4)}`;
 
@@ -153,6 +181,7 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
     await store.many([
       ['ZADD', 'mod:log', now(), JSON.stringify({ at: now(), by, action, what, note })],
       ['ZREMRANGEBYRANK', 'mod:log', 0, -(LOG_KEPT + 1)],
+      ['EXPIRE', 'mod:log', ACCOUNT_SECS],
     ]);
   }
 
@@ -165,15 +194,28 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
     return n > max;
   }
 
-  const userOf = (address, u) => ({
-    address,
-    name: u.name || short(address),
-    bio: u.bio ?? '',
-    createdAt: Number(u.createdAt ?? 0),
-    posts: Number(u.posts ?? 0),
-    followers: Number(u.followers ?? 0),
-    following: Number(u.following ?? 0),
-  });
+  /** A member as others see them. The counts are read from the lists: no counter can drift. */
+  async function userOf(address, known = null) {
+    const [u, posts, followers, following] = await store.many([['HGETALL', `u:${address}`], ['ZCARD', `tl:u:${address}`], ['SCARD', `fr:${address}`], ['SCARD', `fo:${address}`]]);
+    const row = known ?? u;
+    return { address, name: row.name || short(address), bio: row.bio ?? '', createdAt: Number(row.createdAt ?? 0), posts: Number(posts), followers: Number(followers), following: Number(following) };
+  }
+
+  /** Puts off the day a post and what hangs on it lapse: it was written to. */
+  async function touch(id) {
+    const infoHash = await store.run('HGET', `p:${id}`, 'infoHash');
+    await store.many([...[`p:${id}`, `p:${id}:r`, `p:${id}:c`, `p:${id}:l`, `p:${id}:rp`].map((k) => ['EXPIRE', k, KEEP_SECS]), ...(infoHash ? [['EXPIRE', `ih:${infoHash}`, KEEP_SECS]] : [])]);
+  }
+
+  /** Deletes the posts that fell off the end of what is kept. */
+  async function rotate() {
+    for (const id of await store.run('ZRANGE', 'all', 0, -(kept.posts + 1))) {
+      const p = await store.run('HGETALL', `p:${id}`);
+      if (p.id) await removePost(p);
+      else await store.run('ZREM', 'all', id);
+    }
+    await store.run('ZREMRANGEBYRANK', 'tl:latest', 0, -(kept.posts + 1));
+  }
 
   /** Posts by id, in the order given, as a reader sees them; removed ones left out. */
   async function posts(ids, viewer) {
@@ -188,7 +230,7 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
     const [names, mine, reposted, liked] = await Promise.all([
       store.many(authors.map((a) => ['HGET', `u:${a}`, 'name'])),
       store.many(targets.map((id) => ['HGET', `p:${id}:r`, viewer])),
-      store.many(targets.map((id) => ['GET', `rp:${id}:${viewer}`])),
+      store.many(targets.map((id) => ['HGET', `p:${id}:rp`, viewer])),
       store.many(targets.map((id) => ['SISMEMBER', `p:${id}:l`, viewer])),
     ]);
     const nameOf = new Map(authors.map((a, i) => [a, names[i] || short(a)]));
@@ -262,6 +304,8 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
     if (await over('action', me)) return refuse(429, 'slowDown', 'Slow down a little.');
     const key = `${KINDS[kind]}:${id}`;
     const changed = await store.run(on ? 'SADD' : 'SREM', `${key}:l`, me);
+    if (kind === 'post') await touch(id);
+    else await store.run('EXPIRE', `${key}:l`, KEEP_SECS);
     const likes = changed ? await store.run('HINCRBY', key, 'likes', on ? 1 : -1) : Number(row.likes ?? 0);
     return answer(200, { liked: on, likes: Math.max(0, Number(likes)) });
   }
@@ -276,22 +320,20 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
     const first = (await store.run('HGET', key, me)) === null;
     await store.run('HSET', key, me, JSON.stringify({ reason, text: text(body.text, 200), at: now() }));
     if (first) await store.run('ZINCRBY', 'mod:queue', 1, `${kind}:${id}`);
+    // A full queue drops what was reported least.
+    await store.many([['EXPIRE', key, KEEP_SECS], ['ZREMRANGEBYRANK', 'mod:queue', 0, -(QUEUE_KEPT + 1)], ['EXPIRE', 'mod:queue', KEEP_SECS]]);
     return answer(200, { reported: true });
   }
 
+  /** Deletes a comment, with its likes and reports. */
   async function removeComment(c) {
-    await store.many([['HSET', `c:${c.id}`, 'deleted', '1'], ['ZREM', `p:${c.post}:c`, c.id], ['HINCRBY', `p:${c.post}`, 'comments', -1]]);
+    const post = await store.run('HGET', `p:${c.post}`, 'id');
+    await store.many([['DEL', `c:${c.id}`, `c:${c.id}:l`, `rep:comment:${c.id}`], ['ZREM', `p:${c.post}:c`, c.id], ['ZREM', 'mod:queue', `comment:${c.id}`], ...(post ? [['HINCRBY', `p:${c.post}`, 'comments', -1]] : [])]);
   }
 
+  /** Deletes a review, with its likes and reports. */
   async function removeReview(r) {
-    await store.many([
-      ['HSET', `r:${r.id}`, 'deleted', '1'],
-      ['ZREM', `t:${r.key}:r`, r.id],
-      ['ZREM', `rv:u:${r.author}`, r.id],
-      ['HDEL', `t:${r.key}:by`, r.author],
-      ['HINCRBY', `t:${r.key}`, 'stars', -Number(r.stars)],
-      ['HINCRBY', `t:${r.key}`, 'ratings', -1],
-    ]);
+    await store.many([['DEL', `r:${r.id}`, `r:${r.id}:l`, `rep:review:${r.id}`], ['ZREM', `t:${r.key}:r`, r.id], ['ZREM', `rv:u:${r.author}`, r.id], ['ZREM', 'mod:queue', `review:${r.id}`], ['HDEL', `t:${r.key}:by`, r.author]]);
   }
 
   /** Takes a reported thing out of the queue. */
@@ -312,21 +354,29 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
     return (await store.run('INCR', `seq:${kind}`)).toString(36);
   }
 
+  /**
+   * Deletes a post and everything that hangs on it: its comments, ratings, likes, reports and
+   * the reposts of it. (A repost: only itself.) Removal by its author or a moderator and
+   * rotation both end here, so nothing of a post that is gone stays in the database.
+   */
   async function removePost(p) {
+    if (p.repostOf) {
+      const there = await store.run('HGET', `p:${p.repostOf}`, 'id');
+      await store.many([['DEL', `p:${p.id}`], ['ZREM', 'all', p.id], ['ZREM', `tl:u:${p.author}`, p.id], ['HDEL', `p:${p.repostOf}:rp`, p.author], ...(there ? [['HINCRBY', `p:${p.repostOf}`, 'reposts', -1]] : [])]);
+      return;
+    }
+    const [commentIds, reposts, held] = await store.many([['ZRANGE', `p:${p.id}:c`, 0, -1], ['HGETALL', `p:${p.id}:rp`], ['GET', `ih:${p.infoHash}`]]);
     await store.many([
-      ['HSET', `p:${p.id}`, 'deleted', '1'],
-      ['ZREM', 'tl:latest', p.id],
-      ['ZREM', 'top', p.id],
-      ['ZREM', 'featured', p.id],
-      ['ZREM', `tl:u:${p.author}`, p.id],
-      ['HINCRBY', `u:${p.author}`, 'posts', -1],
-      ...(p.repostOf ? [['DEL', `rp:${p.repostOf}:${p.author}`], ['HINCRBY', `p:${p.repostOf}`, 'reposts', -1]] : [['DEL', `ih:${p.infoHash}`]]),
+      ['DEL', `p:${p.id}`, `p:${p.id}:r`, `p:${p.id}:c`, `p:${p.id}:l`, `p:${p.id}:rp`, `rep:post:${p.id}`, ...commentIds.flatMap((c) => [`c:${c}`, `c:${c}:l`, `rep:comment:${c}`]), ...Object.values(reposts).map((rid) => `p:${rid}`), ...(held === p.id ? [`ih:${p.infoHash}`] : [])],
+      ...['all', 'tl:latest', 'top', 'featured', `tl:u:${p.author}`].map((list) => ['ZREM', list, p.id]),
+      ['ZREM', 'mod:queue', `post:${p.id}`],
+      ...Object.entries(reposts).flatMap(([author, rid]) => [['ZREM', 'all', rid], ['ZREM', `tl:u:${author}`, rid]]),
     ]);
   }
 
   const routes = {
     async 'GET /me'({ me, role, banned }) {
-      return answer(200, { user: { ...userOf(me, await store.run('HGETALL', `u:${me}`)), role, banned } });
+      return answer(200, { user: { ...(await userOf(me)), role, banned } });
     },
 
     async 'PUT /me'({ me, body }) {
@@ -334,7 +384,7 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
       const name = typeof body.name === 'string' ? body.name.trim() : u.name ?? '';
       if (name && !NAME.test(name)) return refuse(400, 'name', 'A name is 3 to 20 letters, digits or underscores.');
       if (name && name.toLowerCase() !== (u.name ?? '').toLowerCase()) {
-        if (!(await store.run('SET', `name:${name.toLowerCase()}`, me, 'NX'))) return refuse(409, 'nameTaken', 'That name is taken.');
+        if (!(await store.run('SET', `name:${name.toLowerCase()}`, me, 'NX', 'EX', ACCOUNT_SECS))) return refuse(409, 'nameTaken', 'That name is taken.');
         if (u.name) await store.run('DEL', `name:${u.name.toLowerCase()}`);
       }
       await store.run('HSET', `u:${me}`, 'name', name, 'bio', text(body.bio ?? u.bio, 160));
@@ -352,18 +402,18 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
         roleOf(id),
         store.run('GET', `ban:${id}`),
       ]);
-      return answer(200, { user: { ...userOf(id, u), role, banned: banned !== null }, following: Boolean(following), mine: id === me, posts: await posts(ids, me), reviews: await reviews(reviewIds, me) });
+      return answer(200, { user: { ...(await userOf(id, u)), role, banned: banned !== null }, following: Boolean(following), mine: id === me, posts: await posts(ids, me), reviews: await reviews(reviewIds, me) });
     },
 
     async 'POST /users/:id/follow'({ me, id }) {
       if (!isAddress(id) || id === me || !(await store.run('HGET', `u:${id}`, 'createdAt'))) return refuse(404, 'unknown', 'No such member.');
-      if (await store.run('SADD', `fo:${me}`, id)) await store.many([['SADD', `fr:${id}`, me], ['HINCRBY', `u:${me}`, 'following', 1], ['HINCRBY', `u:${id}`, 'followers', 1]]);
+      await store.many([['SADD', `fo:${me}`, id], ['SADD', `fr:${id}`, me], ['EXPIRE', `fo:${me}`, ACCOUNT_SECS], ['EXPIRE', `fr:${id}`, ACCOUNT_SECS]]);
       return answer(200, { following: true });
     },
 
     async 'DELETE /users/:id/follow'({ me, id }) {
       if (!isAddress(id)) return refuse(404, 'unknown', 'No such member.');
-      if (await store.run('SREM', `fo:${me}`, id)) await store.many([['SREM', `fr:${id}`, me], ['HINCRBY', `u:${me}`, 'following', -1], ['HINCRBY', `u:${id}`, 'followers', -1]]);
+      await store.many([['SREM', `fo:${me}`, id], ['SREM', `fr:${id}`, me]]);
       return answer(200, { following: false });
     },
 
@@ -376,8 +426,11 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
       if (await over('post', me)) return refuse(429, 'slowDown', 'That is enough posts for one day.');
       const id = await nextId('post');
       // A torrent is posted once; whoever comes after reposts it.
-      if (!(await store.run('SET', `ih:${m.infoHash}`, id, 'NX'))) {
-        return answer(409, { error: 'posted', message: 'That torrent is already posted. You can repost it.', id: await store.run('GET', `ih:${m.infoHash}`) });
+      if (!(await store.run('SET', `ih:${m.infoHash}`, id, 'NX', 'EX', KEEP_SECS))) {
+        const held = await store.run('GET', `ih:${m.infoHash}`);
+        if (held && (await original(held))) return answer(409, { error: 'posted', message: 'That torrent is already posted. You can repost it.', id: held });
+        // The post that had this torrent has rotated out.
+        await store.run('SET', `ih:${m.infoHash}`, id, 'EX', KEEP_SECS);
       }
       const at = now();
       await store.many([
@@ -387,8 +440,12 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
         ['ZADD', 'top', at, id],
         // First in, first out: the hundred-and-first post pushes the oldest off the list.
         ['ZREMRANGEBYRANK', 'top', 0, -(TOP_SIZE + 1)],
-        ['HINCRBY', `u:${me}`, 'posts', 1],
+        ['ZADD', 'all', at, id],
+        ['EXPIRE', `p:${id}`, KEEP_SECS],
+        ['ZREMRANGEBYRANK', `tl:u:${me}`, 0, -(PROFILE_KEPT + 1)],
+        ['EXPIRE', `tl:u:${me}`, ACCOUNT_SECS],
       ]);
+      await rotate();
       return answer(201, { post: (await posts([id], me))[0] });
     },
 
@@ -451,7 +508,8 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
       // The reviews members found useful first, then the newest.
       list.sort((a, b) => b.likes - a.likes || b.createdAt - a.createdAt);
       return answer(200, {
-        title: { key, name: t.name ?? '', stars: Math.max(0, Number(t.stars ?? 0)), ratings: Math.max(0, Number(t.ratings ?? 0)) },
+        // Counted from the reviews that are kept, so a review that lapsed stops counting.
+        title: { key, name: t.name ?? '', stars: list.reduce((sum, r) => sum + r.stars, 0), ratings: list.length },
         mine: mine ? ((await reviews([mine], me))[0] ?? null) : null,
         reviews: list.filter((r) => r.text),
       });
@@ -470,7 +528,7 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
       const had = await store.run('HGET', `t:${key}:by`, me);
       const before = had ? await thing('review', had) : null;
       if (before) {
-        await store.many([['HSET', `r:${before.id}`, 'stars', stars, 'text', said, 'editedAt', at], ['HINCRBY', `t:${key}`, 'stars', stars - Number(before.stars)]]);
+        await store.run('HSET', `r:${before.id}`, 'stars', stars, 'text', said, 'editedAt', at);
       } else {
         const rid = await nextId('review');
         await store.many([
@@ -479,10 +537,16 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
           ['HSET', `t:${key}`, 'name', name],
           ['ZADD', `t:${key}:r`, at, rid],
           ['ZADD', `rv:u:${me}`, at, rid],
-          ['HINCRBY', `t:${key}`, 'stars', stars],
-          ['HINCRBY', `t:${key}`, 'ratings', 1],
+          ['ZREMRANGEBYRANK', `rv:u:${me}`, 0, -(PROFILE_KEPT + 1)],
+          ['EXPIRE', `rv:u:${me}`, ACCOUNT_SECS],
         ]);
+        // One more than a title holds: its oldest review goes.
+        for (const old of await store.run('ZRANGE', `t:${key}:r`, 0, -(kept.reviews + 1))) {
+          const r = await store.run('HGETALL', `r:${old}`);
+          await (r.id ? removeReview(r) : store.run('ZREM', `t:${key}:r`, old));
+        }
       }
+      await store.many([`r:${before?.id ?? (await store.run('HGET', `t:${key}:by`, me))}`, `t:${key}`, `t:${key}:r`, `t:${key}:by`].map((k) => ['EXPIRE', k, KEEP_SECS]));
       return routes['GET /title']({ me, query: new URLSearchParams({ key }) });
     },
 
@@ -525,7 +589,7 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
       const address = body.address;
       if (!isAddress(address) || !(await store.run('HGET', `u:${address}`, 'createdAt'))) return refuse(404, 'unknown', 'No such member.');
       if ((await roleOf(address)) !== 'member') return refuse(403, 'moderator', 'A moderator cannot be banned; an owner removes them first.');
-      await store.run('SET', `ban:${address}`, text(body.reason, 200) || 'banned');
+      await store.run('SET', `ban:${address}`, text(body.reason, 200) || 'banned', 'EX', ACCOUNT_SECS);
       if (body.removePosts === true) {
         for (const pid of await store.run('ZREVRANGE', `tl:u:${address}`, 0, 499)) {
           const p = await thing('post', pid);
@@ -575,14 +639,19 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
       if (p.author === me) return refuse(400, 'own', 'That post is already yours.');
       if (await over('post', me)) return refuse(429, 'slowDown', 'That is enough posts for one day.');
       const rid = await nextId('post');
-      if (!(await store.run('SET', `rp:${id}:${me}`, rid, 'NX'))) return refuse(409, 'reposted', 'You have reposted this already.');
+      if (!(await store.run('HSETNX', `p:${id}:rp`, me, rid))) return refuse(409, 'reposted', 'You have reposted this already.');
       const at = now();
       await store.many([
         ['HSET', `p:${rid}`, 'id', rid, 'author', me, 'repostOf', id, 'note', text(body.note, 500), 'createdAt', at],
         ['ZADD', `tl:u:${me}`, at, rid],
         ['HINCRBY', `p:${id}`, 'reposts', 1],
-        ['HINCRBY', `u:${me}`, 'posts', 1],
+        ['ZADD', 'all', at, rid],
+        ['EXPIRE', `p:${rid}`, KEEP_SECS],
+        ['ZREMRANGEBYRANK', `tl:u:${me}`, 0, -(PROFILE_KEPT + 1)],
+        ['EXPIRE', `tl:u:${me}`, ACCOUNT_SECS],
       ]);
+      await touch(id);
+      await rotate();
       return answer(201, { post: (await posts([rid], me))[0] });
     },
 
@@ -593,6 +662,7 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
       if (await over('action', me)) return refuse(429, 'slowDown', 'Slow down a little.');
       const before = Number((await store.run('HGET', `p:${id}:r`, me)) ?? 0);
       await store.many([['HSET', `p:${id}:r`, me, stars], ['HINCRBY', `p:${id}`, 'stars', stars - before], ...(before ? [] : [['HINCRBY', `p:${id}`, 'ratings', 1]])]);
+      await touch(id);
       return answer(200, { post: (await posts([id], me))[0] });
     },
 
@@ -603,7 +673,10 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
       if (await over('comment', me)) return refuse(429, 'slowDown', 'Slow down a little.');
       const cid = await nextId('comment');
       const at = now();
-      await store.many([['HSET', `c:${cid}`, 'id', cid, 'post', id, 'author', me, 'text', said, 'createdAt', at], ['ZADD', `p:${id}:c`, at, cid], ['HINCRBY', `p:${id}`, 'comments', 1]]);
+      await store.many([['HSET', `c:${cid}`, 'id', cid, 'post', id, 'author', me, 'text', said, 'createdAt', at], ['EXPIRE', `c:${cid}`, KEEP_SECS], ['ZADD', `p:${id}:c`, at, cid], ['HINCRBY', `p:${id}`, 'comments', 1]]);
+      // One more than a post holds: its oldest comment goes.
+      for (const old of await store.run('ZRANGE', `p:${id}:c`, 0, -(kept.comments + 1))) await removeComment({ id: old, post: id });
+      await touch(id);
       return routes['GET /posts/:id']({ me, id });
     },
 
@@ -613,6 +686,7 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
       // A member's play of a post counts once a day.
       if (await store.run('SET', `pl:${id}:${me}:${today}`, '1', 'NX', 'EX', 2 * 86400)) {
         await store.many([['HINCRBY', `p:${id}`, 'plays', 1], ['ZINCRBY', `watch:${today}`, 1, id], ['EXPIRE', `watch:${today}`, 3 * 86400]]);
+        await touch(id);
       }
       return answer(200, { counted: true });
     },
@@ -673,10 +747,22 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
       const { address, signature } = body;
       const nonce = isAddress(address) ? await store.run('GET', `ch:${address}`) : null;
       if (!nonce || !(await signedBy(address, challengeText(address, nonce), signature))) return refuse(401, 'signature', 'The sign-in was not signed by that wallet.');
+      const [createdAt, name] = await store.many([['HGET', `u:${address}`, 'createdAt'], ['HGET', `u:${address}`, 'name']]);
+      if (!createdAt) {
+        // An address costs nothing to make, so the community takes only so many new ones a day.
+        const made = await store.run('INCR', `new:${day(now())}`);
+        if (made === 1) await store.run('EXPIRE', `new:${day(now())}`, 2 * 86400);
+        if (made > NEW_ACCOUNTS_A_DAY) return refuse(429, 'full', 'The community has taken all the new members it can today. Try again tomorrow.');
+        await store.run('HSET', `u:${address}`, 'createdAt', now());
+      }
       const session = token();
-      await store.many([['DEL', `ch:${address}`], ['SET', `sess:${await sha256Hex(session)}`, address, 'EX', SESSION_SECS]]);
-      if (!(await store.run('HGET', `u:${address}`, 'createdAt'))) await store.run('HSET', `u:${address}`, 'createdAt', now());
-      return answer(200, { token: session, user: { ...userOf(address, await store.run('HGETALL', `u:${address}`)), role: await roleOf(address) } });
+      await store.many([
+        ['DEL', `ch:${address}`],
+        ['SET', `sess:${await sha256Hex(session)}`, address, 'EX', SESSION_SECS],
+        // Signing in keeps an account: one that stays away lapses.
+        ...[`u:${address}`, `fo:${address}`, `fr:${address}`, `tl:u:${address}`, `rv:u:${address}`, `ban:${address}`, ...(name ? [`name:${name.toLowerCase()}`] : [])].map((k) => ['EXPIRE', k, ACCOUNT_SECS]),
+      ]);
+      return answer(200, { token: session, user: { ...(await userOf(address)), role: await roleOf(address) } });
     }
 
     const me = bearer ? await store.run('GET', `sess:${await sha256Hex(bearer)}`) : null;

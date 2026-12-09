@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSocial, readMagnet } from '../src/shared/social/service.js';
+import { createSocial, readMagnet, KEEP_SECS, ACCOUNT_SECS } from '../src/shared/social/service.js';
 import { MemoryStore } from '../src/shared/social/store.js';
 import { encode58, decode58, isAddress } from '../src/shared/social/base58.js';
 import { rank, score } from '../src/shared/social/rank.js';
@@ -10,11 +10,11 @@ const HOUR = 3_600_000;
 const magnet = (n) => `magnet:?xt=urn:btih:${String(n).padStart(40, '0')}&tr=${encodeURIComponent('udp://tracker.example:1337/announce')}&tr=javascript:alert(1)`;
 
 /** A service with a clock that can be moved, and members who sign in with real keys. */
-function setup() {
+function setup(keep = {}) {
   const clock = { at: Date.UTC(2026, 11, 9, 12) };
   const store = new MemoryStore({ now: () => clock.at });
   const owners = [];
-  const handle = createSocial({ store, now: () => clock.at, adminToken: 'tools', owners });
+  const handle = createSocial({ store, now: () => clock.at, adminToken: 'tools', owners, keep });
   const member = async () => {
     const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
     const address = encode58(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)));
@@ -311,6 +311,96 @@ test('reviews: one a member a title, averaged, liked, edited and removed', async
   assert.equal((await boss.call('DELETE', `/reviews/${mine.id}`)).status, 200);
   assert.deepEqual((await boss.call('GET', '/mod/queue')).body.items, []);
   assert.deepEqual((await a.call('GET', '/title', null, { key })).body.title, { key, name: 'Sintel', stars: 5, ratings: 1 });
+});
+
+test('rotation: one post more than is kept deletes the oldest, with everything on it', async () => {
+  const { member, store, clock } = setup({ posts: 3 });
+  const a = await member();
+  const b = await member();
+  const first = (await a.call('POST', '/posts', { magnet: magnet(1), title: 'First' })).body.post.id;
+  const comment = (await b.call('POST', `/posts/${first}/comments`, { text: 'soon gone' })).body.comments[0].id;
+  await b.call('POST', `/comments/${comment}/like`);
+  await b.call('POST', `/posts/${first}/like`);
+  await b.call('POST', `/posts/${first}/rate`, { stars: 4 });
+  await b.call('POST', `/posts/${first}/report`, { reason: 'spam' });
+  clock.at += 1000;
+  const repost = (await b.call('POST', `/posts/${first}/repost`)).body.post.repost.id;
+  const ids = [];
+  for (let n = 2; n <= 4; n++) {
+    clock.at += 1000;
+    ids.push((await a.call('POST', '/posts', { magnet: magnet(n), title: `Post ${n}` })).body.post.id);
+  }
+  // Kept: the newest three rows. The first post and the repost of it are gone, with their keys.
+  assert.deepEqual((await a.call('GET', '/feed', null, { tab: 'latest' })).body.posts.map((p) => p.id), ids.reverse());
+  assert.equal((await a.call('GET', `/posts/${first}`)).status, 404);
+  for (const key of [`p:${first}`, `p:${first}:c`, `p:${first}:r`, `p:${first}:l`, `p:${first}:rp`, `rep:post:${first}`, `c:${comment}`, `c:${comment}:l`, `p:${repost}`, `ih:${'0'.repeat(39)}1`]) {
+    assert.equal(await store.run('TTL', key), -2, key);
+  }
+  assert.equal(await store.run('ZCARD', 'all'), 3);
+  assert.deepEqual((await a.call('GET', '/mod/queue', null)).status, 403);
+  assert.equal(await store.run('ZCARD', 'mod:queue'), 0);
+  assert.equal((await b.call('GET', `/users/${b.address}`)).body.user.posts, 0);
+  assert.equal((await a.call('GET', '/me')).body.user.posts, 3);
+  // Its torrent can be posted again.
+  assert.equal((await b.call('POST', '/posts', { magnet: magnet(1), title: 'First again' })).status, 201);
+});
+
+test('rotation: a post holds its newest comments, a title its newest reviews', async () => {
+  const { member, store, clock } = setup({ comments: 2, reviews: 2 });
+  const a = await member();
+  const id = (await a.call('POST', '/posts', { magnet: magnet(1), title: 'Busy' })).body.post.id;
+  let view;
+  for (const said of ['one', 'two', 'three']) {
+    clock.at += 1000;
+    view = (await a.call('POST', `/posts/${id}/comments`, { text: said })).body;
+  }
+  assert.deepEqual(view.comments.map((c) => c.text), ['two', 'three']);
+  assert.equal(view.post.comments, 2);
+  assert.equal(await store.run('TTL', 'c:1'), -2);
+  let page;
+  for (const stars of [1, 5, 5]) {
+    clock.at += 1000;
+    page = (await (await member()).call('PUT', '/title/review', { key: 'sintel', name: 'Sintel', stars, text: `${stars} stars` })).body;
+  }
+  assert.deepEqual(page.title, { key: 'sintel', name: 'Sintel', stars: 10, ratings: 2 });
+  assert.equal(await store.run('TTL', 'r:1'), -2);
+});
+
+test('everything lapses: content after KEEP_SECS without a write, an account after ACCOUNT_SECS away', async () => {
+  const { member, store, clock } = setup();
+  const a = await member();
+  const b = await member();
+  await a.call('PUT', '/me', { name: 'keeper' });
+  await a.call('POST', `/users/${b.address}/follow`);
+  const id = (await a.call('POST', '/posts', { magnet: magnet(1), title: 'Quiet' })).body.post.id;
+  const busy = (await a.call('POST', '/posts', { magnet: magnet(2), title: 'Busy' })).body.post.id;
+  await a.call('POST', `/posts/${id}/comments`, { text: 'hello' });
+  await b.call('PUT', '/title/review', { key: 'sintel', stars: 4, text: 'fine' });
+  for (const key of [`p:${id}`, `p:${id}:c`, 'c:1', `ih:${'0'.repeat(39)}1`, 'r:1', 't:sintel', 't:sintel:r', 't:sintel:by']) assert.equal(await store.run('TTL', key), KEEP_SECS, key);
+  for (const key of [`u:${a.address}`, 'name:keeper', `fo:${a.address}`, `fr:${b.address}`, `tl:u:${a.address}`, `rv:u:${b.address}`]) assert.ok((await store.run('TTL', key)) > 0 && (await store.run('TTL', key)) <= ACCOUNT_SECS, key);
+  // A write to a post puts its end off; the quiet one goes.
+  clock.at += (KEEP_SECS - 10) * 1000;
+  const c = await member();
+  await c.call('POST', `/posts/${busy}/like`);
+  clock.at += 20 * 1000;
+  assert.deepEqual((await c.call('GET', '/feed', null, { tab: 'latest' })).body.posts.map((p) => p.id), [busy]);
+  assert.equal((await c.call('GET', '/title', null, { key: 'sintel' })).body.title.ratings, 0);
+  // The account that stayed away lapses, and its name is free again.
+  clock.at += (ACCOUNT_SECS - KEEP_SECS) * 1000;
+  assert.equal(await store.run('TTL', `u:${a.address}`), -2);
+  const d = await member();
+  assert.equal((await d.call('PUT', '/me', { name: 'keeper' })).status, 200);
+});
+
+test('new accounts are limited a day over the whole community', async () => {
+  const { member, store, handle, clock } = setup();
+  await member();
+  await store.run('SET', `new:${new Date(clock.at).toISOString().slice(0, 10)}`, '500');
+  const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+  const address = encode58(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)));
+  const { body } = await handle({ method: 'GET', path: '/challenge', query: new URLSearchParams({ address }) });
+  const signature = encode58(new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, pair.privateKey, new TextEncoder().encode(body.message))));
+  assert.equal((await handle({ method: 'POST', path: '/session', body: { address, signature } })).status, 429);
 });
 
 test('ranking: engagement, age, who you follow, and not one member only', () => {

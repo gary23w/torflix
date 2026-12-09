@@ -26,6 +26,11 @@ export class SocialError extends Error {
   }
 }
 
+/** Lists kept for a minute, and the requests that change nothing (so do not end that). */
+const LISTS = ['feed', 'top', 'watching'];
+const READS = ['status', 'me', 'profile', 'getPost', 'torrent', 'title', 'places', 'exportKey', 'modQueue', 'moderators', 'modLog'];
+const LIST_KEEP_MS = 60_000;
+
 export class Social {
   /**
    * @param {object} opts
@@ -36,6 +41,8 @@ export class Social {
    * @param {typeof fetch} [opts.fetchImpl]
    */
   constructor({ store, serviceOf, wallet = null, fetchImpl = (...a) => fetch(...a) }) {
+    /** Answers to the lists, kept a minute (see `call`). */
+    this.lists = new Map();
     this.store = store;
     this.serviceOf = serviceOf;
     this.wallet = wallet;
@@ -173,6 +180,22 @@ export class Social {
    * session stay here.
    */
   async call(action, a = {}) {
+    // The lists (feeds, the top hundred, the watching row) are asked for at most once a
+    // minute; doing anything in the community asks afresh. The service's database counts
+    // every question.
+    if (LISTS.includes(action)) {
+      const key = `${this.account?.address}|${action}|${a.tab ?? ''}`;
+      const hit = this.lists.get(key);
+      if (hit && Date.now() - hit.at < LIST_KEEP_MS) return hit.answer;
+      const answer = await this.#do(action, a);
+      this.lists.set(key, { at: Date.now(), answer });
+      return answer;
+    }
+    if (!READS.includes(action)) this.lists.clear();
+    return this.#do(action, a);
+  }
+
+  async #do(action, a = {}) {
     const id = (v) => {
       if (typeof v !== 'string' || !/^[0-9a-zA-Z]{1,44}$/.test(v)) throw new SocialError('bad', 'That is not something the community has.');
       return v;
