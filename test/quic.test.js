@@ -114,6 +114,25 @@ test('a bridge nobody can reach from outside is not announced; a port in use and
   assert.deepEqual([none.quic.status().listening, none.quic.status().why], [false, 'unavailable']);
 });
 
+test('a listener that never comes up counts as none, and stopping does not wait for it', { timeout: 5000 }, async () => {
+  // As with the library but not its native transport: the server is made, and never gets ready.
+  const { quic, lib, posted } = rig();
+  quic.readyMs = 20;
+  const Ready = lib.Http3Server;
+  lib.Http3Server = class extends Ready {
+    constructor(opts) {
+      super(opts);
+      this.ready = new Promise(() => {});
+    }
+  };
+  quic.start();
+  await quic.working;
+  assert.deepEqual([quic.status().listening, quic.status().why], [false, 'unavailable']);
+  assert.equal(lib.servers[0].stopped, true);
+  assert.deepEqual(posted, []);
+  await quic.stop();
+});
+
 test('a tab reaches a QUIC bridge by its certificate hash, asks on one stream, and takes the stream over', async () => {
   assert.equal(urlOf({ host: '203.0.113.7', port: 46881 }), 'https://203.0.113.7:46881/bridge');
   assert.equal(urlOf({ host: '2001:db8::7', port: 5000 }), 'https://[2001:db8::7]:5000/bridge');

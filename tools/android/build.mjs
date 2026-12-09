@@ -43,7 +43,7 @@ await build({
   alias: { 'webrtc-polyfill': path.join(ROOT, 'tools', 'android', 'webrtc-stub.js') },
   // Native addons without an Android build. Each is loaded inside a try/catch, so the engine
   // runs without them: TCP only (no uTP), no file locking, plain WebSocket buffers.
-  external: ['utp-native', 'fs-native-extensions', 'bufferutil', 'utf-8-validate', '@fails-components/webtransport'],
+  external: ['utp-native', 'fs-native-extensions', 'bufferutil', 'utf-8-validate', '@fails-components/webtransport', '@fails-components/webtransport-transport-http3-quiche'],
   define: { 'process.env.TORFLIX_VERSION': JSON.stringify(pkg.version) },
   legalComments: 'eof',
   logLevel: 'warning',

@@ -24,9 +24,27 @@ export const QUIC_PATH = '/bridge';
 /** A new certificate this long before the one in use runs out. */
 const RENEW_BEFORE_MS = 4 * 86_400_000;
 const TICK_MS = 10 * 60_000;
+/** How long a listener may take to come up before it counts as none. */
+const READY_MS = 15_000;
+const LATE = new Error('the listener did not come up');
 /** Sessions at once, and streams within one: a tab needs one of each for a torrent. */
 const MAX_SESSIONS = 32;
 const MAX_STREAMS = 4;
+
+/**
+ * The listener library and its native transport. npm skips the transport where it has no build
+ * (Windows on Arm); the library still loads then, but a server it starts never gets ready.
+ */
+async function loadWebTransport() {
+  await import('@fails-components/webtransport-transport-http3-quiche');
+  return import('@fails-components/webtransport');
+}
+
+function within(promise, ms) {
+  let timer;
+  const late = new Promise((_, reject) => (timer = setTimeout(() => reject(LATE), ms)));
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
 
 async function natMapper() {
   const { default: NatAPI } = await import('@silentbot1/nat-api');
@@ -44,11 +62,12 @@ export class Quic {
    * @param {import('./settings.js').SettingsStore} opts.settings
    * @param {() => string} opts.serviceOf Torflix Social's address
    */
-  constructor({ bridge, settings, serviceOf, load = () => import('@fails-components/webtransport'), mapper = natMapper, fetchImpl = (...a) => fetch(...a), now = Date.now }) {
+  constructor({ bridge, settings, serviceOf, load = loadWebTransport, mapper = natMapper, fetchImpl = (...a) => fetch(...a), now = Date.now, readyMs = READY_MS }) {
     this.bridge = bridge;
     this.settings = settings;
     this.serviceOf = serviceOf;
     this.load = load;
+    this.readyMs = readyMs;
     this.mapper = mapper;
     this.fetch = fetchImpl;
     this.now = now;
@@ -115,9 +134,11 @@ export class Quic {
     const server = new lib.Http3Server({ port, host: '0.0.0.0', secret: crypto.randomBytes(24).toString('hex'), cert: cert.cert, privKey: cert.key });
     try {
       server.startServer();
-      await server.ready;
-    } catch {
-      this.why = 'port';
+      // Never waited on for good: every later change, and stopping, waits behind this one.
+      await within(server.ready, this.readyMs);
+    } catch (err) {
+      if (err === LATE) console.log('[quic] the listener did not come up');
+      this.why = err === LATE ? 'unavailable' : 'port';
       try {
         server.stopServer();
       } catch {
