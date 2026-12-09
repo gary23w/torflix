@@ -20,6 +20,7 @@ import { OpenView } from './views/open.js';
 import { LibraryView } from './views/library.js';
 import { FilesView } from './views/files.js';
 import { SettingsView } from './views/settings.js';
+import { CommunityView } from './views/community.js';
 import { QueuePanel } from './views/queue-panel.js';
 import { Player } from './views/player.js';
 import { isTv, startTv } from './lib/tv.js';
@@ -42,7 +43,7 @@ const state = {
 const nav = new Nav({ view: 'browse' });
 const viewsRoot = document.getElementById('views');
 const views = {};
-for (const name of ['browse', 'title', 'search', 'open', 'library', 'files', 'player', 'settings']) {
+for (const name of ['browse', 'title', 'search', 'community', 'open', 'library', 'files', 'player', 'settings']) {
   views[name] = h('section.view', { dataset: { view: name }, class: name === 'player' ? 'player-view' : '' });
   viewsRoot.append(views[name]);
 }
@@ -60,6 +61,7 @@ function defaults() {
     playback: { defaultSpeed: 1, autoplayNext: true, resumePosition: true, optimizeQueue: false, keepCourseOrder: true, subtitlesByDefault: false },
     search: { hideAdult: true, preloadTopResult: true, resultsPerSearch: 100 },
     browse: { enabled: true, fetchInfo: true, region: 'US', metaService: 'https://torflix-meta.vercel.app' },
+    community: { service: 'https://torflix-social.vercel.app' },
     advanced: { debugOverlay: true },
   };
 }
@@ -81,9 +83,24 @@ const searchFor = (query) => {
   nav.go({ view: 'search', searchId: null });
   searchView.search(query);
 };
+/** Plays a member's post, and tells the community it was played (once a day counts). */
+function playPost(post) {
+  openLink(post.magnet, { infoHash: post.infoHash, play: true });
+  api.social('play', { id: post.id }).catch(() => {});
+}
+
+const communityView = new CommunityView(views.community, {
+  api,
+  onPlay: playPost,
+  onError,
+  onNotice: (message) => toast(message),
+});
+
 const browseView = new BrowseView(views.browse, {
   api,
   fetchArtwork: () => settings().browse.fetchInfo !== false,
+  onPlayPost: playPost,
+  onCommunity: () => navigate('community'),
   onPlay: (tor) => playSource(torrentSpec(tor)),
   onOpenTitle: (t) => openTitle(t, 'browse'),
   onSearch: searchFor,
@@ -234,6 +251,7 @@ function showView(entry) {
   if (entry.view === 'search') searchView.show(entry.searchId ?? null);
   if (entry.view === 'files') filesView.show(entry.torrentId ?? null);
   if (entry.view === 'library') libraryView.refresh();
+  if (entry.view === 'community') communityView.show();
   if (entry.view === 'settings') settingsView.refresh();
   if (entry.view === 'open') setTimeout(() => openView.focus(), 0);
   // Not on a TV: there, focusing the box brings up the on-screen keyboard over the page; it

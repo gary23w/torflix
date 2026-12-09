@@ -173,7 +173,7 @@ export class Engine extends EventEmitter {
       lsd: true,
       utPex: true,
       tracker: this.webrtc ? {} : { wrtc: false },
-      userAgent: 'Torflix/0.31.1',
+      userAgent: 'Torflix/0.32.0',
     });
     this.client = client;
     client.on('error', (err) => this.#onClientError(client, err));
@@ -591,7 +591,7 @@ export async function resolveRemote(url) {
       res = await fetch(current, {
         redirect: 'manual',
         signal: AbortSignal.timeout(20_000),
-        headers: { Accept: 'application/x-bittorrent, */*', 'User-Agent': 'Torflix/0.31.1' },
+        headers: { Accept: 'application/x-bittorrent, */*', 'User-Agent': 'Torflix/0.32.0' },
       });
     } catch (err) {
       throw new EngineError('fetch', 'The .torrent file could not be fetched from that link.');

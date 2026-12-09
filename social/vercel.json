@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    { "source": "/v1/social/:path*", "destination": "/api/social?path=:path*" },
+    { "source": "/", "destination": "/api/social?path=health" }
+  ],
+  "functions": {
+    "api/social.js": { "maxDuration": 15, "memory": 256 }
+  }
+}

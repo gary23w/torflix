@@ -6,6 +6,7 @@ import { formatBytes } from '../../shared/format.js';
 
 /** What turning the metadata service back on sets (the main process' default). */
 const DEFAULT_META_SERVICE = 'https://torflix-meta.vercel.app';
+const DEFAULT_COMMUNITY_SERVICE = 'https://torflix-social.vercel.app';
 
 export class SettingsView {
   constructor(root, { api, onChanged, onError }) {
@@ -280,6 +281,16 @@ export class SettingsView {
               }),
             ),
             err('browse.region'),
+          ),
+        ),
+        section(
+          'Community',
+          toggle(
+            'community.service',
+            'Torflix community',
+            'Members post torrents, and rate, comment on and repost each other’s. An account is a Solana wallet address. The service (torflix-social.vercel.app, open source) sees a member’s address and what they do there; it is asked nothing until you make an account. Off: the Community page and its row on Browse are gone.',
+            Boolean(s.community.service),
+            (v) => this.update({ community: { service: v ? DEFAULT_COMMUNITY_SERVICE : '' } }),
           ),
         ),
         section(
