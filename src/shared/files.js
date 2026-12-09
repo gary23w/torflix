@@ -1,6 +1,23 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // File kinds, natural ordering, and which file of a torrent to play. Pure functions.
 
+export const MAX_TORRENT_LINK_LENGTH = 16 * 1024;
+
+export function magnetHash(magnet, maxLength = 8192) {
+  if (typeof magnet !== 'string' || !/^magnet:\?/i.test(magnet) || magnet.length > maxLength) return null;
+  for (const topic of new URL(magnet).searchParams.getAll('xt')) {
+    const hex = /^urn:btih:([0-9a-f]{40})$/i.exec(topic)?.[1];
+    if (hex && !/^0+$/.test(hex)) return hex.toLowerCase();
+    const base32 = /^urn:btih:([a-z2-7]{32})$/i.exec(topic)?.[1];
+    if (base32) {
+      const bits = [...base32.toUpperCase()].map((c) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')).join('');
+      const hash = bits.match(/.{4}/g).map((nibble) => parseInt(nibble, 2).toString(16)).join('');
+      if (!/^0+$/.test(hash)) return hash;
+    }
+  }
+  return null;
+}
+
 const VIDEO = new Set(['mp4', 'm4v', 'mkv', 'webm', 'mov', 'avi', 'wmv', 'flv', 'ts', 'm2ts', 'mts', 'mpg', 'mpeg', 'ogv', '3gp']);
 const AUDIO = new Set(['mp3', 'flac', 'aac', 'm4a', 'm4b', 'ogg', 'oga', 'opus', 'wav', 'wma', 'ape', 'aif', 'aiff', 'mka', 'alac']);
 const SUBTITLE = new Set(['srt', 'vtt', 'ass', 'ssa', 'sub', 'idx', 'sup']);

@@ -76,12 +76,17 @@ async function main() {
     for (const res of clients) res.write(message);
   };
 
+  const privateDownloads = path.join(dataDir, 'downloads');
   const ctx = await createCore({
     dataDir,
     defaultDownloadDir: downloadDir,
     send,
     version: process.env.TORFLIX_VERSION ?? '0.0.0',
     platform: 'android-tv',
+    recoverFolder: async (folder, reason) => {
+      if (folder === privateDownloads) throw new Error(reason);
+      return privateDownloads;
+    },
     share: {
       // The box's name as its owner set it (NodeBackend), else its model.
       deviceName: process.env.TORFLIX_DEVICE_NAME || 'Android TV',
