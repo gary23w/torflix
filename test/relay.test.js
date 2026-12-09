@@ -12,7 +12,8 @@ const answer = (status, body) => ({ ok: status < 400, status, json: async () => 
 test('the relay is asked whether it answers at most once a minute', async () => {
   let asked = 0;
   let at = 0;
-  const relay = new Relay({ address: 'https://relay.test/v1/relay', reach: null, now: () => at, fetchImpl: async (url) => (asked++, assert.equal(url, 'https://relay.test/v1/relay/health'), answer(200, { ok: true })) });
+  const social = { account: { address: 'Member', token: 's' }, signIn: async () => {} };
+  const relay = new Relay({ address: 'https://relay.test/v1/relay', reach: null, social, now: () => at, fetchImpl: async (url) => (asked++, assert.equal(url, 'https://relay.test/v1/relay/health'), answer(200, { ok: true })) });
   assert.equal(await relay.available(), true);
   assert.equal(await relay.available(), true);
   assert.equal(asked, 1);
@@ -20,7 +21,9 @@ test('the relay is asked whether it answers at most once a minute', async () => 
   await relay.available();
   assert.equal(asked, 2);
   assert.equal(await new Relay({ address: '', reach: null }).available(), false);
-  assert.equal(await new Relay({ address: 'https://x', reach: null, fetchImpl: async () => Promise.reject(new Error('down')) }).available(), false);
+  // Nobody without an account.
+  assert.equal(await new Relay({ address: 'https://x', reach: null, social: { account: null }, fetchImpl: async () => answer(200, { ok: true }) }).available(), false);
+  assert.equal(await new Relay({ address: 'https://x', reach: null, social, fetchImpl: async () => Promise.reject(new Error('down')) }).available(), false);
 });
 
 test('with the relay answering, the community lists leave nothing out', async () => {
@@ -36,13 +39,20 @@ test('a torrent nobody in reach has gets the relay as a source once its details 
   const engine = new EventEmitter();
   const seeds = [];
   const torrent = Object.assign(new EventEmitter(), { ready: false, destroyed: false, addWebSeed: (url) => seeds.push(url) });
-  const relay = new Relay({ address: 'https://relay.test/v1/relay', reach: { playable: async () => new Set() } });
+  const calls = [];
+  const social = { account: { address: 'Member' }, signIn: async () => (social.account.token = 'session') };
+  const fetchImpl = async (url, init) => (calls.push([url, init.headers.Authorization]), answer(200, { ticket: 'TICKET', expires: Date.now() + 3600_000 }));
+  const relay = new Relay({ address: 'https://relay.test/v1/relay', reach: { playable: async () => new Set() }, social, fetchImpl });
   relay.watch(engine);
   const entry = { infoHash: A, torrent, metadataKnown: true };
   engine.emit('added', entry);
   torrent.emit('ready');
   await new Promise((r) => setTimeout(r, 5));
-  assert.deepEqual(seeds, [`https://relay.test/v1/relay/${A}/`]);
+  assert.deepEqual(seeds, [`https://relay.test/v1/relay/TICKET/${A}/`]);
+  // Signed in first, then one ticket, kept for the next torrent.
+  assert.deepEqual(calls, [['https://relay.test/v1/relay/ticket', 'Bearer session']]);
+  assert.equal(await relay.ticket(), 'TICKET');
+  assert.equal(calls.length, 1);
   assert.equal(entry.relayed, true);
 });
 
@@ -80,4 +90,51 @@ test('the relay answers a range of a file, and only to the pages it serves', asy
   assert.equal((await get('nonsense/x', 'bytes=0-1')).status, 404);
   assert.equal((await get('health', '', 'https://other.test')).status, 403);
   assert.equal((await handle({ method: 'POST', path: 'health' })).status, 405);
+});
+
+/** The community database, as far as the relay uses it. */
+function fakeStore(values = {}, sets = {}) {
+  return {
+    values,
+    async many(commands) {
+      return commands.map(([name, key, arg]) => {
+        if (name === 'GET') return values[key] ?? null;
+        if (name === 'SISMEMBER') return sets[key]?.includes(arg) ? 1 : 0;
+        if (name === 'INCRBY') return (values[key] = Number(values[key] ?? 0) + Number(arg));
+        return 1;
+      });
+    },
+  };
+}
+
+test('with a database the relay serves members only, within a daily allowance', async () => {
+  const { createHash } = await import('node:crypto');
+  const session = (t) => `sess:${createHash('sha256').update(t).digest('hex')}`;
+  const B = 'bb'.repeat(20);
+  let at = Date.UTC(2026, 0, 1);
+  const store = fakeStore({ [session('good')]: 'Member', [session('bad')]: 'Banned' }, { 'relay:banned': ['Banned'], 'relay:blocked': [B] });
+  const handle = createRelay({ makeClient: fakeClient, store, secret: 'k', now: () => at, limits: { memberDailyBytes: 10, dailyBytes: 1000 } });
+  const ticketOf = (bearer) => handle({ method: 'POST', path: 'ticket', bearer });
+  assert.equal((await ticketOf('')).status, 401);
+  assert.equal((await ticketOf('unknown')).status, 401);
+  assert.equal((await ticketOf('bad')).status, 403);
+  const { ticket } = JSON.parse((await ticketOf('good')).body);
+  const get = (path, range = '') => handle({ method: 'GET', path, range });
+
+  // No ticket, a forged one, an expired one.
+  assert.equal((await get(`${A}/Film/a.mp4`, 'bytes=0-3')).status, 401);
+  assert.equal((await get(`${ticket.slice(0, -1)}${ticket.endsWith('0') ? '1' : '0'}/${A}/Film/a.mp4`, 'bytes=0-3')).status, 401);
+  assert.equal((await get(`Other${ticket.slice(6)}/${A}/Film/a.mp4`, 'bytes=0-3')).status, 401);
+
+  assert.equal((await get(`${ticket}/${A}.torrent`)).status, 200);
+  assert.equal((await get(`${ticket}/${A}/Film/a.mp4`, 'bytes=0-5')).body.toString(), '012345');
+  // A torrent the operator blocked.
+  assert.equal((await get(`${ticket}/${B}/Film/a.mp4`, 'bytes=0-0')).status, 451);
+  // 6 + 1 bytes used of 10: the next 6 go over the member's allowance, and so does a new ticket.
+  assert.equal((await get(`${ticket}/${A}/Film/a.mp4`, 'bytes=6-11')).status, 429);
+  assert.equal((await ticketOf('good')).status, 429);
+  // The next day it is fresh; half a day later the ticket has run out.
+  at += 86_400_000;
+  assert.equal((await ticketOf('good')).status, 200);
+  assert.equal((await get(`${ticket}/${A}/Film/a.mp4`, 'bytes=0-1')).status, 401);
 });

@@ -5,18 +5,32 @@
 // A page cannot open the TCP and UDP connections an ordinary swarm uses. This service can: it
 // joins the swarm as a client and answers the tab over HTTPS,
 //
-//   GET /v1/relay/<info hash>.torrent          the torrent's details (its .torrent file)
-//   GET /v1/relay/<info hash>/<file path>      bytes of one of its files; a Range is required
-//   GET /v1/relay/health
+//   POST /v1/relay/ticket                                a member's pass, for their session
+//   GET  /v1/relay/<ticket>/<info hash>.torrent          the torrent's details (its .torrent file)
+//   GET  /v1/relay/<ticket>/<info hash>/<file path>      bytes of one of its files; a Range is required
+//   GET  /v1/relay/health
 //
 // which is the shape of a torrent's "web seed", so the tab's own engine uses it as one more
 // source: it asks piece by piece, checks every piece against the torrent's hashes, and shares
 // what it has with other tabs over WebRTC, so the relay carries less as more people watch.
 //
-// Nothing is kept: pieces sit in memory, the oldest dropped past a limit, and a torrent
-// nobody has asked about for a few minutes is closed.
+// Members of Torflix Social only. The relay reads the community's database (the `store`) to
+// know a member's session, and hands out a ticket: the member's address and an expiry, signed
+// with the relay's secret, so each later request is checked without asking anyone. A ticket
+// goes in the address because the engine's web-seed requests carry no header of ours; it is
+// not the session, and it stops working within hours.
+//
+// What keeps the relay from being used against its operator:
+//
+//   a daily allowance   bytes per member and for everyone together, counted in the database
+//   a blocklist         torrents (set `relay:blocked`) and members (set `relay:banned`) the
+//                       operator has refused, for instance after a complaint
+//   nothing kept        pieces sit in memory, the oldest dropped past a limit; a torrent nobody
+//                       has asked about for a few minutes is closed; no record of who watched what
+//                       beyond the day's byte count per member
 
 import WebTorrent from 'webtorrent';
+import { createHmac, createHash, timingSafeEqual } from 'node:crypto';
 
 /** Ordinary trackers the relay asks, as Torflix on a computer does. */
 const TRACKERS = [
@@ -41,6 +55,10 @@ const LIMITS = {
   idleMs: 3 * 60_000,
   detailsMs: 40_000,
   piecesMs: 50_000,
+  /** What one member may fetch in a day (UTC), and all members together. */
+  memberDailyBytes: 10 * 1024 * MIB,
+  dailyBytes: 30 * 1024 * MIB,
+  ticketMs: 12 * 3600_000,
 };
 
 const HASH = /^[0-9a-f]{40}$/;
@@ -56,11 +74,60 @@ class RelayError extends Error {
 /**
  * @param {object} [opts]
  * @param {string[]} [opts.origins] pages that may ask (their origins); empty for any
+ * @param {{many: (commands: any[][]) => Promise<any[]>}} [opts.store] the community's database;
+ *   without it and a secret the relay is open to anyone (for trying it on this computer)
+ * @param {string} [opts.secret] signs the tickets
+ * @param {() => number} [opts.now]
  * @param {object} [opts.limits] overrides of LIMITS
  * @param {() => object} [opts.makeClient] the torrent client, for tests
  */
-export function createRelay({ origins = [], limits = {}, makeClient = null } = {}) {
+export function createRelay({ origins = [], limits = {}, makeClient = null, store = null, secret = '', now = Date.now } = {}) {
   const lim = { ...LIMITS, ...limits };
+  const members = Boolean(store && secret);
+  const sign = (text) => createHmac('sha256', secret).update(text).digest('hex');
+  const day = () => new Date(now()).toISOString().slice(0, 10);
+  const useKey = (who) => `relay:use:${day()}:${who}`;
+
+  /** A ticket for the member whose session `bearer` is. */
+  const issue = async (bearer) => {
+    if (!bearer) throw new RelayError(401, 'signIn');
+    const [address] = await store.many([['GET', `sess:${createHash('sha256').update(bearer).digest('hex')}`]]);
+    if (!address) throw new RelayError(401, 'signIn');
+    const [banned, used, usedByAll] = await store.many([['SISMEMBER', 'relay:banned', address], ['GET', useKey(address)], ['GET', useKey('all')]]);
+    if (Number(banned)) throw new RelayError(403, 'banned');
+    if (Number(used ?? 0) >= lim.memberDailyBytes) throw new RelayError(429, 'memberAllowance');
+    if (Number(usedByAll ?? 0) >= lim.dailyBytes) throw new RelayError(429, 'relayAllowance');
+    const expires = now() + lim.ticketMs;
+    const body = `${address}.${expires.toString(36)}`;
+    return { ticket: `${body}.${sign(body)}`, expires, usedBytes: Number(used ?? 0), dailyBytes: lim.memberDailyBytes };
+  };
+
+  /** The member a ticket was given to; refuses a forged or expired one. */
+  const memberOf = (ticket) => {
+    const [address, expires, mac] = ticket.split('.');
+    const good = Buffer.from(sign(`${address}.${expires}`));
+    const given = Buffer.from(String(mac ?? ''));
+    if (!address || given.length !== good.length || !timingSafeEqual(given, good)) throw new RelayError(401, 'ticket');
+    if (!(parseInt(expires, 36) > now())) throw new RelayError(401, 'ticketExpired');
+    return address;
+  };
+
+  /** Refuses a blocked torrent or member, and counts `bytes` against the day's allowances. */
+  const charge = async (address, hash, bytes) => {
+    const week = 7 * 86_400;
+    const [blocked, banned, used, usedByAll] = await store.many([
+      ['SISMEMBER', 'relay:blocked', hash],
+      ['SISMEMBER', 'relay:banned', address],
+      ['INCRBY', useKey(address), bytes],
+      ['INCRBY', useKey('all'), bytes],
+      ['EXPIRE', useKey(address), week],
+      ['EXPIRE', useKey('all'), week],
+    ]);
+    if (Number(blocked)) throw new RelayError(451, 'blocked');
+    if (Number(banned)) throw new RelayError(403, 'banned');
+    if (Number(used) > lim.memberDailyBytes) throw new RelayError(429, 'memberAllowance');
+    if (Number(usedByAll) > lim.dailyBytes) throw new RelayError(429, 'relayAllowance');
+  };
   /** Pieces in memory, oldest first: `{ store, index, bytes }`. */
   const held = [];
   let heldBytes = 0;
@@ -206,10 +273,11 @@ export function createRelay({ origins = [], limits = {}, makeClient = null } = {
 
   /**
    * Answers one request.
-   * @param {{method: string, path: string, range?: string, origin?: string}} req `path` is what follows /v1/relay/, decoded
+   * @param {{method: string, path: string, range?: string, origin?: string, bearer?: string}} req `path` is what
+   *   follows /v1/relay/, decoded; `bearer` the session a ticket is asked for
    * @returns {Promise<{status: number, headers: object, body: Buffer|string|null}>}
    */
-  return async function handle({ method, path, range = '', origin = '' }) {
+  return async function handle({ method, path, range = '', origin = '', bearer = '' }) {
     const allowed = origins.length === 0 || origins.includes(origin);
     const cors = {
       'Access-Control-Allow-Origin': origins.length === 0 ? '*' : allowed ? origin : origins[0],
@@ -219,27 +287,55 @@ export function createRelay({ origins = [], limits = {}, makeClient = null } = {
     };
     const json = (status, body, extra = {}) => ({ status, headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...extra }, body: JSON.stringify(body) });
     if (method === 'OPTIONS') {
-      return { status: 204, headers: { ...cors, 'Access-Control-Allow-Methods': 'GET', 'Access-Control-Allow-Headers': 'Range, Cache-Control, User-Agent', 'Access-Control-Max-Age': '86400' }, body: null };
+      return { status: 204, headers: { ...cors, 'Access-Control-Allow-Methods': 'GET, POST', 'Access-Control-Allow-Headers': 'Range, Cache-Control, User-Agent, Authorization', 'Access-Control-Max-Age': '86400' }, body: null };
     }
-    if (method !== 'GET') return json(405, { error: 'method' }, { Allow: 'GET' });
     // A page of another site: its browser would refuse the answer anyway.
     if (origin && !allowed) return json(403, { error: 'origin' });
-    if (path === 'health') return json(200, { ok: true, torrents: open.size, heldBytes });
+    if (method === 'POST' && path === 'ticket' && members) {
+      try {
+        return json(200, await issue(bearer));
+      } catch (err) {
+        if (err instanceof RelayError) return json(err.status, { error: err.code });
+        console.error(`[relay] ticket: ${err?.stack ?? err}`);
+        return json(500, { error: 'internal' });
+      }
+    }
+    // Open to anyone (this computer only): a ticket that says so, so the tab asks the same way.
+    if (method === 'POST' && path === 'ticket') return json(200, { ticket: 'open', expires: now() + lim.ticketMs });
+    if (method !== 'GET') return json(405, { error: 'method' }, { Allow: 'GET' });
+    if (path === 'health') return json(200, { ok: true, members, torrents: open.size, heldBytes });
 
+    let address = null;
+    if (members) {
+      // The first part of the path is the member's ticket.
+      const cut = path.indexOf('/');
+      try {
+        address = memberOf(cut < 0 ? '' : path.slice(0, cut));
+      } catch (err) {
+        return json(err.status ?? 401, { error: err.code ?? 'ticket' });
+      }
+      path = path.slice(cut + 1);
+    } else if (path.startsWith('open/')) {
+      path = path.slice(5);
+    }
     const slash = path.indexOf('/');
     const head = (slash < 0 ? path : path.slice(0, slash)).toLowerCase();
     let entry = null;
     try {
       if (slash < 0 && head.endsWith('.torrent') && HASH.test(head.slice(0, 40)) && head.length === 48) {
+        if (members) await charge(address, head.slice(0, 40), 0);
         entry = torrentOf(head.slice(0, 40));
         entry.busy += 1;
         const torrent = await entry.ready;
-        // The details of a torrent never change: the next tab gets them without waiting.
-        return { status: 200, headers: { ...cors, 'Content-Type': 'application/x-bittorrent', 'Cache-Control': 'public, max-age=3600, s-maxage=86400' }, body: Buffer.from(torrent.torrentFile) };
+        return { status: 200, headers: { ...cors, 'Content-Type': 'application/x-bittorrent', 'Cache-Control': 'no-store' }, body: Buffer.from(torrent.torrentFile) };
       }
       if (slash !== 40 || !HASH.test(head)) return json(404, { error: 'unknownPath' });
       const m = /^bytes=(\d+)-(\d+)$/.exec(range.trim());
       if (!m) return json(416, { error: 'rangeRequired' });
+      const asked = Number(m[2]) - Number(m[1]) + 1;
+      if (!(asked > 0) || asked > lim.rangeBytes) return json(416, { error: 'range' });
+      // Counted before the swarm is asked: a refused member costs the relay nothing.
+      if (members) await charge(address, head, asked);
       entry = torrentOf(head);
       entry.busy += 1;
       const torrent = await entry.ready;

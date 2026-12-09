@@ -121,8 +121,6 @@ export async function createCore({ send, version = '0', base }) {
   await Promise.all([engine.start(), server.listen()]);
   // What WebRTC peers have, and the relay for what they do not.
   const reach = new Reach({ trackers: WEB_TRACKERS });
-  const relay = new Relay({ address: relayAddress(), reach });
-  relay.watch(engine);
   watchReach(engine);
 
   search.setSink((searchId, progress) => send('search-progress', { searchId, progress }));
@@ -148,6 +146,9 @@ export async function createCore({ send, version = '0', base }) {
     sign: async (bytes) => (await provider().signMessage(bytes, 'utf8')).signature,
   };
   const social = new Social({ store: new JsonStore(`${DATA_DIR}/account.json`, () => ({})), serviceOf: () => settings.settings.community.service, wallet });
+  // The relay, for what WebRTC peers do not have; it serves members.
+  const relay = new Relay({ address: relayAddress(), reach, social });
+  relay.watch(engine);
   // Without the relay a tab plays only what WebRTC peers have, and the community's lists
   // carry nothing else.
   onlyPlayable(social, reach, { everything: () => relay.available() });

@@ -12,7 +12,11 @@
 //             knows how to use: it asks piece by piece and checks each against the torrent's
 //             hashes, so the relay is trusted for nothing
 //
-// and only when needed: a torrent that WebRTC peers are sharing plays from them, and what this
+// The relay serves members of Torflix Social: the tab shows it the member's session once and
+// gets a ticket, which goes in the addresses it asks afterwards. Each member has a daily
+// allowance there.
+//
+// It is used only when needed: a torrent that WebRTC peers are sharing plays from them, and what this
 // tab has, it shares with other tabs, so the relay carries less the more people watch.
 
 const DEFAULT_RELAY = 'https://torflix-relay.vercel.app/v1/relay';
@@ -39,19 +43,49 @@ export class Relay {
    * @param {object} opts
    * @param {string} opts.address where the relay answers; empty for none
    * @param {{playable: (hashes: string[]) => Promise<Set<string>>}} opts.reach what WebRTC peers have
+   * @param {{account: object|null, signIn: () => Promise<any>}} opts.social the member's account
    * @param {typeof fetch} [opts.fetchImpl]
    */
-  constructor({ address, reach, fetchImpl = (...a) => fetch(...a), now = Date.now }) {
+  constructor({ address, reach, social = null, fetchImpl = (...a) => fetch(...a), now = Date.now }) {
     this.address = address;
+    this.social = social;
+    /** `{ ticket, expires, address }` of the member it was given to. */
+    this.pass = null;
     this.reach = reach;
     this.fetch = fetchImpl;
     this.now = now;
     this.health = { at: -Infinity, ok: false };
   }
 
-  /** Whether the relay answers now; asked at most once a minute. */
+  /**
+   * The member's ticket, asked for once and kept until shortly before it runs out; null with
+   * no account, or when the relay refuses (the day's allowance is used up, for one).
+   */
+  async ticket() {
+    const account = this.social?.account ?? null;
+    if (!this.address || !account) return null;
+    if (this.pass && this.pass.address === account.address && this.pass.expires - this.now() > 10 * 60_000) return this.pass.ticket;
+    this.pass = null;
+    try {
+      // A session that ran out is renewed once.
+      for (const renew of [false, true]) {
+        if (renew || !account.token) await this.social.signIn();
+        const res = await this.fetch(`${this.address}/ticket`, { method: 'POST', headers: { Authorization: `Bearer ${account.token}` }, signal: AbortSignal.timeout(10_000) });
+        if (res.status === 401 && !renew) continue;
+        if (!res.ok) return null;
+        const { ticket, expires } = await res.json();
+        this.pass = { ticket, expires, address: account.address };
+        return ticket;
+      }
+    } catch {
+      // not answering
+    }
+    return null;
+  }
+
+  /** Whether the relay answers now and this member may use it; asked at most once a minute. */
   async available() {
-    if (!this.address) return false;
+    if (!this.address || !this.social?.account) return false;
     if (this.now() - this.health.at < HEALTH_KEEP_MS) return this.health.ok;
     let ok = false;
     try {
@@ -67,7 +101,9 @@ export class Relay {
   /** A torrent's .torrent file from the relay, or null. */
   async details(infoHash) {
     try {
-      const res = await this.fetch(`${this.address}/${infoHash}.torrent`, { signal: AbortSignal.timeout(DETAILS_TIMEOUT_MS) });
+      const ticket = await this.ticket();
+      if (!ticket) return null;
+      const res = await this.fetch(`${this.address}/${ticket}/${infoHash}.torrent`, { signal: AbortSignal.timeout(DETAILS_TIMEOUT_MS) });
       return res.ok ? new Uint8Array(await res.arrayBuffer()) : null;
     } catch {
       return null;
@@ -85,6 +121,8 @@ export class Relay {
       if (!entry.metadataKnown) {
         // Keeps the "nobody in reach" notice (patience.js) back while the relay is asked.
         entry.relayPending = true;
+        // Without an account the notice says how to get the relay.
+        entry.relayNeedsAccount = !this.social?.account;
         setTimeout(async () => {
           try {
             if (entry.metadataKnown || torrent.destroyed) return;
@@ -100,11 +138,13 @@ export class Relay {
       }
 
       let seeded = false;
-      const seed = () => {
-        if (seeded || torrent.destroyed) return;
+      const seed = async () => {
+        if (seeded) return;
         seeded = true;
+        const ticket = await this.ticket();
+        if (!ticket || torrent.destroyed) return;
         entry.relayed = true;
-        torrent.addWebSeed(`${this.address}/${hash}/`);
+        torrent.addWebSeed(`${this.address}/${ticket}/${hash}/`);
       };
       const start = async () => {
         // Nobody in reach has a whole copy: the relay from the start.

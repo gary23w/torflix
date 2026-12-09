@@ -2,7 +2,8 @@
 //
 // The Torflix relay (relay/):
 //
-//   node tools/relay.mjs --serve    runs it on this computer (port 8790, or PORT)
+//   node tools/relay.mjs --serve    runs it on this computer (port 8790, or PORT), open to
+//                                   anyone on it: no accounts, no allowances
 //   node tools/relay.mjs --deploy   deploys it to Vercel (project torflix-relay), in production
 //
 // To try the web app against the local one, in the page's console:
@@ -26,7 +27,7 @@ if (process.argv.includes('--serve')) {
       const started = Date.now();
       const { pathname } = new URL(req.url, 'http://x');
       if (!pathname.startsWith('/v1/relay/')) return res.writeHead(404).end();
-      const out = await handle({ method: req.method, path: decodeURIComponent(pathname.slice('/v1/relay/'.length)), range: req.headers.range ?? '', origin: req.headers.origin ?? '' });
+      const out = await handle({ method: req.method, path: decodeURIComponent(pathname.slice('/v1/relay/'.length)), range: req.headers.range ?? '', origin: req.headers.origin ?? '', bearer: /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '' });
       res.writeHead(out.status, out.headers).end(out.body ?? undefined);
       console.log(`[relay] ${out.status} ${req.method} ${req.url.slice(0, 80)} ${req.headers.range ?? ''} ${Date.now() - started} ms`);
     })

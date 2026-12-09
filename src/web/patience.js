@@ -23,6 +23,7 @@ const NOBODY_MS = 8000;
 const SILENCE_MS = 20_000;
 /** Peers on the trackers, none of whose offers were answered. */
 const UNANSWERED_MS = 35_000;
+const NEEDS_ACCOUNT = 'Nobody a browser can reach is sharing this copy right now. Members of Torflix Social play it through the Torflix relay: create a free account under Social, then try again.';
 const NOBODY = 'Nobody is sharing this copy right now, or the Torflix relay could not reach them. Torflix on a computer or a TV reaches far more of the swarm.';
 
 /**
@@ -76,7 +77,7 @@ export function watchReach(engine) {
       };
       if (!givesUp(reach)) return;
       clearInterval(timer);
-      entry.timeoutMessage = NOBODY;
+      entry.timeoutMessage = entry.relayNeedsAccount ? NEEDS_ACCOUNT : NOBODY;
       entry.deadline(0);
     }, TICK_MS);
   });
