@@ -24,6 +24,8 @@ import { Downloads } from './downloads.js';
 import { Cache, legacyCacheHashes, managedCacheDir, verifyDownloadFolder } from './cache.js';
 import { MediaTools } from './media-tools.js';
 import { ShareServer } from './share.js';
+import { Social } from './social.js';
+import { JsonStore } from './store.js';
 
 async function openDownloadStorage(dataDir, savedDir, { recoverFolder, desktop, chosenFolder, requireRegisteredCache }) {
   let downloadDir = savedDir;
@@ -80,8 +82,10 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   const library = new Library(dataDir);
   // Saved metadata makes reopening independent of peers. Disk pieces are checked on reopen.
   const resume = new ResumeStore(path.join(dataDir, 'resume'));
-  // Keep the desktop and Raspberry Pi connected to the browser's WebRTC peers.
-  const webrtc = platform !== 'android-tv';
+  // On a computer the engine also meets peers over WebRTC, through WebSocket trackers: that is
+  // how Torflix in a browser tab (src/web), which can reach no ordinary peer, gets what this
+  // one has. The TV and Raspberry Pi bundles have no WebRTC (tools/android/webrtc-stub.js).
+  const webrtc = platform !== 'android-tv' && platform !== 'raspberry-pi';
   const engine = new Engine({ downloadDir: cacheDir, legacyDir: downloadDir, legacyHashes, settings, resume,
     webrtc, trackers: webrtc ? [...EXTRA_TRACKERS, ...WEB_TRACKERS] : EXTRA_TRACKERS });
   const server = new StreamServer();
@@ -111,6 +115,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   const downloads = new Downloads({ engine, library, streams, settings });
   const titles = new Titles({ browse, metadata, search, library });
   const cache = new Cache({ managedDir: cacheDir, engine, library, settings });
+  const social = new Social({ store: new JsonStore(path.join(dataDir, 'account.json'), () => ({})), serviceOf: () => settings.settings.community.service });
   const share = new ShareServer({ dataDir, settings, library, browse, titles, streams, version, ...shareOpts });
   await Promise.all([engine.start(), server.listen()]);
   // Sharing to TVs starts in the background; Settings turns it on and off.
@@ -135,7 +140,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   });
   share.on('status', () => share.status().then((status) => send('share-status', status)));
 
-  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, dataDir, downloadDir, browse, titles, metadata, media, share };
+  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, dataDir, downloadDir, browse, titles, metadata, media, share, social };
 
   ctx.verifyDownloadFolder = (folder) => verifyDownloadFolder(dataDir, folder);
   ctx.startBackground = () => {

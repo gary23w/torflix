@@ -6,7 +6,8 @@
 // browser cannot do is replaced or left out:
 //
 //   peers      WebRTC only, met through WebSocket trackers (a page opens no TCP or UDP socket),
-//              plus a torrent's web seeds. Most of an ordinary swarm is out of reach.
+//              plus a torrent's web seeds. The rest of an ordinary swarm is reached through
+//              the Torflix relay (relay.js), which fetches what no peer in reach has.
 //   video      served to the player by a service worker (stream-server.js), not a local port
 //   documents  in localStorage (shims/store.js), pieces in the browser's private file system
 //   indexes    asked through the Torflix metadata service, since they do not answer pages
@@ -25,9 +26,13 @@ import { Browse } from '../main/browse.js';
 import { Titles } from '../main/titles.js';
 import { Downloads } from '../main/downloads.js';
 import { MediaTools } from './media-tools.js';
+import { Social } from '../main/social.js';
+import { JsonStore } from './shims/store.js';
 import { StreamServer } from './stream-server.js';
 import { indexFetch } from './index-fetch.js';
 import { watchReach } from './patience.js';
+import { Reach, onlyPlayable } from './reach.js';
+import { Relay, relayAddress } from './relay.js';
 import { WEB_TRACKERS } from '../shared/web-trackers.js';
 
 /** Where the documents are named after; nothing is on a disk. */
@@ -114,6 +119,10 @@ export async function createCore({ send, version = '0', base }) {
   const cache = new WebCache({ settings });
 
   await Promise.all([engine.start(), server.listen()]);
+  // What WebRTC peers have, and the relay for what they do not.
+  const reach = new Reach({ trackers: WEB_TRACKERS });
+  const relay = new Relay({ address: relayAddress(), reach });
+  relay.watch(engine);
   watchReach(engine);
 
   search.setSink((searchId, progress) => send('search-progress', { searchId, progress }));
@@ -130,7 +139,19 @@ export async function createCore({ send, version = '0', base }) {
   engine.on('removed', (entry) => streams.stopEntry(entry));
   settings.on('change', () => send('settings-changed', settings.view()));
 
-  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, downloadDir: null, browse, titles, metadata, media, share: noShare };
+  // The member's account: a key made here, or the browser's wallet extension (Phantom and
+  // others put a provider on the page), which then signs the sign-in itself.
+  const provider = () => globalThis.phantom?.solana ?? globalThis.solana ?? null;
+  const wallet = {
+    available: () => typeof provider()?.signMessage === 'function',
+    connect: async () => (await provider().connect()).publicKey.toString(),
+    sign: async (bytes) => (await provider().signMessage(bytes, 'utf8')).signature,
+  };
+  const social = new Social({ store: new JsonStore(`${DATA_DIR}/account.json`, () => ({})), serviceOf: () => settings.settings.community.service, wallet });
+  // Without the relay a tab plays only what WebRTC peers have, and the community's lists
+  // carry nothing else.
+  onlyPlayable(social, reach, { everything: () => relay.available() });
+  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, downloadDir: null, browse, titles, metadata, media, share: noShare, social };
   ctx.startBackground = () => downloads.start();
   return ctx;
 }

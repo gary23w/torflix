@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//
+// The Torflix relay: what lets a browser tab play a torrent no WebRTC peer has.
+//
+// A page cannot open the TCP and UDP connections an ordinary swarm uses. This service can: it
+// joins the swarm as a client and answers the tab over HTTPS,
+//
+//   GET /v1/relay/<info hash>.torrent          the torrent's details (its .torrent file)
+//   GET /v1/relay/<info hash>/<file path>      bytes of one of its files; a Range is required
+//   GET /v1/relay/health
+//
+// which is the shape of a torrent's "web seed", so the tab's own engine uses it as one more
+// source: it asks piece by piece, checks every piece against the torrent's hashes, and shares
+// what it has with other tabs over WebRTC, so the relay carries less as more people watch.
+//
+// Nothing is kept: pieces sit in memory, the oldest dropped past a limit, and a torrent
+// nobody has asked about for a few minutes is closed.
+
+import WebTorrent from 'webtorrent';
+
+/** Ordinary trackers the relay asks, as Torflix on a computer does. */
+const TRACKERS = [
+  'udp://tracker.opentrackr.org:1337/announce',
+  'udp://open.demonii.com:1337/announce',
+  'udp://open.stealth.si:80/announce',
+  'udp://tracker.torrent.eu.org:451/announce',
+  'udp://exodus.desync.com:6969/announce',
+  'http://tracker.opentrackr.org:1337/announce',
+  'https://tracker.tamersunion.org:443/announce',
+];
+
+const MIB = 1024 * 1024;
+const LIMITS = {
+  /** Pieces held in memory, all torrents together. */
+  heldBytes: 256 * MIB,
+  /** Torrents open at once. */
+  torrents: 6,
+  /** The most one request may ask for (a tab asks a piece at a time). */
+  rangeBytes: 32 * MIB,
+  /** How long a torrent nobody asks about stays open. */
+  idleMs: 3 * 60_000,
+  detailsMs: 40_000,
+  piecesMs: 50_000,
+};
+
+const HASH = /^[0-9a-f]{40}$/;
+
+class RelayError extends Error {
+  constructor(status, code) {
+    super(code);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/**
+ * @param {object} [opts]
+ * @param {string[]} [opts.origins] pages that may ask (their origins); empty for any
+ * @param {object} [opts.limits] overrides of LIMITS
+ * @param {() => object} [opts.makeClient] the torrent client, for tests
+ */
+export function createRelay({ origins = [], limits = {}, makeClient = null } = {}) {
+  const lim = { ...LIMITS, ...limits };
+  /** Pieces in memory, oldest first: `{ store, index, bytes }`. */
+  const held = [];
+  let heldBytes = 0;
+  /** Info hash -> `{ torrent, ready, usedAt, busy }`. */
+  const open = new Map();
+  let client = null;
+
+  /** A torrent's pieces, in memory; past the limit the oldest go and are fetched again if asked for. */
+  class Store {
+    constructor(chunkLength, storeOpts) {
+      this.torrent = storeOpts.torrent;
+      this.pieces = new Map();
+    }
+
+    put(index, buf, cb = () => {}) {
+      if (!this.pieces.has(index)) {
+        held.push({ store: this, index, bytes: buf.length });
+        heldBytes += buf.length;
+      }
+      this.pieces.set(index, buf);
+      while (heldBytes > lim.heldBytes && held.length > 1) {
+        const old = held.shift();
+        heldBytes -= old.bytes;
+        if (old.store.pieces.delete(old.index)) old.store.torrent._markUnverified?.(old.index);
+      }
+      queueMicrotask(() => cb(null));
+    }
+
+    get(index, getOpts, cb) {
+      if (typeof getOpts === 'function') [cb, getOpts] = [getOpts, null];
+      const buf = this.pieces.get(index);
+      queueMicrotask(() => {
+        if (!buf) return cb(new Error('The piece is no longer held.'));
+        const offset = getOpts?.offset ?? 0;
+        cb(null, buf.subarray(offset, offset + (getOpts?.length ?? buf.length - offset)));
+      });
+    }
+
+    #drop() {
+      for (let i = held.length - 1; i >= 0; i--) {
+        if (held[i].store !== this) continue;
+        heldBytes -= held[i].bytes;
+        held.splice(i, 1);
+      }
+      this.pieces.clear();
+    }
+
+    close(cb = () => {}) {
+      this.#drop();
+      queueMicrotask(() => cb(null));
+    }
+
+    destroy(cb = () => {}) {
+      this.close(cb);
+    }
+  }
+
+  const theClient = () => {
+    client ??= makeClient ? makeClient() : new WebTorrent({ utp: false, lsd: false, natUpnp: false, natPmp: false, webSeeds: false, tracker: { wrtc: false } });
+    client.on?.('error', (err) => console.error(`[relay] client: ${err?.message ?? err}`));
+    return client;
+  };
+
+  const close = (hash) => {
+    const entry = open.get(hash);
+    if (!entry) return;
+    open.delete(hash);
+    try {
+      entry.torrent.destroy({ destroyStore: true });
+    } catch {
+      // gone already
+    }
+  };
+
+  /** Closes what nobody asks about any more, and the least recently used past the limit. */
+  const sweep = () => {
+    const now = Date.now();
+    const idle = [...open].filter(([, e]) => e.busy === 0).sort((a, b) => a[1].usedAt - b[1].usedAt);
+    for (const [hash, e] of idle) if (now - e.usedAt > lim.idleMs) close(hash);
+    for (const [hash] of idle) if (open.size >= lim.torrents) close(hash);
+  };
+
+  /** The torrent, once its details are known. */
+  const torrentOf = (hash) => {
+    let entry = open.get(hash);
+    if (!entry) {
+      sweep();
+      if (open.size >= lim.torrents) throw new RelayError(503, 'busy');
+      const torrent = theClient().add(`magnet:?xt=urn:btih:${hash}`, { announce: TRACKERS, store: Store, storeCacheSlots: 0, deselect: true, strategy: 'sequential' });
+      entry = { torrent, usedAt: Date.now(), busy: 0, ready: null };
+      entry.ready = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new RelayError(504, 'noDetails')), lim.detailsMs);
+        const done = (fn, v) => (clearTimeout(timer), fn(v));
+        if (torrent.metadata) return done(resolve, torrent);
+        torrent.once('metadata', () => done(resolve, torrent));
+        torrent.once('error', (err) => done(reject, new RelayError(502, err?.message ?? 'torrent')));
+      });
+      entry.ready.catch(() => close(hash));
+      open.set(hash, entry);
+    }
+    entry.usedAt = Date.now();
+    return entry;
+  };
+
+  /** Bytes `start`..`end` (inclusive, counted over the whole torrent), fetched from the swarm if not held. */
+  const read = async (torrent, start, end) => {
+    const first = Math.floor(start / torrent.pieceLength);
+    const last = Math.floor(end / torrent.pieceLength);
+    const missing = () => {
+      for (let i = first; i <= last; i++) if (!torrent.bitfield.get(i)) return true;
+      return false;
+    };
+    if (missing()) {
+      torrent.select(first, last, 5);
+      torrent.critical(first, last);
+      const until = Date.now() + lim.piecesMs;
+      try {
+        while (missing()) {
+          if (torrent.destroyed) throw new RelayError(503, 'closed');
+          if (Date.now() > until) throw new RelayError(504, torrent.numPeers === 0 ? 'noPeers' : 'slow');
+          await new Promise((r) => setTimeout(r, 50));
+        }
+      } finally {
+        if (!torrent.destroyed) torrent.deselect(first, last);
+      }
+    }
+    const parts = [];
+    for (let i = first; i <= last; i++) {
+      const from = i === first ? start - i * torrent.pieceLength : 0;
+      const to = i === last ? end - i * torrent.pieceLength + 1 : torrent.pieceLength;
+      parts.push(
+        await new Promise((resolve, reject) => torrent.store.get(i, { offset: from, length: to - from }, (err, buf) => (err ? reject(new RelayError(503, 'dropped')) : resolve(buf)))),
+      );
+    }
+    return Buffer.concat(parts);
+  };
+
+  const fileOf = (torrent, filePath) => {
+    if (torrent.files.length === 1 && !filePath) return torrent.files[0];
+    const wanted = filePath.replace(/\\/g, '/').replace(/^\/+/, '');
+    return torrent.files.find((f) => f.path.replace(/\\/g, '/') === wanted) ?? (torrent.files.length === 1 ? torrent.files[0] : null);
+  };
+
+  /**
+   * Answers one request.
+   * @param {{method: string, path: string, range?: string, origin?: string}} req `path` is what follows /v1/relay/, decoded
+   * @returns {Promise<{status: number, headers: object, body: Buffer|string|null}>}
+   */
+  return async function handle({ method, path, range = '', origin = '' }) {
+    const allowed = origins.length === 0 || origins.includes(origin);
+    const cors = {
+      'Access-Control-Allow-Origin': origins.length === 0 ? '*' : allowed ? origin : origins[0],
+      Vary: 'Origin',
+      'Access-Control-Expose-Headers': 'Content-Range, Content-Length',
+      'X-Content-Type-Options': 'nosniff',
+    };
+    const json = (status, body, extra = {}) => ({ status, headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...extra }, body: JSON.stringify(body) });
+    if (method === 'OPTIONS') {
+      return { status: 204, headers: { ...cors, 'Access-Control-Allow-Methods': 'GET', 'Access-Control-Allow-Headers': 'Range, Cache-Control, User-Agent', 'Access-Control-Max-Age': '86400' }, body: null };
+    }
+    if (method !== 'GET') return json(405, { error: 'method' }, { Allow: 'GET' });
+    // A page of another site: its browser would refuse the answer anyway.
+    if (origin && !allowed) return json(403, { error: 'origin' });
+    if (path === 'health') return json(200, { ok: true, torrents: open.size, heldBytes });
+
+    const slash = path.indexOf('/');
+    const head = (slash < 0 ? path : path.slice(0, slash)).toLowerCase();
+    let entry = null;
+    try {
+      if (slash < 0 && head.endsWith('.torrent') && HASH.test(head.slice(0, 40)) && head.length === 48) {
+        entry = torrentOf(head.slice(0, 40));
+        entry.busy += 1;
+        const torrent = await entry.ready;
+        // The details of a torrent never change: the next tab gets them without waiting.
+        return { status: 200, headers: { ...cors, 'Content-Type': 'application/x-bittorrent', 'Cache-Control': 'public, max-age=3600, s-maxage=86400' }, body: Buffer.from(torrent.torrentFile) };
+      }
+      if (slash !== 40 || !HASH.test(head)) return json(404, { error: 'unknownPath' });
+      const m = /^bytes=(\d+)-(\d+)$/.exec(range.trim());
+      if (!m) return json(416, { error: 'rangeRequired' });
+      entry = torrentOf(head);
+      entry.busy += 1;
+      const torrent = await entry.ready;
+      const file = fileOf(torrent, path.slice(slash + 1));
+      if (!file) return json(404, { error: 'noSuchFile' });
+      const start = Number(m[1]);
+      const end = Math.min(Number(m[2]), file.length - 1);
+      if (!(start <= end) || end - start + 1 > lim.rangeBytes) return json(416, { error: 'range' }, { 'Content-Range': `bytes */${file.length}` });
+      const body = await read(torrent, file.offset + start, file.offset + end);
+      return { status: 206, headers: { ...cors, 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${file.length}` }, body };
+    } catch (err) {
+      if (err instanceof RelayError) return json(err.status, { error: err.code });
+      console.error(`[relay] ${path}: ${err?.stack ?? err}`);
+      return json(500, { error: 'internal' });
+    } finally {
+      if (entry) {
+        entry.busy -= 1;
+        entry.usedAt = Date.now();
+      }
+    }
+  };
+}

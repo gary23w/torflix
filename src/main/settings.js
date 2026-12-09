@@ -70,6 +70,11 @@ export function defaultSettings() {
       // The Torflix metadata service (meta/); empty asks Wikipedia, Wikidata and TVmaze directly.
       metaService: 'https://torflix-meta.vercel.app',
     },
+    community: {
+      // The Torflix community service (social/); empty turns Community off. Nothing is asked
+      // of it until the member makes an account.
+      service: 'https://torflix-social.vercel.app',
+    },
     advanced: {
       debugOverlay: true,
       // Folder with ffmpeg and ffprobe (or its bin folder); null looks on PATH.
@@ -147,6 +152,9 @@ export function problems(s) {
   if (!(typeof s.browse.region === 'string' && /^[A-Z]{2}$/.test(s.browse.region))) push('browse.region', 'Use a two-letter country code, for example US or GB.');
   if (!(typeof s.browse.metaService === 'string' && (s.browse.metaService === '' || /^(https:\/\/[a-z0-9.-]+|http:\/\/127\.0\.0\.1)(:\d{1,5})?(\/[\w.\-/]*)?$/i.test(s.browse.metaService)) && s.browse.metaService.length <= 200)) {
     push('browse.metaService', 'Enter the address of a Torflix metadata service (https://…), or leave it empty.');
+  }
+  if (!(typeof s.community.service === 'string' && (s.community.service === '' || /^(https:\/\/[a-z0-9.-]+|http:\/\/127\.0\.0\.1)(:\d{1,5})?(\/[\w.\-/]*)?$/i.test(s.community.service)) && s.community.service.length <= 200)) {
+    push('community.service', 'Enter the address of a Torflix community service (https://…), or leave it empty.');
   }
   if (!isBool(s.advanced.debugOverlay)) push('advanced.debugOverlay', 'On or off.');
   if (s.advanced.ffmpegDir !== null) {
