@@ -255,6 +255,12 @@ const player = new Player(stage, {
     if (!settings().community?.service) return;
     bar.append(h('button.btn.secondary.small.discussion-toggle', { type: 'button', title: 'Reviews and comments from Torflix Social', onclick: () => toggleDiscussion() }, 'Discussion'));
   },
+  onUnplayable: (info) => {
+    const p = state.playing;
+    if (!p || p.info.streamId !== info.streamId) return false;
+    const item = state.queue.items.find((i) => i.id === p.itemId);
+    return item ? switchCopy(item, 'this player cannot decode it', state.queue, { undecodable: true }) : false;
+  },
   onNoData: (info) => {
     const p = state.playing;
     if (!p || p.info.streamId !== info.streamId) return;
@@ -536,19 +542,27 @@ const shortName = (name) => (name.length > 60 ? `${name.slice(0, 57)}…` : name
  * The copy playing sent nothing in time: the next copy of the same film or episode that Browse
  * or a search knows about plays instead, in its place in the queue. A toast says so and offers
  * to go back; after a few copies, or with none left, the current one keeps trying.
+ *
+ * `undecodable`: the copy arrived but the player cannot decode it (HEVC in a browser, say).
+ * Then the next copy is the best one in a format the player takes, and with none the player
+ * says why it stopped. Returns whether another copy was started.
  */
-function switchCopy(item, why, intended = state.queue) {
+function switchCopy(item, why, intended = state.queue, { undecodable = false } = {}) {
   const run = copyRun;
-  if (run.keep || !settings().playback.switchDeadCopies) return;
+  if (run.keep || !settings().playback.switchDeadCopies) return false;
   const name = item.torrentName ?? item.title;
   if (item.infoHash) run.tried.add(item.infoHash.toLowerCase());
-  const next = run.switches < MAX_SWITCHES ? otherCopies(name, [...browseView.knownTorrents(), ...titleView.knownTorrents(), ...searchView.knownResults()], run.tried)[0] : null;
+  const others = run.switches < MAX_SWITCHES ? otherCopies(name, [...browseView.knownTorrents(), ...titleView.knownTorrents(), ...searchView.knownResults()], run.tried) : [];
+  // After a file that could not be decoded, only a copy that should decode is worth starting.
+  const decodes = (c) => c.quality.playable === 'plays' || (c.quality.playable === 'likely' && !/(x|h[ .]?)265|hevc/i.test(c.title));
+  const next = undecodable ? (others.find((c) => c.quality.playable === 'plays') ?? others.find(decodes) ?? null) : (others[0] ?? null);
   if (!next) {
+    if (undecodable) return false;
     if (!run.toldNone) {
       run.toldNone = true;
       toast(run.switches > 0 ? `No copy has sent anything yet; still trying “${shortName(name)}”.` : `“${shortName(name)}” has sent nothing yet (${why}), and no other copy of it is known. Still trying.`, { ms: 8000 });
     }
-    return;
+    return false;
   }
   run.switches += 1;
   run.tried.add(next.infoHash.toLowerCase());
@@ -570,7 +584,7 @@ function switchCopy(item, why, intended = state.queue) {
   // Only the dead copy stops: a video still playing while it was opening keeps playing.
   if (state.playing?.itemId === item.id) stopPlayback();
   saveQueue(queue);
-  toast(`“${shortName(name)}” sent nothing in ${NO_DATA_MS / 1000} seconds (${why}), so another copy is playing: “${shortName(next.title)}”.`, {
+  toast(undecodable ? `This player cannot decode “${shortName(name)}”, so another copy is playing: “${shortName(next.title)}”.` : `“${shortName(name)}” sent nothing in ${NO_DATA_MS / 1000} seconds (${why}), so another copy is playing: “${shortName(next.title)}”.`, {
     ms: 12_000,
     action: 'Undo',
     onAction: () => {
@@ -585,6 +599,7 @@ function switchCopy(item, why, intended = state.queue) {
     },
   });
   playItem(replacement, queue, { switching: true });
+  return true;
 }
 
 function playNext() {

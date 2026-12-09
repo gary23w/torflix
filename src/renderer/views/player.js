@@ -31,7 +31,9 @@ const MAX_NATIVE_SUBTITLES = 4;
 const rateLabel = (r) => `${r}×`;
 
 export class Player {
-  constructor(stage, { api, settings, onEnded, onNext, onPrev, onToggleQueue, onError, nextItem, onNoData = null, native = null, onLeave = null, onTop = null }) {
+  constructor(stage, { api, settings, onEnded, onNext, onPrev, onToggleQueue, onError, nextItem, onNoData = null, native = null, onLeave = null, onTop = null, onUnplayable = null }) {
+    /** The file is one this player cannot decode; true when the app plays another copy instead. */
+    this.onUnplayable = onUnplayable;
     /** Adds the app's own buttons to the bar over the video (`(bar, info) => void`). */
     this.onTop = onTop;
     /** The TV's own player (Android TV), or null for the `<video>` here. */
@@ -688,6 +690,8 @@ export class Player {
       this.stalled = false;
       return this.renderCenter();
     }
+    // A file this player cannot decode: the app may know a copy it can.
+    if ((code === 4 || code === 3) && this.onUnplayable?.(info) === true) return;
     const msg =
       code === 4
         ? 'The built-in player cannot play this file: its container or codec is not supported. Try a release marked “plays in built-in player” (MP4 or WebM with H.264/VP9/AV1 and AAC/Opus audio).'
