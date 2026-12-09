@@ -70,6 +70,7 @@ const commands = [
   'clearCache',
   'openDownloadDir',
   'openLink',
+  'social',
   'previewFile',
 ];
 

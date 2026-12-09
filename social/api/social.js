@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//
+// Torflix's community service on Vercel: one function in front of
+// src/shared/social/service.js (copied to ../lib by tools/social.mjs), with a Redis database
+// (Upstash, over HTTPS) behind it. Answers are never cached: every one is a member's own view.
+//
+// Environment: the Redis REST address and token, under the names Vercel's Upstash integration
+// gives them (KV_REST_API_URL, KV_REST_API_TOKEN) or Upstash's own (UPSTASH_REDIS_REST_URL,
+// UPSTASH_REDIS_REST_TOKEN); SOCIAL_ADMIN_TOKEN, the moderator's token, if there is to be one.
+
+import { createSocial } from '../lib/shared/social/service.js';
+import { UpstashStore } from '../lib/shared/social/store.js';
+
+const MAX_BODY = 8 * 1024;
+const url = process.env.KV_REST_API_URL ?? process.env.UPSTASH_REDIS_REST_URL;
+const token = process.env.KV_REST_API_TOKEN ?? process.env.UPSTASH_REDIS_REST_TOKEN;
+const handle = url && token ? createSocial({ store: new UpstashStore({ url, token }), adminToken: process.env.SOCIAL_ADMIN_TOKEN || null }) : null;
+
+export default async function handler(req, res) {
+  // The web app is a page of another site; sessions are tokens it sends, not cookies.
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.method === 'OPTIONS') {
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    res.setHeader('Access-Control-Max-Age', '86400');
+    res.status(204).end();
+    return;
+  }
+  const path = `/${Array.isArray(req.query.path) ? req.query.path.join('/') : String(req.query.path ?? '')}`;
+  if (path === '/health') return res.status(200).json({ service: 'torflix-social', ready: Boolean(handle) });
+  if (!handle) return res.status(503).json({ error: 'noDatabase', message: 'The community service has no database yet.' });
+  const body = req.body && typeof req.body === 'object' ? req.body : null;
+  if (body && JSON.stringify(body).length > MAX_BODY) return res.status(413).json({ error: 'tooLarge', message: 'That is too much text.' });
+  const query = new URLSearchParams();
+  for (const [k, v] of Object.entries(req.query)) if (k !== 'path' && typeof v === 'string') query.set(k, v);
+  const bearer = /^Bearer (\S{1,200})$/.exec(req.headers.authorization ?? '')?.[1] ?? null;
+  try {
+    const out = await handle({ method: req.method, path, query, body, token: bearer });
+    res.status(out.status).json(out.body);
+  } catch (err) {
+    console.error(`[social] ${req.method} ${path}: ${err?.message ?? err}`);
+    res.status(500).json({ error: 'internal', message: 'The community service failed. Try again.' });
+  }
+}

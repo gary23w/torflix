@@ -65,6 +65,7 @@
     'clearCache',
     'openDownloadDir',
     'openLink',
+    'social',
     'previewFile',
   ];
 
