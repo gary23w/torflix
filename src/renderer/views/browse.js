@@ -231,7 +231,7 @@ export class BrowseView {
   async loadContinue() {
     if (!this.enabled) return;
     const request = ++this.continueRequest;
-    const list = continueWatching(await this.api.libraryItems().catch(() => []));
+    const list = continueWatching(await (this.api.continueHistory?.() ?? this.api.libraryItems()).catch(() => []));
     if (!this.enabled || request !== this.continueRequest) return;
     const signature = list.map((t) => `${t.key}|${t.tvmazeId ?? ''}|${t.resumeFile ?? ''}|${t.note}`).join(',');
     // Redrawn only when it changed, and never under the remote's focus.

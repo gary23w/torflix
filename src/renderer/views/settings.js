@@ -6,6 +6,7 @@ import { ChoiceField, choosingWithin } from '../lib/choice-menu.js';
 import { formatBytes } from '../../shared/format.js';
 import { AUDIO_LANGUAGE_CHOICES } from '../../shared/languages.js';
 import { INDEX_PROVIDERS, indexEnabled } from '../../shared/index-providers.js';
+import { WatchSyncView } from './watch-sync.js';
 
 /** What turning the metadata service back on sets (the main process' default). */
 const DEFAULT_META_SERVICE = 'https://torflix-meta.vercel.app';
@@ -42,6 +43,7 @@ export class SettingsView {
     this.onError = onError;
     this.onCheckUpdates = onCheckUpdates;
     this.onViewDownloads = onViewDownloads;
+    this.watchSync = api.watchSyncStatus ? new WatchSyncView(api) : null;
     this.view = null;
     this.info = null;
     this.usage = null;
@@ -83,6 +85,10 @@ export class SettingsView {
     this.render();
   }
 
+  setWatchSync(status) {
+    this.watchSync?.setStatus(status);
+  }
+
   async refresh() {
     const request = ++this.refreshRequest;
     const before = this.view;
@@ -91,6 +97,7 @@ export class SettingsView {
       if (request !== this.refreshRequest) return;
       this.info = info;
       this.api.phoneRemoteStatus?.().then((status) => this.setPhoneRemote(status)).catch(this.onError);
+      this.api.watchSyncStatus?.().then((status) => this.setWatchSync(status)).catch(this.onError);
       const currentRead = view.revision === undefined ? this.view === before : view.revision >= (this.view?.revision ?? -1);
       if (currentRead) this.view = view;
       this.render();
@@ -429,6 +436,7 @@ export class SettingsView {
           ),
           toggle('playback.switchDeadCopies', 'Switch to another copy when one sends nothing', 'If a torrent sends no data within 20 seconds of Play, the next copy of the same film or episode plays instead. A toast offers to go back.', s.playback.switchDeadCopies, (v) => this.update({ playback: { switchDeadCopies: v } })),
         ),
+        this.watchSync && section('Continue watching sync', this.watchSync.el),
         section(
           'Storage',
           h(

@@ -29,9 +29,10 @@ export class LibraryView {
     const request = ++this.historyRequest;
     void this.refreshOffline();
     try {
-      const items = await this.api.libraryItems();
+      const [items, history] = await Promise.all([this.api.libraryItems(), this.api.continueHistory?.()]);
       if (request !== this.historyRequest) return;
       this.items = items;
+      this.hasSyncedHistory = Boolean(history?.length);
       this.renderList();
     } catch (err) {
       if (request === this.historyRequest) this.onError(err);
@@ -118,7 +119,7 @@ export class LibraryView {
   }
 
   updateClearMessage() {
-    this.clearMessage.textContent = 'Clear watch history and saved resume positions from this device? Your downloads will stay here.';
+    this.clearMessage.textContent = 'Clear watch history and saved resume positions from this device? Your downloads will stay here. New progress from a paired device can sync again.';
   }
 
   setPlaybackQueue(queue) {
@@ -146,7 +147,7 @@ export class LibraryView {
     const row = this.list.contains(focused) && focused.closest('[data-file]');
     const oldIndex = row ? [...this.list.querySelectorAll('[data-file]')].indexOf(row) : -1;
     const action = row ? [...row.querySelectorAll('button')].indexOf(focused) : -1;
-    this.clearButton.disabled = this.items.length === 0;
+    this.clearButton.disabled = this.items.length === 0 && !this.hasSyncedHistory;
     this.empty.hidden = Boolean(this.items.length || this.ready.length || !this.queueSection.hidden);
     this.updateClearMessage();
     if (!this.items.length && !this.ready.length) {

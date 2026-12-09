@@ -30,6 +30,52 @@ function titleFixture(overrides = {}, episodes = [episode(1, 1), episode(1, 2)],
   return { view, plays, lookups, warm };
 }
 
+test('a synced episode shows its resume time and plays from that point on a local source', async () => {
+  let seconds = 782;
+  const { view } = titleFixture({
+    titlePage: async () => {
+      const saved = { season: 1, episode: 2, positionSecs: seconds, resumeSecs: seconds, canReopen: false };
+      return { progress: { last: saved, episodes: { S1E2: saved } }, torrents: [] };
+    },
+  });
+  const plays = [];
+  view.onPlay = (file, start) => plays.push({ file, start });
+  await view.show({ ...title, resumeEpisode: { season: 1, episode: 2 } });
+  await settle();
+  const { primary, primaryLabel, episodes } = view.page.els;
+  const row = episodes.children[1].children[0];
+  assert.equal(primaryLabel.textContent, 'Resume S1 E2 from 13:02');
+  assert.match(row.getAttribute('aria-label'), /Resume from 13:02/);
+  primary.events.click();
+  await settle();
+  assert.equal(plays[0].file.source, spec(2).source);
+  assert.equal(plays[0].start.positionSecs, 782);
+  assert.equal(plays[0].start.fromStart, false);
+
+  seconds = 893;
+  view.refreshProgress();
+  await settle();
+  assert.equal(primaryLabel.textContent, 'Resume S1 E2 from 14:53');
+  row.events.click();
+  await settle();
+  assert.equal(plays[1].start.positionSecs, 893);
+});
+
+test('revisiting a title retries its failed banner artwork', async () => {
+  const { view } = titleFixture({}, []);
+  const entry = { key: 'movie:fixture:2020', kind: 'movie', title: 'Fixture', year: 2020 };
+  const poster = 'https://upload.wikimedia.org/fixture.jpg';
+  await view.show(entry, { meta: { title: entry.title, year: entry.year, imdbId: 'tt1234567', poster } });
+  const image = view.art.element.firstChild;
+  const backdrop = image.getAttribute('src');
+  assert.match(backdrop, /metahub/);
+  image.events.error();
+  assert.equal(view.art.element.firstChild.getAttribute('src'), poster);
+  view.hide();
+  await view.show(entry);
+  assert.equal(view.art.element.firstChild.getAttribute('src'), backdrop);
+});
+
 test('Back is available while a title loads and returns through related titles to the original search', async () => {
   const search = { view: 'search', searchId: 7 };
   const series = { ...title, view: 'title' };
