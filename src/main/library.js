@@ -160,7 +160,7 @@ export class Library extends EventEmitter {
       it.completed = false;
     }
     it.updatedAtSecs = Math.floor(Date.now() / 1000);
-    this.#save();
+    return this.#save();
   }
 
   remove(infoHash, fileIndex) {
@@ -185,8 +185,9 @@ export class Library extends EventEmitter {
 
   #save() {
     this.revision += 1;
-    this.libraryStore.save({ version: 1, items: this.items });
+    const saved = this.libraryStore.save({ version: 1, items: this.items });
     this.emit('library-changed');
+    return saved;
   }
 
   flush() {

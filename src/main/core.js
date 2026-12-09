@@ -55,6 +55,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   const library = new Library(dataDir);
   // Saved metadata and piece maps: adding a torrent again needs no peer and no rehash.
   const resume = new ResumeStore(path.join(dataDir, 'resume'));
+  if (platform === 'android-tv') await resume.beginAndroidSession();
   resume.prune().catch(() => {});
   // On a computer the engine also meets peers over WebRTC, through WebSocket trackers: that is
   // how Torflix in a browser tab (src/web), which can reach no ordinary peer, gets what this
@@ -132,12 +133,13 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
         await preloader.destroy();
         await share.close();
         await server.close();
-        await engine.destroy();
+        const resumeSaved = await engine.destroy();
         await releaseNative();
         await settings.flush();
         await library.flush();
         await metadata.flush();
         await browse.flush();
+        if (platform === 'android-tv' && resumeSaved) await resume.endAndroidSession();
       })(),
       new Promise((r) => setTimeout(r, 15_000)),
     ]);
