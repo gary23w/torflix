@@ -19,6 +19,7 @@ export class SettingsView {
     this.usage = null;
     /** Sharing to TVs: its name, addresses and any problem (shareStatus). */
     this.share = null;
+    this.volumeNotice = api.platform === 'android-tv' ? h('p.help', { role: 'status', tabindex: '-1' }) : null;
     this.fieldErrors = new Map();
     this.render();
   }
@@ -64,7 +65,72 @@ export class SettingsView {
     this.render();
   }
 
-  /** Under the switch: how a TV finds this device, or why it cannot. */
+  #androidStorage() {
+    const bridge = globalThis.tpNative;
+    if (!this.volumeNotice || typeof bridge?.storageVolumes !== 'function') return null;
+    let snapshot;
+    try {
+      snapshot = JSON.parse(bridge.storageVolumes());
+    } catch {
+      return h('p.help', null, 'Storage devices could not be read.');
+    }
+    const { active, preferred, drives } = snapshot ?? {};
+    if (!Array.isArray(drives) || !drives.length) return null;
+    const canSelect = typeof bridge.selectStorageVolume === 'function';
+    const choices = drives.map((drive) => {
+      const state = !drive.writable ? 'Unavailable' : drive.id === active ? 'In use' : drive.id === preferred ? 'After restart' : '';
+      const measured = Number.isFinite(drive.total) && drive.total > 0 &&
+        Number.isFinite(drive.used) && drive.used >= 0 && Number.isFinite(drive.free) &&
+        drive.free >= 0 && drive.used + drive.free <= drive.total;
+      const space = measured
+        ? `${formatBytes(drive.used)} used of ${formatBytes(drive.total)} · ${formatBytes(drive.free)} available`
+        : 'Capacity unavailable';
+      return h('div.storage-volume', null,
+        h('div.storage-volume-heading', null, h('strong', null, drive.label), state ? h('span.muted', null, state) : null),
+        h('p.help', null, space),
+        measured ? h('meter', { min: 0, max: drive.total, value: drive.used,
+          'aria-label': `Space used on ${drive.label}`, 'aria-valuetext': space }) : null,
+        drive.directory ? h('details', null,
+          h('summary', { tabindex: '0', 'aria-label': `Download folder on ${drive.label}` }, 'Folder'),
+          h('div.path', null, drive.directory)) : null,
+        drive.writable && canSelect ? h('button.btn.small', {
+          type: 'button',
+          dataset: { key: 'storage-' + drive.id },
+          'aria-label': (drive.id === preferred ? 'Verify ' : 'Use ') + drive.label,
+          onclick: () => {
+            try {
+              if (!bridge.selectStorageVolume(drive.id)) throw new Error('Drive could not be verified.');
+              this.volumeNotice.textContent = drive.id === active
+                ? `${drive.label} verified.`
+                : `${drive.label} selected. Reopen Torflix to use it.`;
+            } catch {
+              this.volumeNotice.textContent = `Could not verify ${drive.label}.`;
+            }
+            this.render();
+            this.volumeNotice.focus({ preventScroll: true });
+          },
+        }, drive.id === preferred ? 'Verify drive' : 'Use drive') : null,
+      );
+    });
+    return h('div.field.block.storage-devices', null,
+      h('div.storage-volume-heading', null, h('span.label', null, 'Storage devices'),
+        h('button.btn.small', {
+          type: 'button',
+          onclick: () => {
+            this.volumeNotice.textContent = 'Storage devices refreshed.';
+            this.render();
+            this.volumeNotice.focus({ preventScroll: true });
+          },
+        }, 'Refresh drives')),
+      preferred !== active && !drives.some((drive) => drive.id === preferred && drive.writable)
+        ? h('p.help', null, 'The selected drive is unavailable. Torflix is using another location in this session.')
+        : null,
+      h('div.storage-volume-grid', null, choices),
+      this.volumeNotice,
+    );
+  }
+
+  /** Under the switch: how a TV finds this device, or why it cannot be. */
   #shareStatus(on) {
     const share = this.share;
     const line = (text, cls = 'p.help') => h(cls, { style: { margin: '0.25rem 0 0.5rem', color: 'var(--text-muted)', fontSize: '0.85rem' } }, text);
@@ -210,6 +276,7 @@ export class SettingsView {
               ),
             ),
           ),
+          this.#androidStorage(),
         ),
         section(
           'Bandwidth and seeding',

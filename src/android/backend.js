@@ -23,6 +23,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createCore } from '../main/core.js';
 import { createCommands, invokeCommand } from '../main/commands.js';
@@ -49,6 +50,11 @@ if (!dataDir || !downloadDir) {
   process.exit(2);
 }
 const SERVED = servedDirs(process.env.TORFLIX_STATIC);
+const volumeId = process.env.TORFLIX_VOLUME_ID;
+// A piece map saved on one drive must never be used for the same title on another.
+const resumeDir = volumeId && volumeId !== 'primary'
+  ? path.join(dataDir, 'resume', createHash('sha256').update(JSON.stringify([volumeId, downloadDir])).digest('hex'))
+  : undefined;
 
 main().catch((err) => {
   console.error('[backend] start-up failed:', err?.stack ?? err);
@@ -79,6 +85,7 @@ async function main() {
   const ctx = await createCore({
     dataDir,
     defaultDownloadDir: downloadDir,
+    resumeDir,
     send,
     version: process.env.TORFLIX_VERSION ?? '0.0.0',
     platform: 'android-tv',

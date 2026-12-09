@@ -355,6 +355,18 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
         }
 
         @JavascriptInterface
+        fun storageVolumes(): String {
+            val bridge = NodeBackend.bridge
+            return DownloadVolumes.snapshot(applicationContext, bridge?.volumeId, bridge?.downloadDirectory)
+        }
+
+        @JavascriptInterface
+        fun selectStorageVolume(id: String): Boolean {
+            val active = NodeBackend.bridge?.let { DownloadVolumes.Target(it.volumeId, it.downloadDirectory) }
+            return DownloadVolumes.select(applicationContext, id, active)
+        }
+
+        @JavascriptInterface
         fun openLink(url: String) {
             main.post { openExternal(url) }
         }
