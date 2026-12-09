@@ -92,6 +92,66 @@ test('the relay answers a range of a file, and only to the pages it serves', asy
   assert.equal((await handle({ method: 'POST', path: 'health' })).status, 405);
 });
 
+test('the relay keeps fetching ahead of each reader, and starts on a torrent when its details are asked', async () => {
+  const calls = [];
+  const have = new Set([0, 1, 2, 3, 4, 5, 6, 8, 9]);
+  const makeClient = () => ({
+    add(_id, opts) {
+      const torrent = Object.assign(new EventEmitter(), {
+        metadata: true, pieceLength: 8, destroyed: false, numPeers: 1, torrentFile: Buffer.from('d4:infoe'),
+        files: [{ path: 'a.srt', offset: 0, length: 8 }, { path: 'a.mp4', offset: 8, length: 72 }],
+        bitfield: { get: (i) => have.has(i) }, critical() {}, destroy() {},
+        select: (from, to, priority) => calls.push(['select', from, to, priority]),
+        deselect: (from, to) => calls.push(['deselect', from, to]),
+      });
+      torrent.store = new opts.store(8, { torrent });
+      for (let i = 0; i < 10; i++) torrent.store.put(i, Buffer.alloc(8, 48 + i));
+      return torrent;
+    },
+  });
+  const handle = createRelay({ makeClient, limits: { aheadBytes: 16, warmBytes: 16, warmTailBytes: 8, readers: 2 } });
+  const piece = (i) => handle({ method: 'GET', path: `open/${A}/a.mp4`, range: `bytes=${(i - 1) * 8}-${i * 8 - 1}` });
+  // Details asked: the film (the largest file, pieces 1 to 9) is started at its end and its beginning.
+  await handle({ method: 'GET', path: `open/${A}.torrent` });
+  assert.deepEqual(calls.splice(0), [['select', 8, 9, 6], ['select', 8, 9, 6], ['select', 1, 3, 5]]);
+  // The piece that was fetched ahead: nothing to ask of the swarm, and nothing let go of.
+  assert.equal((await piece(1)).body.toString(), '11111111');
+  assert.deepEqual(calls.splice(0), []);
+  // Reading on moves what is fetched ahead; it is never dropped between two requests.
+  await piece(2);
+  await piece(4);
+  assert.deepEqual(calls.splice(0), [['deselect', 1, 3], ['select', 8, 9, 6], ['select', 2, 4, 5], ['deselect', 2, 4], ['select', 8, 9, 6], ['select', 4, 6, 5]]);
+  // A piece not there yet is asked for before what is fetched ahead, and waited for.
+  setTimeout(() => have.add(7), 30);
+  assert.equal((await piece(7)).status, 206);
+  assert.deepEqual(calls.splice(0), [['deselect', 4, 6], ['select', 8, 9, 6], ['select', 7, 9, 5], ['select', 7, 7, 9]]);
+  // A request far from every reader is a reader of its own; the one longest unused goes, and
+  // what another reader wanted of its range is selected again.
+  await piece(1);
+  assert.deepEqual(calls.splice(0), [['deselect', 8, 9], ['select', 7, 9, 5], ['select', 1, 3, 5]]);
+});
+
+test('past what the relay may hold, a piece fetched ahead for a reader is never the one dropped', async () => {
+  let torrent;
+  const makeClient = () => ({
+    add(_id, opts) {
+      torrent = Object.assign(new EventEmitter(), {
+        metadata: true, pieceLength: 8, destroyed: false, numPeers: 1, torrentFile: Buffer.from('d4:infoe'),
+        files: [{ path: 'a.mp4', offset: 0, length: 80 }], bitfield: { get: () => true },
+        select() {}, deselect() {}, critical() {}, destroy() {}, _markUnverified() {},
+      });
+      torrent.store = new opts.store(8, { torrent });
+      return torrent;
+    },
+  });
+  const handle = createRelay({ makeClient, limits: { heldBytes: 24, aheadBytes: 16, warmBytes: 8, warmTailBytes: 0, readers: 2 } });
+  // Readers at the start (pieces 0 and 1) and at the end (piece 9); three pieces may be held.
+  await handle({ method: 'GET', path: `open/${A}.torrent` });
+  for (const i of [5, 0, 1, 9, 6]) torrent.store.put(i, Buffer.alloc(8));
+  assert.deepEqual([...torrent.store.pieces.keys()].sort(), [0, 1, 9]);
+  assert.equal(JSON.parse((await handle({ method: 'GET', path: 'health' })).body).heldBytes, 24);
+});
+
 /** The community database, as far as the relay uses it. */
 function fakeStore(values = {}, sets = {}) {
   return {
@@ -148,6 +208,25 @@ test('with a database the relay serves members only, within a daily allowance', 
   assert.equal((await get(`${ticket}/${A}/Film/a.mp4`, 'bytes=0-1')).status, 401);
 });
 
+test('as a starter the relay gives a member the start of a torrent and no more', async () => {
+  const { createHash } = await import('node:crypto');
+  let at = Date.UTC(2026, 0, 1);
+  const store = fakeStore({ [`sess:${createHash('sha256').update('good').digest('hex')}`]: 'Member' }, { 'relay:blocked': [] });
+  const handle = createRelay({ makeClient: fakeClient, store, secret: 'k', now: () => at, limits: { starterBytes: 6, syncMs: 0 } });
+  const { ticket } = JSON.parse((await handle({ method: 'POST', path: 'ticket', bearer: 'good' })).body);
+  const get = (path, range = '') => handle({ method: 'GET', path, range });
+  assert.equal((await get(`${ticket}/${A}/Film/a.mp4`, 'bytes=0-3')).status, 206);
+  // 4 of 6 bytes had: 4 more are past the start. The details are always given.
+  const over = await get(`${ticket}/${A}/Film/a.mp4`, 'bytes=4-7');
+  assert.deepEqual([over.status, JSON.parse(over.body).error], [429, 'starter']);
+  assert.equal((await get(`${ticket}/${A}/Film/a.mp4`, 'bytes=4-5')).status, 206);
+  assert.equal((await get(`${ticket}/${A}.torrent`)).status, 200);
+  // The next day the start is there again.
+  at += 86_400_000;
+  const again = JSON.parse((await handle({ method: 'POST', path: 'ticket', bearer: 'good' })).body).ticket;
+  assert.equal((await get(`${again}/${A}/Film/a.mp4`, 'bytes=0-3')).status, 206);
+});
+
 test('the relay asks the database about a member in steps, not for every piece', async () => {
   const { createHash } = await import('node:crypto');
   let at = Date.UTC(2026, 0, 1);
@@ -187,4 +266,7 @@ test('the relay is left only the pieces no connected peer has', () => {
   assert.equal(leavePeersTheirs(torrent, relay), 4);
   torrent.wires = [relay, early];
   assert.equal(leavePeersTheirs(torrent, relay, { all: true }), 4);
+  // A bridge delivers: nothing is the relay's any more.
+  assert.equal(leavePeersTheirs(torrent, relay, { none: true }), 0);
+  assert.deepEqual(relay.peerPieces.have, [false, false, false, false]);
 });

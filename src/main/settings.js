@@ -76,6 +76,18 @@ export function defaultSettings() {
       // The Torflix metadata service (meta/); empty asks Wikipedia, Wikidata and TVmaze directly.
       metaService: 'https://torflix-meta.vercel.app',
     },
+    // The bridge (bridge.js): this computer fetches torrents for members watching in a browser
+    // tab, within these allowances. On a computer it is switched on once, with a notice
+    // (`switchedOn` records it); a TV or a Pi has no WebRTC to serve a tab over.
+    bridge: {
+      enabled: false,
+      switchedOn: false,
+      // Most it downloads for others in a day, and for any one member of them.
+      dailyGb: 20,
+      memberGb: 4,
+      // Most disk held by what it fetched for others; the one unused longest goes first.
+      diskGb: 20,
+    },
     community: {
       // The Torflix community service (social/); empty turns Community off. Nothing is asked
       // of it until the member makes an account.
@@ -164,6 +176,10 @@ export function problems(s) {
   if (!(typeof s.community.service === 'string' && (s.community.service === '' || /^(https:\/\/[a-z0-9.-]+|http:\/\/127\.0\.0\.1)(:\d{1,5})?(\/[\w.\-/]*)?$/i.test(s.community.service)) && s.community.service.length <= 200)) {
     push('community.service', 'Enter the address of a Torflix community service (https://…), or leave it empty.');
   }
+  if (!isBool(s.bridge.enabled)) push('bridge.enabled', 'On or off.');
+  if (!(isInt(s.bridge.dailyGb) && inRange(s.bridge.dailyGb, [1, 1000]))) push('bridge.dailyGb', 'Choose between 1 and 1000 GB a day.');
+  if (!(isInt(s.bridge.memberGb) && inRange(s.bridge.memberGb, [1, 1000]))) push('bridge.memberGb', 'Choose between 1 and 1000 GB a day.');
+  if (!(isInt(s.bridge.diskGb) && inRange(s.bridge.diskGb, [1, 10000]))) push('bridge.diskGb', 'Choose between 1 and 10000 GB.');
   if (!isBool(s.advanced.debugOverlay)) push('advanced.debugOverlay', 'On or off.');
   if (s.advanced.ffmpegDir !== null) {
     const m = checkFolder(s.advanced.ffmpegDir);
@@ -219,8 +235,9 @@ export class SettingsStore extends EventEmitter {
    * @param {boolean} [opts.shareAfterWatching] on a computer: sharing after watching is
    *   switched on, once. An installation that had it off is told so at this start.
    * @param {boolean} [opts.usedBefore] Torflix ran here before, though it saved no settings
+   * @param {boolean} [opts.bridge] on a computer: the bridge is switched on, once, and says so
    */
-  constructor(dataDir, defaultDownloadDir, { shareAfterWatching = false, usedBefore = false } = {}) {
+  constructor(dataDir, defaultDownloadDir, { shareAfterWatching = false, usedBefore = false, bridge = false } = {}) {
     super();
     this.store = new JsonStore(path.join(dataDir, 'settings.json'), defaultSettings);
     this.defaultDownloadDir = defaultDownloadDir;
@@ -235,6 +252,13 @@ export class SettingsStore extends EventEmitter {
       }
       b.seedAfterWatching = true;
       b.sharingSwitchedOn = true;
+      this.store.save(this.settings);
+    }
+    if (bridge && !this.settings.bridge.switchedOn) {
+      // Said on a first run too: this fetches what other people chose.
+      this.loadProblems.push(`This Torflix is now a bridge: for members of Torflix Social watching in a browser, who cannot reach ordinary peers, it fetches the torrent they ask for and passes it on, up to ${this.settings.bridge.dailyGb} GB a day. Your connection downloads and uploads what they chose. To stop that, or change the allowance, see Settings → Bridge.`);
+      this.settings.bridge.enabled = true;
+      this.settings.bridge.switchedOn = true;
       this.store.save(this.settings);
     }
     this.restartRequired = new Set();

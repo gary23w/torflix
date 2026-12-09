@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { checkAsk, makeAsk, readBlocklist, sha256Hex, signerOf } from '../src/shared/social/pass.js';
 import { createSocial, readMagnet, KEEP_SECS, ACCOUNT_SECS } from '../src/shared/social/service.js';
 import { MemoryStore } from '../src/shared/social/store.js';
 import { encode58, decode58, isAddress } from '../src/shared/social/base58.js';
@@ -10,11 +11,11 @@ const HOUR = 3_600_000;
 const magnet = (n) => `magnet:?xt=urn:btih:${String(n).padStart(40, '0')}&tr=${encodeURIComponent('udp://tracker.example:1337/announce')}&tr=javascript:alert(1)`;
 
 /** A service with a clock that can be moved, and members who sign in with real keys. */
-function setup(keep = {}) {
+function setup(keep = {}, extra = {}) {
   const clock = { at: Date.UTC(2026, 11, 9, 12) };
   const store = new MemoryStore({ now: () => clock.at });
   const owners = [];
-  const handle = createSocial({ store, now: () => clock.at, adminToken: 'tools', owners, keep });
+  const handle = createSocial({ store, now: () => clock.at, adminToken: 'tools', owners, keep, ...extra });
   const member = async () => {
     const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
     const address = encode58(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)));
@@ -390,6 +391,38 @@ test('everything lapses: content after KEEP_SECS without a write, an account aft
   assert.equal(await store.run('TTL', `u:${a.address}`), -2);
   const d = await member();
   assert.equal((await d.call('PUT', '/me', { name: 'keeper' })).status, 200);
+});
+
+test('bridges: a member gets a pass a bridge can check offline; a banned member gets none', async () => {
+  const signer = await signerOf();
+  const { member, owner, handle, store, clock } = setup({}, { signer });
+  const a = await member();
+  const boss = await owner();
+  assert.deepEqual((await handle({ method: 'GET', path: '/signer' })).body, { key: signer.key });
+  const mine = await signerOf();
+  const { status, body } = await a.call('POST', '/pass', { key: mine.key });
+  assert.equal(status, 200);
+  assert.equal(body.pass.address, a.address);
+  const ask = await makeAsk({ infoHash: '0'.repeat(39) + '1', piece: 7, pass: body.pass, signer: mine, now: () => clock.at });
+  assert.deepEqual(await checkAsk(ask, { signer: signer.key, now: () => clock.at }), { ok: true, address: a.address, infoHash: '0'.repeat(39) + '1', piece: 7 });
+  // Changed on the way, signed by someone else, another service's pass, or too old: refused.
+  assert.equal((await checkAsk({ ...ask, infoHash: '0'.repeat(39) + '2' }, { signer: signer.key, now: () => clock.at })).why, 'signature');
+  assert.equal((await checkAsk({ ...ask, pass: { ...ask.pass, address: boss.address } }, { signer: signer.key, now: () => clock.at })).why, 'notMember');
+  assert.equal((await checkAsk(ask, { signer: (await signerOf()).key, now: () => clock.at })).why, 'notMember');
+  assert.equal((await checkAsk(ask, { signer: signer.key, now: () => clock.at + 6 * 60_000 })).why, 'expired');
+  assert.equal((await checkAsk(await makeAsk({ infoHash: '0'.repeat(39) + '1', pass: body.pass, signer: mine, now: () => clock.at + 25 * 3600_000 }), { signer: signer.key, now: () => clock.at + 25 * 3600_000 })).why, 'passExpired');
+  assert.equal((await a.call('POST', '/pass', { key: 'short' })).status, 400);
+  await boss.call('POST', '/mod/ban', { address: a.address, reason: 'spam' });
+  assert.equal((await a.call('POST', '/pass', { key: mine.key })).status, 403);
+  // The blocklist: signed, and hashes of hashes.
+  await store.run('SADD', 'relay:blocked', 'ab'.repeat(20));
+  const list = (await handle({ method: 'GET', path: '/blocklist' })).body;
+  const blocked = await readBlocklist(list, signer.key);
+  assert.ok(blocked.has(await sha256Hex('ab'.repeat(20))));
+  assert.equal(JSON.stringify(list).includes('ab'.repeat(20)), false);
+  assert.equal(await readBlocklist({ ...list, hashes: [] }, signer.key), null);
+  // A service with no signer says so.
+  assert.equal((await setup().handle({ method: 'GET', path: '/signer' })).status, 404);
 });
 
 test('new accounts are limited a day over the whole community', async () => {
