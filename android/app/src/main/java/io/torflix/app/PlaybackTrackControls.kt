@@ -67,6 +67,12 @@ internal class PlaybackTrackControls(
     private val controllerTimeout = view.controllerShowTimeoutMs
     private val playback get() = view.player as? ExoPlayer
     private var dialog: AlertDialog? = null
+    fun sendRemoteKey(key: Int): Boolean {
+        val open = dialog?.takeIf { it.isShowing } ?: return false
+        open.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, key))
+        open.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, key))
+        return true
+    }
     private var baseItem: MediaItem? = null
     private var torrentSources = emptyList<MediaItem.SubtitleConfiguration>()
     private var defaultSource: MediaItem.SubtitleConfiguration? = null

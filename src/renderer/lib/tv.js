@@ -77,8 +77,8 @@ export function pickNext(from, candidates, dir) {
  * Starts remote control. `nav` is the app's history; `exit` leaves the app (Back on the first
  * page). Returns `ensureFocus()`, for the app to call once its first page is shown.
  */
-export function startTv({ api, nav, exit, tvLayout = true }) {
-  const directional = tvLayout;
+export function startTv({ api, nav, exit, phoneOnly = false, tvLayout = true }) {
+  const directional = !phoneOnly && tvLayout;
   if (directional) document.documentElement.classList.add('tv');
   /** The last control focused anywhere, to find its stand-in when a redraw replaces it. */
   let last = null;
@@ -150,7 +150,7 @@ export function startTv({ api, nav, exit, tvLayout = true }) {
   // While a text field has focus, the TV's on-screen keyboard stays up and takes the remote's
   // keys (OK would send the search again). Once a form is sent, focus moves to its button,
   // which closes the keyboard and leaves the remote on the page.
-  document.addEventListener(
+  if (!phoneOnly) document.addEventListener(
     'submit',
     (e) => {
       const active = document.activeElement;
@@ -162,8 +162,8 @@ export function startTv({ api, nav, exit, tvLayout = true }) {
     true,
   );
 
-  api.on('tv-back', () => back());
-  nav.on('change', () => {
+  if (!phoneOnly) api.on('tv-back', () => back());
+  if (!phoneOnly) nav.on('change', () => {
     backAtRoot = 0;
     if (directional) setTimeout(ensureFocus, 0);
   });
@@ -327,7 +327,17 @@ export function startTv({ api, nav, exit, tvLayout = true }) {
     else if (scope !== document.body) focusFirst(document.body);
   }
 
-  return { ensureFocus };
+  function command(action) {
+    if (action === 'back') { back(false); return true; }
+    if (Object.values(DIRECTIONS).includes(action)) { move(action); return true; }
+    if (action !== 'select') return false;
+    if (lost() && !recover()) { ensureFocus(); return true; }
+    const active = document.activeElement;
+    if (!active || active === document.body || active.closest('[data-view="settings"], [data-key="settings"]')) return false;
+    active.click();
+    return true;
+  }
+  return { ensureFocus, command };
 }
 
 function focus(el) {

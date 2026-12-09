@@ -191,6 +191,13 @@ object NodeBackend {
                         bridge = b
                     }
                     main.post { if (bridge === b) listeners.forEach { it.onReady(b) } }
+                } else if (line.startsWith("TORFLIX_REMOTE ")) {
+                    val request = runCatching { JSONObject(line.substringAfter(' ')) }.getOrNull() ?: return@read
+                    main.post {
+                        val active = synchronized(this) { generation == run && process === p }
+                        if (active && request.optLong("expires") > System.currentTimeMillis()) MainActivity.phoneCommand(request)
+                    }
+                    return@read // A library command can contain a media source. Keep it out of the logs.
                 } else if (line.startsWith(MULTICAST)) {
                     synchronized(this) {
                         if (generation == run && process === p) multicast(app, line.removePrefix(MULTICAST).trim() == "on")

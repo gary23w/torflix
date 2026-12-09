@@ -865,6 +865,40 @@ api.on('open-torrent', (req) => {
 // Android playback and Back handling, with directional focus on televisions.
 if (native) api.on('native-player', (ev) => player.handleNative(ev));
 const androidNavigation = android ? startTv({ api, nav, exit: () => native?.exit(), tvLayout }) : null;
+let phoneNavigation = androidNavigation;
+api.on('phone-remote-status', (status) => settingsView.setPhoneRemote(status));
+api.on('phone-command', async (request) => {
+  if (!request || request.expires <= Date.now()) return;
+  const { command } = request;
+  let handled = false;
+  try {
+    if (command === 'playItem') {
+      const playback = playHistory(request.item, request.offline);
+      handled = true;
+      void playback.then(
+        (result) => api.phoneRemoteAck(request.id, true, result),
+        () => api.phoneRemoteAck(request.id, true, { state: 'failed' }),
+      ).catch(() => {});
+    } else if (command === 'browse') {
+      if (settings().browse.enabled) navigate('browse');
+      else nav.go({ view: 'search' });
+      handled = true;
+    } else if (request.streamId !== undefined) {
+      if (currentView !== 'player' && (command === 'play' || command === 'playPause') && state.playing?.info.streamId === request.streamId) {
+        nav.go({ view: 'player' });
+        handled = await player.phoneCommand({ ...request, command: 'play' });
+      } else handled = await player.phoneCommand(request);
+    } else {
+      phoneNavigation ??= startTv({ api, nav, phoneOnly: true });
+      handled = phoneNavigation.command(command);
+    }
+  } catch (error) {
+    onError(error);
+  } finally {
+    api.phoneRemoteAck(request.id, handled).catch(() => {});
+  }
+});
+
 // ----- keyboard, mouse, drag and drop -----
 
 document.addEventListener('keydown', (e) => {

@@ -6,6 +6,7 @@
 // they run the same services in the same order.
 
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import fsp from 'node:fs/promises';
 import { checkFolder, SettingsStore } from './settings.js';
 import { Library } from './library.js';
@@ -24,6 +25,7 @@ import { OfflineDownloads } from './offline-downloads.js';
 import { Cache, legacyCacheHashes, managedCacheDir } from './cache.js';
 import { MediaTools } from './media-tools.js';
 import { ShareServer } from './share.js';
+import { PhoneRemote } from './phone-remote.js';
 
 async function openDownloadStorage(dataDir, savedDir, { recoverFolder, desktop, chosenFolder, requireRegisteredCache }) {
   let downloadDir = savedDir;
@@ -66,7 +68,7 @@ async function openDownloadStorage(dataDir, savedDir, { recoverFolder, desktop, 
  * @param {(folder: string, reason: string) => Promise<string|null>} [opts.recoverFolder] retry, choose another folder, or quit before starting services
  * @param {object} [opts.share] for sharing to TVs (share.js): `deviceName`, `iconPath`, `onMulticast`
  */
-export async function createCore({ dataDir, defaultDownloadDir, send, version = '0', platform = null, share: shareOpts = {}, recoverFolder, fallbackDownloadVolume = false }) {
+export async function createCore({ dataDir, defaultDownloadDir, send, version = '0', platform = null, share: shareOpts = {}, phoneAssets, recoverFolder, fallbackDownloadVolume = false }) {
   const settings = new SettingsStore(dataDir, defaultDownloadDir, { managedVolume: platform === 'android-tv' });
   const savedDir = settings.activeDownloadDir;
   const storage = await openDownloadStorage(dataDir, savedDir, {
@@ -117,9 +119,14 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   const titles = new Titles({ browse, metadata, search, library });
   const cache = new Cache({ managedDir: cacheDir, engine, library, settings, offline });
   const share = new ShareServer({ dataDir, settings, library, browse, titles, streams, version, ...shareOpts });
+  const phoneRemote = new PhoneRemote({ dataDir, streams, library, downloads, metadata, send, platform,
+    thumbnail: (hash) => prefetch.snapshot([hash]).thumbnails[hash],
+    assets: phoneAssets ?? fileURLToPath(new URL('../renderer/phone/', import.meta.url)) });
+
   await Promise.all([engine.start(), server.listen()]);
   // Sharing to TVs starts in the background; Settings turns it on and off.
   share.apply();
+  if (settings.settings.network.phoneRemote) phoneRemote.apply(true);
 
   search.setSink((searchId, progress) => send('search-progress', { searchId, progress }));
   library.on('expired-playback-row', (id) => send('expired-playback-row', id));
@@ -139,10 +146,11 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   settings.on('change', (_now, _before, changed) => {
     send('settings-changed', settings.view());
     if (changed.includes('network.shareOnLan')) share.apply();
+    if (changed.includes('network.phoneRemote')) phoneRemote.apply(_now.network.phoneRemote);
   });
   share.on('status', () => share.status().then((status) => send('share-status', status)));
 
-  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, dataDir, downloadDir, browse, titles, metadata, media, share, offline };
+  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, dataDir, downloadDir, browse, titles, metadata, media, share, phoneRemote, offline };
 
   ctx.startBackground = () => {
     downloads.start();
@@ -167,6 +175,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
         await prefetch.reset();
         await preloader.destroy();
         await share.close();
+        await phoneRemote.apply(false);
         await server.close();
         await engine.destroy();
         await releaseNative();
