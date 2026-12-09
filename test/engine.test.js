@@ -124,16 +124,15 @@ test('same-name legacy downloads get separate stores and damaged resumed bytes a
   const partial = legacy.content.subarray(0, pieceLength);
   await mkdir(path.dirname(destination), { recursive: true });
   await writeFile(destination, partial);
-  const copy = t.mock.method(fs.promises, 'copyFile', async (_source, temporary) => {
-    assert.notEqual(temporary, destination);
-    await writeFile(temporary, partial);
-    throw Object.assign(new Error('Disk full'), { code: 'ENOSPC' });
+  const rename = t.mock.method(fs.promises, 'rename', async () => {
+    throw Object.assign(new Error('File is busy'), { code: 'EBUSY' });
   });
-  await assert.rejects(engine.add(legacy.magnet, { offlineOnly: true }), /not enough free space/);
+  await assert.rejects(engine.add(legacy.magnet, { offlineOnly: true }), { code: 'EBUSY' });
   assert.deepEqual(await readFile(destination), partial);
-  assert.deepEqual(await readdir(imports), [receipt], 'the failed import leaves no new copy or receipt');
+  assert.deepEqual(await readFile(path.join(oldRoot, name)), legacy.content);
+  assert.deepEqual(await readdir(imports), [receipt], 'the failed move leaves the original and no receipt');
   assert.equal((await engine.flatCacheRoots(legacy.infoHash)).length, 2);
-  copy.mock.restore();
+  rename.mock.restore();
   const fetch = t.mock.method(globalThis, 'fetch', () => assert.fail('Cached metadata should open without a fetch.'));
   await Promise.all(fixtures.map(async ({ infoHash, magnet, content }, index) => {
     const offlineOnly = index === 0;
@@ -145,8 +144,14 @@ test('same-name legacy downloads get separate stores and damaged resumed bytes a
     await resume.saveBitfield(entry.torrent);
   }));
   assert.equal(fetch.mock.callCount(), 0);
-  assert.deepEqual(await readFile(path.join(oldRoot, name)), legacy.content);
-  assert.deepEqual(await readFile(path.join(cache, name)), previousManaged.content);
+  await assert.rejects(readFile(path.join(oldRoot, name)), { code: 'ENOENT' });
+  await assert.rejects(readFile(path.join(cache, name)), { code: 'ENOENT' });
+
+  await engine.destroy();
+  await start();
+  const unchanged = await engine.add(legacy.magnet, { offlineOnly: true });
+  assert.ok(unchanged.torrent._hasStartupBitfield, 'unchanged storage reuses its piece map');
+  assert.equal(isVerifiedFile(engine.file(unchanged, 0)), true);
 
   const damagedFile = path.join(engine.storagePath(legacy.infoHash), name);
   const removedHash = previousManaged.infoHash;
@@ -164,6 +169,6 @@ test('same-name legacy downloads get separate stores and damaged resumed bytes a
   assert.equal(isVerifiedFile(engine.file(damagedEntry, 0)), false);
   assert.equal(damagedEntry.torrent.bitfield.get(3), false);
   assert.equal(damagedEntry.torrent.bitfield.get(0), true);
-  assert.equal(isVerifiedFile(engine.file(clearedEntry, 0)), false, 'cleanup cannot reimport a preserved original');
-  assert.deepEqual(await readFile(path.join(cache, name)), previousManaged.content);
+  assert.equal(isVerifiedFile(engine.file(clearedEntry, 0)), false, 'cleanup leaves no legacy duplicate to reimport');
+  await assert.rejects(readFile(path.join(cache, name)), { code: 'ENOENT' });
 });

@@ -27,8 +27,9 @@ import { ShareServer } from './share.js';
 import { Social } from './social.js';
 import { JsonStore } from './store.js';
 
-async function openDownloadStorage(dataDir, savedDir, { recoverFolder, desktop, chosenFolder, requireRegisteredCache }) {
+async function openDownloadStorage(dataDir, savedDir, { recoverFolder, desktop, chosenFolder }) {
   let downloadDir = savedDir;
+  let replaceMissing = false;
   for (;;) {
     try {
       const problem = downloadDir !== savedDir && checkFolder(downloadDir);
@@ -39,7 +40,7 @@ async function openDownloadStorage(dataDir, savedDir, { recoverFolder, desktop, 
       } else {
         await fsp.mkdir(downloadDir, { recursive: true });
       }
-      const cacheDir = await managedCacheDir(dataDir, downloadDir, { requireRegisteredCache });
+      const cacheDir = await managedCacheDir(dataDir, downloadDir, { replaceMissing });
       // Desktop can offer another folder if this disk is full or read-only. TV can
       // still open Settings and play existing files without a startup write.
       if (desktop && recoverFolder) {
@@ -49,8 +50,10 @@ async function openDownloadStorage(dataDir, savedDir, { recoverFolder, desktop, 
       return { downloadDir, cacheDir };
     } catch (err) {
       if (!recoverFolder) throw err;
-      downloadDir = await recoverFolder(downloadDir, err.message);
-      if (!downloadDir) return null;
+      const selected = await recoverFolder(downloadDir, err.message);
+      if (!selected) return null;
+      downloadDir = typeof selected === 'string' ? selected : selected.folder;
+      replaceMissing = selected.replaceMissing === true;
     }
   }
 }
@@ -65,7 +68,7 @@ async function openDownloadStorage(dataDir, savedDir, { recoverFolder, desktop, 
  * @param {(name: string, payload: any) => void} opts.send delivers an event to the window
  * @param {string} opts.version Torflix's version, for the User-Agent metadata sources see
  * @param {string} opts.platform 'desktop' or 'android-tv', the same
- * @param {(folder: string, reason: string) => Promise<string|null>} [opts.recoverFolder] retry, choose another folder, or quit before starting services
+ * @param {(folder: string, reason: string) => Promise<string|{folder:string, replaceMissing:boolean}|null>} [opts.recoverFolder] retry, choose a folder, or quit
  * @param {object} [opts.share] for sharing to TVs (share.js): `deviceName`, `iconPath`, `onMulticast`
  */
 export async function createCore({ dataDir, defaultDownloadDir, send, version = '0', platform = null, share: shareOpts = {}, recoverFolder }) {
@@ -73,14 +76,13 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   const savedDir = settings.activeDownloadDir;
   const storage = await openDownloadStorage(dataDir, savedDir, {
     recoverFolder, desktop: platform === 'desktop', chosenFolder: settings.settings.storage.downloadDir !== null,
-    requireRegisteredCache: platform === 'desktop' || platform === 'android-tv',
   });
   if (!storage) return null;
   const { downloadDir, cacheDir } = storage;
   const changedLocation = path.relative(savedDir, downloadDir) !== '';
   const legacyHashes = await legacyCacheHashes(dataDir, downloadDir, cacheDir, savedDir);
   const library = new Library(dataDir);
-  // Saved metadata makes reopening independent of peers. Disk pieces are checked on reopen.
+  // Saved metadata and volume-bound piece maps let unchanged downloads reopen directly.
   const resume = new ResumeStore(path.join(dataDir, 'resume'));
   // On a computer the engine also meets peers over WebRTC, through WebSocket trackers: that is
   // how Torflix in a browser tab (src/web), which can reach no ordinary peer, gets what this
@@ -105,7 +107,9 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   const metadata = new Metadata({ dataDir, settings, version, platform });
   const browse = new Browse({ dataDir, search, metadata, settings });
   if (changedLocation) {
-    settings.update({ storage: { downloadDir: path.relative(downloadDir, defaultDownloadDir) === '' ? null : downloadDir } });
+    if (platform !== 'android-tv') {
+      settings.update({ storage: { downloadDir: path.relative(downloadDir, defaultDownloadDir) === '' ? null : downloadDir } });
+    }
     settings.activeDownloadDir = downloadDir;
     settings.restartRequired.delete('storage.downloadDir');
   }

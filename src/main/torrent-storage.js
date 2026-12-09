@@ -12,6 +12,31 @@ import { EngineError } from './engine-error.js';
 const STORAGE_UNAVAILABLE = 'The active download folder is unavailable. Reconnect the drive or choose a different folder.';
 const AMBIGUOUS_FILES = 'This release contains file names that cannot be stored separately. Choose another copy.';
 
+/** A piece map belongs to these files in this cache, on this volume. */
+export async function storageFingerprint(directory, files) {
+  try {
+    const root = await fs.promises.lstat(directory);
+    if (!root.isDirectory()) return null;
+    const canonical = await fs.promises.realpath(directory);
+    const fingerprint = createHash('sha256');
+    fingerprint.update(JSON.stringify([canonical, root.dev, root.ino, root.birthtimeMs]));
+    for (const file of files) {
+      const relative = storedRelativePath(file.path);
+      if (!relative) return null;
+      const target = path.join(canonical, relative);
+      const stat = await fs.promises.lstat(target).catch((error) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (stat && (!stat.isFile() || stat.nlink > 1 || path.relative(target, await fs.promises.realpath(target)))) return null;
+      fingerprint.update(JSON.stringify([relative, stat && [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs]]));
+    }
+    return fingerprint.digest('hex');
+  } catch {
+    return null;
+  }
+}
+
 /** Compare an old interrupted import with the corresponding prefix of its original file. */
 async function prefixDigest(file, length) {
   const digest = createHash('sha256');
@@ -19,6 +44,88 @@ async function prefixDigest(file, length) {
     for await (const chunk of fs.createReadStream(file, { end: length - 1 })) digest.update(chunk);
   }
   return digest.digest('hex');
+}
+
+function missingFile(error) {
+  if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+  throw error;
+}
+
+/** The original path must still name this file when it is moved. */
+function sameFile(a, b) {
+  return a.dev === b.dev && a.ino === b.ino && a.size === b.size &&
+    a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+}
+
+async function legacyFile(root, file) {
+  const relative = storedRelativePath(file.path);
+  if (!relative || !file.length) return null;
+  const head = relative.split(path.sep)[0].toLowerCase();
+  if (head === '.torrents' || head === '.imports' || head.startsWith('.torflix-volume-')) return null;
+  const source = path.join(root, relative);
+  const stat = await fs.promises.lstat(source).catch(missingFile);
+  if (!stat?.isFile() || stat.nlink > 1 || !stat.size || stat.size > file.length) return null;
+  const canonical = await fs.promises.realpath(source).catch(missingFile);
+  if (!canonical || path.relative(source, canonical)) return null;
+  return { relative, source, stat, file };
+}
+
+/** Read only the piece that can establish a legacy file's ownership. */
+async function matchesPiece(torrent, files, fileIndex, piece) {
+  const start = piece * torrent.pieceLength;
+  const end = Math.min(start + torrent.pieceLength, torrent.length);
+  const size = end - start;
+  if (!Number.isInteger(size) || size <= 0 || size > 16 * 1024 * 1024) return false;
+  const digest = createHash('sha1');
+  let index = fileIndex;
+  while (index > 0 && torrent.files[index].offset > start) index--;
+  let consumed = 0;
+  for (; index < files.length; index++) {
+    const file = torrent.files[index];
+    if (file.offset >= end) break;
+    const from = Math.max(start, file.offset);
+    const length = Math.min(end, file.offset + file.length) - from;
+    if (length <= 0) continue;
+    const entry = files[index];
+    if (!entry || from - file.offset + length > entry.stat.size) return false;
+    const segment = Buffer.allocUnsafe(length);
+    const handle = await fs.promises.open(entry.source, 'r').catch(missingFile);
+    if (!handle) return false;
+    try {
+      if (!sameFile(entry.stat, await handle.stat())) return false;
+      const { bytesRead } = await handle.read(segment, 0, length, from - file.offset);
+      if (bytesRead !== length) return false;
+    } finally {
+      await handle.close();
+    }
+    digest.update(segment);
+    consumed += length;
+  }
+  return consumed === size && digest.digest('hex') === torrent.pieces[piece];
+}
+
+async function legacyMatches(torrent, files, bitfield) {
+  const checked = new Map();
+  const matched = [];
+  for (const [index, entry] of files.entries()) {
+    if (!entry) continue;
+    const { offset, length } = entry.file;
+    const first = Math.floor(offset / torrent.pieceLength);
+    const last = Math.floor((offset + length - 1) / torrent.pieceLength);
+    // A sparse file can have pieces far from its start. The old map is a hint
+    // about what to read, so the piece still has to match the metainfo.
+    let sample = first;
+    if (bitfield) {
+      for (let piece = first; piece <= last; piece++) {
+        if (bitfield[piece >> 3] & (0x80 >> (piece & 7))) { sample = piece; break; }
+      }
+    }
+    for (const piece of new Set([sample, first, last])) {
+      if (!checked.has(piece)) checked.set(piece, await matchesPiece(torrent, files, index, piece));
+      if (checked.get(piece)) { matched.push(entry); break; }
+    }
+  }
+  return matched;
 }
 
 // The file store creates parent directories on first access. A file descriptor stays
@@ -60,6 +167,10 @@ export class TorrentStorage {
 
   options(directory) {
     return { path: directory, store: ManagedChunkStore };
+  }
+
+  fingerprint(directory, files) {
+    return storageFingerprint(directory, files);
   }
 
   storagePath(infoHash) {
@@ -128,62 +239,50 @@ export class TorrentStorage {
     return roots;
   }
 
-  async importFlatCache(hash, storage, files) {
+  async importFlatCache(hash, storage, torrent, bitfield) {
     const roots = await this.flatCacheRoots(hash, true);
-    if (!roots.length) return;
-    // A profile may be reached through a Windows short path or an aliased system temp folder.
-    const canonicalStorage = torrentStoragePath(await fs.promises.realpath(this.downloadDir), hash);
-    if (await fs.promises.realpath(storage) !== canonicalStorage) {
-      throw new EngineError('storage', 'Invalid torrent import directory.');
-    }
-    const receipts = path.join(this.downloadDir, '.imports');
-    await fs.promises.mkdir(receipts, { recursive: true });
-    if (!(await fs.promises.lstat(receipts)).isDirectory()) throw new EngineError('storage', 'Invalid torrent import directory.');
-    const temporary = path.join(receipts, hash + '.copying');
-    await fs.promises.rm(temporary, { force: true });
+    if (!roots.length) return false;
+    const canonicalCache = await fs.promises.realpath(this.downloadDir);
+    const canonicalStorage = torrentStoragePath(canonicalCache, hash);
+    const receipts = path.join(canonicalCache, '.imports');
+    let moved = false;
     for (const root of roots) {
       const canonicalRoot = await fs.promises.realpath(root);
-      for (const file of files) {
-        const relative = storedRelativePath(file.path);
-        if (!relative) continue;
-        // Reserved storage roots and receipts cannot be historical media files.
-        if (['.torrents', '.imports'].includes(relative.split(path.sep)[0].toLowerCase())) continue;
-        const destination = path.join(canonicalStorage, relative);
-        try {
-          const source = await fs.promises.realpath(path.join(canonicalRoot, relative)).catch((err) => {
-            if (err.code === 'ENOENT') return null;
-            throw err;
-          });
-          if (!source || path.relative(canonicalRoot, source) !== relative) continue;
-          const original = await fs.promises.stat(source);
-          if (!original.isFile()) continue;
-          const parent = path.dirname(destination);
-          await fs.promises.mkdir(parent, { recursive: true });
-          if (await fs.promises.realpath(parent) !== parent) continue;
-          const existing = await fs.promises.lstat(destination).catch((err) => {
-            if (err.code === 'ENOENT') return null;
-            throw err;
-          });
-          // Old builds copied directly into the store. Only replace a short file if the
-          // recovered copy preserves every byte already there.
-          if (existing && (!existing.isFile() || existing.size >= original.size || original.size !== file.length ||
-            await prefixDigest(destination, existing.size) !== await prefixDigest(source, existing.size))) continue;
-          await fs.promises.copyFile(source, temporary, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);
-          if ((await fs.promises.stat(temporary)).size !== original.size) {
-            throw new EngineError('storage', 'The old cached file changed while it was being imported.');
-          }
-          await fs.promises.rename(temporary, destination);
-        } catch (err) {
-          if (err.code === 'ENOSPC') {
-            throw new EngineError('storage', 'There is not enough free space to import the old cached file. The original file is still available.');
-          }
-          throw err;
-        } finally {
-          await fs.promises.rm(temporary, { force: true }).catch(() => {});
+      const files = [];
+      for (const file of torrent.files) files.push(await legacyFile(canonicalRoot, file));
+      for (const { relative, source, stat, file } of await legacyMatches(torrent, files, bitfield)) {
+        await this.prepare(storage);
+        if (path.relative(await fs.promises.realpath(storage), canonicalStorage)) {
+          throw new EngineError('storage', 'Invalid torrent import directory.');
         }
+        const destination = path.join(canonicalStorage, relative);
+        const parent = path.dirname(destination);
+        await fs.promises.mkdir(parent, { recursive: true });
+        if (path.relative(await fs.promises.realpath(parent), parent)) continue;
+        const existing = await fs.promises.lstat(destination).catch((error) => {
+          if (error.code === 'ENOENT') return null;
+          throw error;
+        });
+        // An earlier importer may have stopped partway. Only replace that copy
+        // if the move preserves its bytes and completes the file.
+        if (existing && (!existing.isFile() || existing.size >= stat.size || stat.size !== file.length ||
+          await prefixDigest(destination, existing.size) !== await prefixDigest(source, existing.size))) continue;
+        const current = await fs.promises.lstat(source).catch(missingFile);
+        if (!current || !sameFile(stat, current)) continue;
+        // Both layouts are on the selected volume. Rename keeps sparse allocation
+        // and avoids spending space on a second copy of a completed download.
+        await fs.promises.rename(source, destination);
+        moved = true;
       }
     }
-    await fs.promises.writeFile(path.join(receipts, hash), '');
+    if (moved) {
+      await fs.promises.mkdir(receipts, { recursive: true });
+      if (!(await fs.promises.lstat(receipts)).isDirectory()) throw new EngineError('storage', 'Invalid torrent import directory.');
+      await fs.promises.writeFile(path.join(receipts, hash), '', { flag: 'wx' }).catch((error) => {
+        if (error.code !== 'EEXIST') throw error;
+      });
+    }
+    return moved;
   }
 
   /** The chunk store may sanitise a filename, so check its dedicated directory. */

@@ -281,7 +281,7 @@ export class Engine extends EventEmitter {
       if (open) return open;
       if (this.adding.has(lookupHash)) return this.#afterAdding(lookupHash, origin, timeoutMs);
     }
-    const saved = lookupHash ? this.resume?.load(lookupHash, { includeBitfield: false }) : null;
+    const saved = lookupHash ? this.resume?.load(lookupHash) : null;
     if (!bytes && HTTP_RE.test(source)) {
       const known = this.bySource(source);
       if (known && (!hint || known.infoHash === hint)) {
@@ -314,11 +314,11 @@ export class Engine extends EventEmitter {
     entry.infoHash = hash;
     const pending = (async () => {
       await this.storage?.prepare(storage);
-      const metadata = await this.#resumeMetadata(hash, storage, saved ?? this.resume?.load(hash, { includeBitfield: false }));
+      const metadata = await this.#resumeMetadata(hash, storage, saved ?? this.resume?.load(hash));
       if (offlineOnly && !metadata) throw new EngineError('notDownloaded', 'The torrent metadata is unavailable offline.');
       if (BACKGROUND_ORIGINS.has(origin)) entry.hadStoredFiles = await this.storage?.hasFiles(storage);
-      const torrentId = metadata ?? (bytes ? Buffer.from(bytes) : source);
-      return this.#create(entry, torrentId, timeoutMs, storage, offlineOnly);
+      const torrentId = metadata?.torrentFile ?? (bytes ? Buffer.from(bytes) : source);
+      return this.#create(entry, torrentId, timeoutMs, storage, offlineOnly, metadata?.bitfield);
     })();
     this.adding.set(hash, pending);
     pending.catch(() => {}).finally(() => this.adding.get(hash) === pending && this.adding.delete(hash));
@@ -353,11 +353,27 @@ export class Engine extends EventEmitter {
     return this.storage?.flatCacheRoots(hash, metadataKnown) ?? [];
   }
 
+  /** On the first cache scan, upgrade older downloads even if they are never replayed. */
+  async migrateLegacyStorage() {
+    if (!this.storage || !this.legacyHashes.size || !this.parseTorrent) return;
+    this.legacyMigration ??= (async () => {
+      for (const hash of this.legacyHashes) {
+        if (this.storageBusy(hash)) continue;
+        await this.#removeStorage(hash, () =>
+          this.#resumeMetadata(hash, this.storagePath(hash), this.resume?.load(hash))
+        ).catch((error) => {
+          console.warn('[engine] could not move an older cached download:', error.code ?? error.name);
+        });
+      }
+    })();
+    await this.legacyMigration;
+  }
+
   storageBusy(infoHash) {
     return this.adding.has(infoHash) || this.storageRemovals.has(infoHash) || Boolean(this.byInfoHash(infoHash));
   }
 
-  /** Reuse known metadata. Existing cached bytes always get a fresh piece check. */
+  /** Reuse the piece map only while the managed files and their volume match. */
   async #resumeMetadata(hash, storage, saved) {
     if (!saved?.torrentFile) return null;
     let parsed;
@@ -368,11 +384,14 @@ export class Engine extends EventEmitter {
       return null;
     }
     this.storage?.checkFiles(parsed.files ?? []);
-    await this.storage?.importFlatCache(hash, storage, parsed.files ?? []);
-    return saved.torrentFile;
+    const imported = await this.storage?.importFlatCache(hash, storage, parsed, saved.bitfield);
+    if (imported) this.cacheRevision++;
+    const unchanged = !imported && saved.fingerprint &&
+      saved.fingerprint === await this.storage?.fingerprint(storage, parsed.files ?? []);
+    return { torrentFile: saved.torrentFile, bitfield: unchanged ? saved.bitfield : null };
   }
 
-  #create(entry, torrentId, timeoutMs, storage, offlineOnly) {
+  #create(entry, torrentId, timeoutMs, storage, offlineOnly, bitfield) {
     const opts = {
       ...(this.storage?.options(storage) ?? { path: this.downloadDir }),
       deselect: true,
@@ -381,6 +400,7 @@ export class Engine extends EventEmitter {
       maxWebConns: 4,
       announce: this.trackers,
       storeCacheSlots: 20,
+      bitfield,
       destroyStoreOnDestroy: false,
       uploads: BACKGROUND_ORIGINS.has(entry.origin) ? false : UPLOAD_SLOTS,
     };
@@ -417,7 +437,7 @@ export class Engine extends EventEmitter {
       entry.timer = null;
       // Nothing of it on disk and no piece map: there is nothing to check. An empty startup
       // piece map makes WebTorrent skip hashing (else it reads every piece and fails each).
-      if (!this.storage?.anyFileOnDisk(torrent)) torrent._hasStartupBitfield = true;
+      if (!bitfield && !this.storage?.anyFileOnDisk(torrent)) torrent._hasStartupBitfield = true;
     });
     entry.addedAt = Date.now();
     this.entries.set(entry.id, entry);

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //
-// A torrent's metadata can be reopened without a peer. Save its most recent piece map as
-// well for existing profiles, but the engine independently checks disk data on reopen.
-// One pair of files per torrent in <userData>/resume, written atomically.
+// A torrent's metadata can be reopened without a peer. Track its piece map with
+// the identity of the storage it describes. The records in <userData>/resume are
+// replaced atomically.
 
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { storageFingerprint } from './torrent-storage.js';
 
 const HASH_RE = /^[0-9a-f]{40}$/;
 /** How often a downloading torrent's piece map is saved. */
@@ -28,7 +29,7 @@ export class ResumeStore {
   }
 
   /**
-   * `{ torrentFile, bitfield }` of a torrent; each is null when not saved. Synchronous (the
+   * Saved torrent metadata and its last piece map. Synchronous (the
    * files are a few kilobytes), so adding a torrent gains no wait a second add could race.
    */
   load(infoHash, { includeBitfield = true } = {}) {
@@ -42,13 +43,15 @@ export class ResumeStore {
       }
     };
     const torrentFile = read('torrent');
-    const bitfield = torrentFile && includeBitfield ? read('bitfield') : null;
+    const verified = torrentFile && includeBitfield ? read('verified') : null;
+    const stamped = verified?.length > 32;
+    const bitfield = stamped ? verified.subarray(32) : torrentFile && includeBitfield ? read('bitfield') : null;
     if (torrentFile) {
       // Touch it, so pruning keeps what is used.
       const now = new Date();
       fsp.utimes(this.#path(infoHash, 'torrent'), now, now).catch(() => {});
     }
-    return { torrentFile, bitfield };
+    return stamped ? { torrentFile, bitfield, fingerprint: verified.subarray(0, 32).toString('hex') } : { torrentFile, bitfield };
   }
 
   /** Saves a torrent's metadata once it is known. */
@@ -71,7 +74,14 @@ export class ResumeStore {
     const buf = Buffer.from(torrent.bitfield.buffer.subarray(0, bytes));
     if (buf.length !== bytes) return;
     await this.ready;
-    await this.#write(this.#path(hash, 'bitfield'), buf);
+    if (torrent.path && torrent.files) {
+      const fingerprint = await storageFingerprint(torrent.path, torrent.files);
+      if (fingerprint) {
+        await this.#write(this.#path(hash, 'verified'), Buffer.concat([Buffer.from(fingerprint, 'hex'), buf]));
+      }
+    } else {
+      await this.#write(this.#path(hash, 'bitfield'), buf);
+    }
   }
 
   async #write(file, bytes) {
@@ -117,7 +127,7 @@ export class ResumeStore {
     if (!HASH_RE.test(infoHash ?? '')) return;
     clearTimeout(this.timers.get(infoHash));
     this.timers.delete(infoHash);
-    await Promise.all(['torrent', 'bitfield'].map(async (ext) => {
+    await Promise.all(['torrent', 'bitfield', 'verified'].map(async (ext) => {
       const file = this.#path(infoHash, ext);
       await this.writes.get(file)?.catch(() => {});
       await fsp.rm(file, { force: true }).catch(() => {});

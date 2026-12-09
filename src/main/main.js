@@ -201,7 +201,7 @@ async function recoverDownloadFolder(folder, reason) {
     if (response === 0) return folder;
     if (response !== 1) return null;
     const pick = await dialog.showOpenDialog({ title: 'Choose a download folder', properties: ['openDirectory', 'createDirectory'] });
-    if (!pick.canceled && pick.filePaths[0]) return pick.filePaths[0];
+    if (!pick.canceled && pick.filePaths[0]) return { folder: pick.filePaths[0], replaceMissing: true };
   }
 }
 
