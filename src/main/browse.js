@@ -10,9 +10,10 @@
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { JsonStore } from './store.js';
-import { parseRelease, titleKey } from '../shared/release.js';
+import { parseRelease, seriesKey, titleKey } from '../shared/release.js';
 import { pickable } from '../shared/quality.js';
 import { META_VERSION } from '../shared/meta/resolve.js';
+import { editionMeta, hasSeasonYear } from '../shared/meta/tvmaze.js';
 import { describeError } from './search.js';
 
 const ROWS_TTL_MS = 30 * 60 * 1000;
@@ -88,7 +89,7 @@ function mergeGroup(into, from) {
  * Each title keeps its best torrents (most seeded first) and the sum of their seeders, which
  * is what "top performing" ranks by, and shows the spelling of its most seeded release.
  */
-export function groupResults(results, kind, { perTitle = TORRENTS_PER_TITLE } = {}) {
+export function groupResults(results, kind, { perTitle = TORRENTS_PER_TITLE, seriesYears } = {}) {
   const groups = new Map();
   for (const r of results) {
     const parsed = parseRelease(r.title);
@@ -98,11 +99,12 @@ export function groupResults(results, kind, { perTitle = TORRENTS_PER_TITLE } = 
     if (r.quality?.kind === 'notVideo' || r.quality?.kind === 'audio') continue;
     const tkey = titleKey(parsed.title);
     if (!tkey) continue;
-    // A series is one title across its seasons and years; a film is a title and a year.
-    const key = kind === 'tv' ? `tv:${tkey}` : `movie:${tkey}:${parsed.year ?? ''}`;
+    const editions = seriesYears?.get(tkey);
+    const year = parsed.year ?? (editions?.size === 1 ? editions.values().next().value : null);
+    const key = kind === 'tv' ? seriesKey(parsed.title, year) : `movie:${tkey}:${year ?? ''}`;
     let g = groups.get(key);
     if (!g) {
-      g = { key, base: `${kind}:${tkey}`, title: parsed.title, titleSeeders: -1, year: parsed.year, kind, seeders: 0, peers: 0, torrents: [], best: null, meta: null };
+      g = { key, base: `${kind}:${tkey}`, title: parsed.title, titleSeeders: -1, year, kind, seeders: 0, peers: 0, torrents: [], best: null, meta: null };
       groups.set(key, g);
     }
     if ((r.seeders ?? 0) > g.titleSeeders) {
@@ -125,29 +127,70 @@ export function groupResults(results, kind, { perTitle = TORRENTS_PER_TITLE } = 
       reason: r.reason,
       indexers: r.indexers,
       published: r.published,
+      year: parsed.year,
       season: parsed.season,
       episode: parsed.episode,
     });
   }
-  if (kind === 'movie') {
-    for (const g of [...groups.values()]) {
-      if (g.year !== null) continue;
-      const dated = [...groups.values()].filter((o) => o !== g && o.base === g.base && o.year !== null);
-      if (dated.length !== 1) continue;
-      mergeGroup(dated[0], g);
-      groups.delete(g.key);
-    }
+  for (const g of [...groups.values()]) {
+    if (g.year !== null || (seriesYears?.get(titleKey(g.title))?.size ?? 0) > 1) continue;
+    const dated = [...groups.values()].filter((o) => o !== g && o.base === g.base && o.year !== null);
+    if (dated.length !== 1) continue;
+    mergeGroup(dated[0], g);
+    groups.delete(g.key);
   }
   const out = [...groups.values()];
   for (const g of out) {
     g.best = g.torrents.reduce((best, t) => (best && bestScore(best) >= bestScore(t) ? best : t), null);
     g.torrents.sort((a, b) => (b.seeders ?? 0) - (a.seeders ?? 0));
+    if (g.kind === 'tv') setSeasonHint(g);
     g.torrents = g.torrents.slice(0, perTitle);
     delete g.titleSeeders;
     delete g.base;
   }
   out.sort((a, b) => b.seeders - a.seeders);
   return out;
+}
+
+function seriesYearsOf(hits) {
+  const years = new Map();
+  for (const hit of hits) {
+    const parsed = parseRelease(hit.title);
+    if (parsed?.kind !== 'tv' || !Number.isInteger(parsed.year)) continue;
+    const key = titleKey(parsed.title);
+    if (!years.has(key)) years.set(key, new Set());
+    years.get(key).add(parsed.year);
+  }
+  return years;
+}
+
+function setSeasonHint(title) {
+  const copy = title.torrents?.find((copy) => copy.year === title.year && hasSeasonYear(copy));
+  if (copy) title.season = copy.season;
+}
+
+/** Older cached series put dated remakes on the same card. Split them before exposing the cache offline. */
+function updateCachedSeries(rows) {
+  const titles = [rows.hero, ...rows.rows.flatMap((r) => r.items)].filter(Boolean);
+  const series = titles.filter((t) => t.kind === 'tv');
+  for (const title of series) setSeasonHint(title);
+  const legacy = series.filter((t) => t.torrents?.some((copy) => copy.year === undefined));
+  if (!legacy.length) return;
+  const seriesYears = seriesYearsOf(legacy.flatMap((t) => t.torrents));
+  const split = new Map();
+  for (const t of legacy) {
+    if (!seriesYears.has(titleKey(t.title))) continue;
+    const hits = [...t.torrents];
+    if (t.best && !hits.some((copy) => copy.key === t.best.key)) hits.push(t.best);
+    const groups = groupResults(hits, 'tv', { seriesYears });
+    if (!groups.length) continue;
+    split.set(t, groups.map((g) => ({
+      ...g, seeders: groups.length === 1 ? t.seeders : g.seeders, peers: groups.length === 1 ? t.peers : g.peers,
+      meta: t.meta?.year === g.year && Number.isInteger(g.year) ? t.meta : null,
+    })));
+  }
+  rows.hero = split.get(rows.hero)?.[0] ?? rows.hero;
+  for (const row of rows.rows) row.items = row.items.flatMap((t) => split.get(t) ?? [t]).slice(0, ROW_SIZE);
 }
 
 /** Whether any title in the rows has torrents behind it (the rows of an index that answered). */
@@ -166,10 +209,11 @@ export class Browse extends EventEmitter {
     this.store = new JsonStore(path.join(dataDir, 'browse-cache.json'), () => null);
     const cached = this.store.loadSync();
     this.cachedRows = cached && typeof cached === 'object' && Array.isArray(cached.rows) ? cached : null;
+    if (this.cachedRows) updateCachedSeries(this.cachedRows);
     // Information of an older shape is looked up again, and so is everything a past run gave up on.
     for (const t of this.cachedRows ? [this.cachedRows.hero, ...this.cachedRows.rows.flatMap((r) => r.items)] : []) {
       if (!t) continue;
-      if (t.meta && t.meta.v !== META_VERSION && !String(t.key).startsWith('tvmaze:')) t.meta = null;
+      if (t.meta && (!editionMeta(t, t.meta) || (t.meta.v !== META_VERSION && !String(t.key).startsWith('tvmaze:')))) t.meta = null;
       delete t.metaTried;
     }
     this.building = null;
@@ -271,10 +315,10 @@ export class Browse extends EventEmitter {
     const known = this.titles.get(t.key) ?? t;
     // Found on an earlier run (or for another row): there at once, with the rows.
     if (!known.meta && this.settings.settings.browse.fetchInfo) {
-      const cached = this.metadata.peek({ kind: t.kind, title: t.title, year: t.year });
+      const cached = editionMeta(t, this.metadata.peek(t));
       if (cached) known.meta = cached;
     }
-    return { ...t, meta: cardMeta(known.meta ?? t.meta ?? null) };
+    return { ...t, meta: cardMeta(editionMeta(t, known.meta) ?? editionMeta(t, t.meta)) };
   }
 
   /**
@@ -307,14 +351,16 @@ export class Browse extends EventEmitter {
       queries().map(async (spec) => {
         try {
           const response = await this.search.quick(spec.q, { categories: spec.categories });
-          return { spec, groups: groupResults(response.results, spec.kind) };
+          return { spec, hits: response.results };
         } catch (err) {
           error ??= describeError(err);
-          return { spec, groups: [] };
+          return { spec, hits: [] };
         }
       }),
     );
-    for (const { spec, groups } of results) byId[spec.id] = groups;
+    // Undated copies can join one edition only if every shelf agrees on the premiered year.
+    const seriesYears = seriesYearsOf(results.filter(({ spec }) => spec.kind === 'tv').flatMap(({ hits }) => hits));
+    for (const { spec, hits } of results) byId[spec.id] = groupResults(hits, spec.kind, { seriesYears: spec.kind === 'tv' ? seriesYears : null });
     const merge = (...lists) => {
       const seen = new Map();
       for (const list of lists) {
@@ -394,10 +440,10 @@ export class Browse extends EventEmitter {
     if (!t || t.meta || t.metaTried || this.enriching.has(key)) return;
     this.enriching.add(key);
     this.metadata
-      .title({ kind: t.kind, title: t.title, year: t.year }, { lane })
+      .title(t, { lane })
       .then((meta) => {
         t.metaTried = true;
-        if (!meta) return;
+        if (!editionMeta(t, meta)) return;
         t.meta = meta;
         this.emit('title-meta', { key, meta: cardMeta(meta) });
       })

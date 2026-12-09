@@ -8,6 +8,7 @@
 
 import { Buffer } from 'node:buffer';
 import { fileKind, isImage } from '../shared/files.js';
+import { hasSeasonYear, tvmazeIdOf } from '../shared/meta/tvmaze.js';
 import { EngineError } from './engine.js';
 
 const MAX_LINK = 16 * 1024;
@@ -79,7 +80,10 @@ export function createCommands(ctx, platform) {
     const title = typeof req?.title === 'string' ? req.title.trim().slice(0, 300) : '';
     if (!key || !title) throw fail('invalid', 'Bad title.');
     const year = Number.isInteger(req.year) && req.year >= 1870 && req.year <= 2100 ? req.year : null;
-    return { key, kind: req.kind === 'tv' ? 'tv' : 'movie', title, year };
+    const kind = req.kind === 'tv' ? 'tv' : 'movie';
+    const tvmazeId = kind === 'tv' ? tvmazeIdOf(req) : null;
+    const season = kind === 'tv' && hasSeasonYear({ year, season: req.season }) ? req.season : null;
+    return { key, kind, title, year, ...(tvmazeId ? { tvmazeId } : {}), ...(season ? { season } : {}) };
   };
   /** An episode to pick in a season pack: `{ season, episode }`, or null. */
   const optionalPick = (pick) => (pick && isInt(pick.season) && isInt(pick.episode) && pick.season < 200 && pick.episode < 5000 ? { season: pick.season, episode: pick.episode } : null);
