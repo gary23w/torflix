@@ -41,13 +41,14 @@ import { JsonStore } from './store.js';
  * @param {object} [opts.share] for sharing to TVs (share.js): `deviceName`, `iconPath`, `onMulticast`
  */
 export async function createCore({ dataDir, defaultDownloadDir, send, version = '0', platform = null, share: shareOpts = {} }) {
-  // A new installation on a computer keeps sharing what was watched (until the ratio in
-  // Settings): Torflix in a browser tab can get a film only from a computer that still has it.
-  // An installation that was here before keeps what it had, and so do the TV and the Pi, which
-  // have no WebRTC to share with a tab over.
+  // On a computer Torflix keeps sharing what was watched (until the ratio in Settings):
+  // Torflix in a browser tab can get a film only from a computer that still has it. It is
+  // switched on once, with a notice where it was off (settings.js). The TV and the Pi, which
+  // have no WebRTC to share with a tab over, keep what they had.
   const onComputer = platform !== 'android-tv' && platform !== 'raspberry-pi';
-  const firstRun = !['settings.json', 'library.json', 'queue.json', 'browse-cache.json'].some((name) => fs.existsSync(path.join(dataDir, name)));
-  const settings = new SettingsStore(dataDir, defaultDownloadDir, { shareAfterWatching: onComputer && firstRun });
+  // Settings are saved only once changed: a library, a queue or Browse rows show Torflix ran here.
+  const usedBefore = ['library.json', 'queue.json', 'browse-cache.json'].some((name) => fs.existsSync(path.join(dataDir, name)));
+  const settings = new SettingsStore(dataDir, defaultDownloadDir, { shareAfterWatching: onComputer, usedBefore });
   const downloadDir = settings.activeDownloadDir;
   await fsp.mkdir(downloadDir, { recursive: true }).catch(() => {});
 

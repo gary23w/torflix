@@ -7,17 +7,43 @@ import path from 'node:path';
 import { SettingsStore } from '../src/main/settings.js';
 import { Downloads } from '../src/main/downloads.js';
 
-test('a first run on a computer shares after watching, and the choice is saved once', async () => {
+test('a first run on a computer shares after watching', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-settings-'));
   try {
     const first = new SettingsStore(dir, dir, { shareAfterWatching: true });
     assert.equal(first.settings.bandwidth.seedAfterWatching, true);
     assert.equal(first.settings.bandwidth.seedRatioTarget, 2);
+    assert.deepEqual(first.view().warnings, []); // a new installation is told nothing
     first.update({ bandwidth: { seedAfterWatching: false } });
-    await first.store.flush?.();
-    await new Promise((r) => setTimeout(r, 100));
-    // Turned off by its owner: the next start leaves it off.
+    await first.store.flush();
+    // Turned off by its owner: the next start leaves it off, and says nothing.
+    const next = new SettingsStore(dir, dir, { shareAfterWatching: true });
+    assert.equal(next.settings.bandwidth.seedAfterWatching, false);
+    assert.deepEqual(next.view().warnings, []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an installation that had sharing off is switched on once, and told', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-settings-'));
+  try {
+    // As an earlier version saved it: sharing off, and no record of the switch.
+    const old = new SettingsStore(dir, dir);
+    old.update({ bandwidth: { peerLimit: 50 } });
+    await old.store.flush();
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
+    delete saved.bandwidth.sharingSwitchedOn;
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify(saved));
+    // A TV or a Pi: nothing changes.
     assert.equal(new SettingsStore(dir, dir).settings.bandwidth.seedAfterWatching, false);
+    const updated = new SettingsStore(dir, dir, { shareAfterWatching: true });
+    assert.equal(updated.settings.bandwidth.seedAfterWatching, true);
+    assert.equal(updated.settings.bandwidth.peerLimit, 50);
+    assert.equal(updated.view().warnings.length, 1);
+    assert.match(updated.view().warnings[0], /Keep sharing after watching/);
+    await updated.store.flush();
+    assert.deepEqual(new SettingsStore(dir, dir, { shareAfterWatching: true }).view().warnings, []);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

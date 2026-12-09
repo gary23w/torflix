@@ -43,10 +43,12 @@ export function defaultSettings() {
     bandwidth: {
       downloadLimitKib: 0,
       uploadLimitKib: 0,
-      // Off unless turned on: only the video being watched downloads. Sharing after watching
-      // starts on in a new installation on a computer (core.js), and off everywhere else.
+      // Off unless turned on: only the video being watched downloads. On a computer, sharing
+      // after watching is switched on once (the constructor, `sharingSwitchedOn` records it),
+      // and is its owner's to turn off after that; on a TV or a Pi it stays as it is.
       backgroundDownloads: false,
       seedAfterWatching: false,
+      sharingSwitchedOn: false,
       seedRatioTarget: 2,
       seedTimeLimitMinutes: 0,
       peerLimit: 40,
@@ -209,23 +211,31 @@ export class SettingsStore extends EventEmitter {
    * @param {string} dataDir the app's data folder
    * @param {string} defaultDownloadDir used when none is chosen
    * @param {object} [opts]
-   * @param {boolean} [opts.shareAfterWatching] this is a first run where sharing after watching
-   *   starts on (a new installation on a computer); the choice is saved, so it is made once
+   * @param {boolean} [opts.shareAfterWatching] on a computer: sharing after watching is
+   *   switched on, once. An installation that had it off is told so at this start.
+   * @param {boolean} [opts.usedBefore] Torflix ran here before, though it saved no settings
    */
-  constructor(dataDir, defaultDownloadDir, { shareAfterWatching = false } = {}) {
+  constructor(dataDir, defaultDownloadDir, { shareAfterWatching = false, usedBefore = false } = {}) {
     super();
     this.store = new JsonStore(path.join(dataDir, 'settings.json'), defaultSettings);
     this.defaultDownloadDir = defaultDownloadDir;
-    this.settings = normalize(this.store.loadSync());
+    const loaded = this.store.loadSync();
+    const existed = usedBefore || this.store.loadedFromFile === true;
+    this.settings = normalize(loaded);
     this.loadProblems = [...this.store.problems, ...sanitize(this.settings)];
-    if (shareAfterWatching) {
-      this.settings.bandwidth.seedAfterWatching = true;
+    if (shareAfterWatching && !this.settings.bandwidth.sharingSwitchedOn) {
+      const b = this.settings.bandwidth;
+      if (existed && !b.seedAfterWatching) {
+        this.loadProblems.push('Torflix now keeps sharing a video after you watched it, until it has uploaded twice what it downloaded: that is how people watching in a browser get it. To stop that, turn off "Keep sharing after watching" in Settings → Bandwidth and seeding.');
+      }
+      b.seedAfterWatching = true;
+      b.sharingSwitchedOn = true;
       this.store.save(this.settings);
     }
     this.restartRequired = new Set();
     // The folder used this run; a change applies after a restart.
     this.activeDownloadDir = this.settings.storage.downloadDir ?? defaultDownloadDir;
-    if (this.loadProblems.length > 0) this.store.save(this.settings);
+    if (this.store.problems.length > 0 || this.loadProblems.some((p) => p.endsWith('was reset'))) this.store.save(this.settings);
   }
 
   /** The settings and what the Settings page needs to explain them. */
