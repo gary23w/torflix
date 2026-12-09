@@ -242,6 +242,15 @@ test('optional sources use only their named origin and filter categories', async
   assert.ok(rarbg.gapMs >= 2000);
 });
 
+test('web search uses the indexes supported by the metadata proxy', async () => {
+  const f = fakeFetch({ 'api.knaben.org': { hits: [] }, 'apibay.org': [] });
+  const settings = { settings: defaultSettings() };
+  Object.assign(settings.settings.search, { theRarBg: true, kickassTorrents: true, knaben1337x: true });
+  const search = new SearchService({ settings, platform: 'web', fetchImpl: f.impl });
+  await search.quick('synthetic');
+  assert.deepEqual(f.calls.map(({ host }) => host).sort(), ['api.knaben.org', 'apibay.org']);
+});
+
 test('optional index settings default off and change which cached searches apply', async () => {
   const f = fakeFetch({
     'api.knaben.org': { hits: [] },

@@ -7,7 +7,6 @@
 // are asked gently.
 
 import { EventEmitter } from 'node:events';
-import { setTimeout as delay } from 'node:timers/promises';
 import { kindOfCategoryIds, parseQuality, rank, reason, watchScore } from '../shared/quality.js';
 import { userAgent as torflixUserAgent } from '../shared/meta/util.js';
 import { magnetHash, SOURCES } from './indexers.js';
@@ -17,6 +16,19 @@ const CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_QUERY_LENGTH = 200;
 /** Least time between the starts of two requests to one host. */
 const HOST_GAP_MS = 350;
+
+/** Wait for an index's next turn, or release it as soon as the search is cancelled. */
+function delay(ms, signal) {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
+  });
+}
 
 /** A search that failed as a whole: its message is already what the window shows. */
 export class SearchError extends Error {}
@@ -220,7 +232,8 @@ export class SearchService {
   constructor({ settings, version = '0', platform = null, sources = SOURCES, fetchImpl = globalThis.fetch } = {}) {
     this.settings = settings;
     this.userAgent = torflixUserAgent(version, platform);
-    this.sources = sources;
+    // The web app's metadata proxy serves its two existing indexes.
+    this.sources = platform === 'web' ? sources.filter(({ option }) => !option) : sources;
     this.fetchImpl = fetchImpl;
     this.current = null;
     /** @type {Map<string, {at:number, search:Search}>} */
@@ -321,7 +334,7 @@ export class SearchService {
     const turn = (this.turns.get(host) ?? Promise.resolve()).then(async () => {
       if (signal.aborted) return;
       const wait = gapMs - (Date.now() - (this.lastRequest.get(host) ?? 0));
-      if (wait > 0) await delay(wait, undefined, { signal }).catch(() => {});
+      if (wait > 0) await delay(wait, signal);
       if (!signal.aborted) this.lastRequest.set(host, Date.now());
     });
     this.turns.set(host, turn);

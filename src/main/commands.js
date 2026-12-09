@@ -293,6 +293,12 @@ export function createCommands(ctx, platform) {
   });
 
   // ----- file explorer previews -----
+  // The community (social.js): one command, the action by name.
+  handle('social', (action, args) => {
+    if (typeof action !== 'string' || action.length > 32 || (args !== undefined && args !== null && typeof args !== 'object')) throw fail('badRequest', 'That is not a community request.');
+    return ctx.social.call(action, args ?? {});
+  });
+
   handle('previewFile', async (id, fileIndex) => {
     const e = entryOf(id);
     if (!isInt(fileIndex)) throw fail('invalid', 'Bad file index.');

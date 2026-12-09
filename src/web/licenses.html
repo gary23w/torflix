@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self'" />
+    <link rel="icon" type="image/svg+xml" href="assets/mark.svg" />
+    <title>Torflix: licences</title>
+    <style>
+      body { font: 16px/1.55 system-ui, sans-serif; max-width: 46rem; margin: 2.5rem auto; padding: 0 1.25rem; color: #e8e8e8; background: #111; }
+      a { color: #ff6b5e; }
+      h1 { font-size: 1.5rem; }
+      h2 { font-size: 1.1rem; margin-top: 2rem; }
+      code { font-size: 0.9em; background: #222; padding: 0.1em 0.3em; border-radius: 3px; overflow-wrap: anywhere; }
+    </style>
+  </head>
+  <body>
+    <h1>Licences</h1>
+    <p><a href="renderer/">Back to Torflix</a></p>
+
+    <h2>Torflix</h2>
+    <p>
+      Torflix is open source under the MIT licence or the Apache License 2.0, at your choice. Its source, with this
+      site's, is at <a href="https://github.com/gary23w/torflix">github.com/gary23w/torflix</a>.
+    </p>
+
+    <h2>FFmpeg</h2>
+    <p>
+      To play Dolby Digital, Dolby Digital Plus, TrueHD and DTS sound, which browsers do not decode, this site uses
+      libraries of the <a href="https://ffmpeg.org/">FFmpeg</a> project (libavformat, libavcodec, libswresample and
+      libavutil, version 6.0.1), compiled to WebAssembly in the file <code>renderer/tfaudio.wasm</code>. FFmpeg is
+      licensed under the GNU Lesser General Public License, version 2.1 or later:
+      <a href="licenses/FFmpeg-LGPL-2.1.txt">the licence's text</a>. FFmpeg is built here without its GPL and nonfree
+      parts.
+    </p>
+    <p>
+      The libraries are built from FFmpeg's unchanged source,
+      <a href="https://ffmpeg.org/releases/ffmpeg-6.0.1.tar.xz">ffmpeg-6.0.1.tar.xz</a> (SHA-256
+      <code>9b16b8731d78e596b4be0d720428ca42df642bb2d78342881ff7f5bc29fc9623</code>). The script that configures and
+      builds them, with every option used, is <code>tools/web/build-audio.sh</code> in Torflix's source, and the
+      program that calls them is <code>src/web/audio/tfaudio.c</code>. With those you can build the file again from
+      FFmpeg's source, or from a version of FFmpeg you have changed, and use it in place of this one.
+    </p>
+
+    <h2>Emscripten</h2>
+    <p>
+      The WebAssembly file and its loader (<code>renderer/tfaudio.js</code>) are built with
+      <a href="https://emscripten.org/">Emscripten</a> and contain parts of its runtime and C library, available
+      under the MIT licence and the University of Illinois/NCSA Open Source License.
+    </p>
+  </body>
+</html>

@@ -1,0 +1,6 @@
+lib/
+.vercel/
+.env*
+
+.vercel
+.env*

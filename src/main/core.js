@@ -9,7 +9,8 @@ import path from 'node:path';
 import fsp from 'node:fs/promises';
 import { SettingsStore } from './settings.js';
 import { Library } from './library.js';
-import { Engine } from './engine.js';
+import { Engine, EXTRA_TRACKERS } from './engine.js';
+import { WEB_TRACKERS } from '../shared/web-trackers.js';
 import { ResumeStore } from './resume.js';
 import { StreamServer } from './stream-server.js';
 import { Streams } from './streams.js';
@@ -23,6 +24,8 @@ import { Downloads } from './downloads.js';
 import { Cache } from './cache.js';
 import { MediaTools } from './media-tools.js';
 import { ShareServer } from './share.js';
+import { Social } from './social.js';
+import { JsonStore } from './store.js';
 
 /**
  * Starts the services and wires their events to `send(name, payload)`. Background downloads
@@ -45,7 +48,11 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   // Saved metadata and piece maps: adding a torrent again needs no peer and no rehash.
   const resume = new ResumeStore(path.join(dataDir, 'resume'));
   resume.prune().catch(() => {});
-  const engine = new Engine({ downloadDir, settings, resume });
+  // On a computer the engine also meets peers over WebRTC, through WebSocket trackers: that is
+  // how Torflix in a browser tab (src/web), which can reach no ordinary peer, gets what this
+  // one has. The TV and Raspberry Pi bundles have no WebRTC (tools/android/webrtc-stub.js).
+  const webrtc = platform !== 'android-tv' && platform !== 'raspberry-pi';
+  const engine = new Engine({ downloadDir, settings, resume, webrtc, trackers: webrtc ? [...EXTRA_TRACKERS, ...WEB_TRACKERS] : EXTRA_TRACKERS });
   const server = new StreamServer();
   const media = new MediaTools({ settings });
   const streams = new Streams({ engine, server, library, settings, media });
@@ -65,6 +72,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   const titles = new Titles({ browse, metadata, search, library });
   const downloads = new Downloads({ engine, library, streams, settings });
   const cache = new Cache({ downloadDir, engine, library, settings });
+  const social = new Social({ store: new JsonStore(path.join(dataDir, 'account.json'), () => ({})), serviceOf: () => settings.settings.community.service });
   const share = new ShareServer({ dataDir, settings, library, browse, titles, streams, version, ...shareOpts });
 
   await Promise.all([engine.start(), server.listen()]);
@@ -90,7 +98,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   });
   share.on('status', () => share.status().then((status) => send('share-status', status)));
 
-  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, downloadDir, browse, titles, metadata, media, share };
+  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, downloadDir, browse, titles, metadata, media, share, social };
 
   ctx.startBackground = () => {
     downloads.start();

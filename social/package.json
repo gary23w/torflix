@@ -1,0 +1,10 @@
+{
+  "name": "torflix-social",
+  "private": true,
+  "description": "Torflix's community service: members' posts, ratings, comments, reposts and feeds, kept in Redis.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": "22.x"
+  }
+}

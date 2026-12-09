@@ -343,9 +343,9 @@ export class ShareServer extends EventEmitter {
    * @param {string} [opts.iconPath] a PNG for players' server lists
    * @param {(on: boolean) => void} [opts.onMulticast] the platform must let multicast in (Android Wi-Fi)
    */
-  constructor({ dataDir, settings, library, browse, titles, streams, version = '0', deviceName = null, iconPath = null, onMulticast = null }) {
+  constructor({ dataDir, settings, library, browse, titles, streams, version = '0', deviceName = null, iconPath = null, onMulticast = null, resolveNetworks = currentNetworks }) {
     super();
-    Object.assign(this, { dataDir, settings, library, browse, titles, streams, version, iconPath, onMulticast });
+    Object.assign(this, { dataDir, settings, library, browse, titles, streams, version, iconPath, onMulticast, resolveNetworks });
     this.name = `Torflix on ${String(deviceName || os.hostname() || 'this device').slice(0, 60)}`;
     this.serverHeader = `${os.type()}/${os.release()} UPnP/1.0 Torflix/${version}`;
     this.http = null;
@@ -362,7 +362,8 @@ export class ShareServer extends EventEmitter {
     this.updateId = 1;
     /** The video this server started: `{ id, streamId, url, name }`. */
     this.current = null;
-    this.opening = new Map();
+    this.playback = null;
+    this.opening = null;
     this.relays = 0;
     this.idleTimer = null;
     this.seriesCache = new Map();
@@ -379,6 +380,7 @@ export class ShareServer extends EventEmitter {
   /** Starts or stops to match Settings. */
   apply() {
     const want = this.enabled;
+    if (!want) this.playback?.abort();
     this.pending = this.pending.then(() => (want ? this.#start() : this.#stop())).catch((err) => {
       this.error = err?.message ?? String(err);
       console.error('[share]', this.error);
@@ -404,8 +406,9 @@ export class ShareServer extends EventEmitter {
     this.error = null;
     this.uuid ??= await this.#identity();
     this.icon ??= await this.#loadIcon();
-    this.networks = await currentNetworks();
+    this.networks = await this.resolveNetworks();
     await this.#listen();
+    this.playback = new AbortController();
     try {
       await this.#ssdp();
     } catch (err) {
@@ -428,6 +431,9 @@ export class ShareServer extends EventEmitter {
   }
 
   async #stop() {
+    this.playback?.abort();
+    this.playback = null;
+    this.opening = null;
     if (!this.http && !this.udp) return;
     clearInterval(this.timer);
     this.timer = null;
@@ -457,6 +463,7 @@ export class ShareServer extends EventEmitter {
 
   /** Stops for good (quitting): says goodbye on the network. */
   close() {
+    this.playback?.abort();
     this.pending = this.pending.then(() => this.#stop()).catch(() => {});
     return this.pending;
   }
@@ -548,7 +555,7 @@ export class ShareServer extends EventEmitter {
   /** Networks come and go (Wi-Fi reconnects): looks again, then announces itself again. */
   async #refresh() {
     if (!this.http) return;
-    this.networks = await currentNetworks();
+    this.networks = await this.resolveNetworks();
     if (this.udp) this.#join();
     this.#announce(true);
   }
@@ -811,28 +818,65 @@ export class ShareServer extends EventEmitter {
    * and the stream server's answer is relayed with the player's range.
    */
   async #media(req, res, id) {
+    const signal = this.playback?.signal;
+    if (!signal || signal.aborted || !this.enabled) return end(res, 503);
+    if (res.destroyed) return;
     let open = this.current?.id === id && this.streams.get(this.current.streamId) ? this.current : null;
     if (!open) {
-      let opening = this.opening.get(id);
-      if (!opening) {
-        opening = this.#open(id).finally(() => this.opening.delete(id));
-        this.opening.set(id, opening);
-      }
+      const current = this.opening;
+      const opening = current?.id === id && !current.controller.signal.aborted ? current : this.#beginOpen(id, signal);
+      opening.waiters.add(res);
+      const leave = () => {
+        opening.waiters.delete(res);
+        if (this.opening === opening && opening.waiters.size === 0) opening.controller.abort();
+      };
+      res.once('close', leave);
       try {
-        open = await opening;
+        open = await opening.promise;
       } catch (err) {
+        if (signal.aborted || res.destroyed) return;
+        if (opening.controller.signal.aborted) return end(res, 503);
         console.error(`[share] cannot play ${id}: ${err?.message ?? err}`);
         return end(res, err?.kind === 'notFound' ? 404 : 503);
+      } finally {
+        res.off('close', leave);
+        leave();
       }
+    }
+    if (signal.aborted) return;
+    if (res.destroyed) {
+      this.#busy(0);
+      return;
     }
     this.#relay(req, res, open);
   }
 
-  async #open(id) {
+  #beginOpen(id, shareSignal) {
+    this.opening?.controller.abort();
+    const controller = new AbortController();
+    const signal = AbortSignal.any([shareSignal, controller.signal]);
+    const opening = { id, controller, promise: null, waiters: new Set() };
+    this.opening = opening;
+    let rejectAborted;
+    const aborted = new Promise((_resolve, reject) => { rejectAborted = () => reject(signal.reason); });
+    signal.addEventListener('abort', rejectAborted, { once: true });
+    opening.promise = Promise.race([this.#open(id, signal), aborted]).finally(() => {
+      signal.removeEventListener('abort', rejectAborted);
+      if (this.opening === opening) this.opening = null;
+    });
+    return opening;
+  }
+
+  async #open(id, signal) {
     const target = await this.#target(id);
+    signal.throwIfAborted();
     if (!target) throw Object.assign(new Error('No such video.'), { kind: 'notFound' });
     // From the start: a TV's player keeps its own place.
-    const info = await this.streams.start({ ...target, bytes: null, positionSecs: 0 });
+    const info = await this.streams.start({ ...target, bytes: null, positionSecs: 0, externalPlayer: true, signal });
+    if (signal.aborted) {
+      this.streams.stop(info.streamId, 'request');
+      signal.throwIfAborted();
+    }
     this.current = { id, streamId: info.streamId, url: info.url, name: info.fileName };
     console.log(`[share] playing ${info.fileName} for a player on the network`);
     return this.current;

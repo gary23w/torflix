@@ -1,0 +1,76 @@
+name: Web app
+
+# Builds the web app (tools/web/build.mjs), with its audio converter (tools/web/build-audio.sh),
+# and puts it on GitHub Pages.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/web.yml
+      - src/**
+      - assets/**
+      - tools/web/**
+      - package.json
+      - package-lock.json
+  pull_request:
+    paths:
+      - .github/workflows/web.yml
+      - src/web/**
+      - tools/web/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  EMSCRIPTEN_VERSION: 7.0.4
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - name: Emscripten
+        run: |
+          mkdir -p "$HOME/torflix-wasm"
+          git clone --depth 1 --branch "$EMSCRIPTEN_VERSION" https://github.com/emscripten-core/emsdk.git "$HOME/torflix-wasm/emsdk"
+          cd "$HOME/torflix-wasm/emsdk"
+          ./emsdk install "$EMSCRIPTEN_VERSION"
+          ./emsdk activate "$EMSCRIPTEN_VERSION"
+      - name: Audio converter
+        run: bash tools/web/build-audio.sh
+      - name: Site
+        run: |
+          node tools/web/build.mjs
+          test -f dist/web/renderer/tfaudio.wasm
+          test -f dist/web/licenses/FFmpeg-LGPL-2.1.txt
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: dist/web
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

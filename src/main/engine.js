@@ -12,7 +12,7 @@ import { fileKind, sortFiles } from '../shared/files.js';
 import { dialWide, PENDING_CONNECTS, quickConnect, quickKeys, quickRamp } from './swarm.js';
 
 /** Public trackers added to magnet links so sparse links still find peers. */
-const EXTRA_TRACKERS = [
+export const EXTRA_TRACKERS = [
   'udp://tracker.opentrackr.org:1337/announce',
   'udp://open.demonii.com:1337/announce',
   'udp://open.stealth.si:80/announce',
@@ -59,6 +59,8 @@ class Entry {
     /** `deadline(ms)` restarts the metadata timeout; `deadline(null)` clears it. */
     this.deadline = () => {};
     this.timer = null;
+    /** What the metadata timeout says instead of its usual message (the web app's: patience.js). */
+    this.timeoutMessage = null;
     this.addedAt = Date.now();
     this.lastUsedAt = Date.now();
     /** File indexes the background downloader selected. */
@@ -115,9 +117,15 @@ export class Engine extends EventEmitter {
    * @param {object} opts
    * @param {string} opts.downloadDir
    * @param {import('./settings.js').SettingsStore} opts.settings
+   * @param {string[]} [opts.trackers] added to every torrent
+   * @param {boolean} [opts.webrtc] meet peers over WebRTC too
    */
-  constructor({ downloadDir, settings, resume = null }) {
+  constructor({ downloadDir, settings, resume = null, trackers = EXTRA_TRACKERS, webrtc = false }) {
     super();
+    /** Trackers added to every torrent (the web app's are WebSocket trackers). */
+    this.trackers = trackers;
+    /** Whether peers are also met over WebRTC, through WebSocket trackers. */
+    this.webrtc = webrtc;
     this.downloadDir = downloadDir;
     this.settings = settings;
     /** @type {import('./resume.js').ResumeStore|null} saved metadata and piece maps */
@@ -164,8 +172,8 @@ export class Engine extends EventEmitter {
       dht: true,
       lsd: true,
       utPex: true,
-      tracker: { wrtc: false },
-      userAgent: 'Torflix/0.31.1',
+      tracker: this.webrtc ? {} : { wrtc: false },
+      userAgent: 'Torflix/0.32.0',
     });
     this.client = client;
     client.on('error', (err) => this.#onClientError(client, err));
@@ -343,7 +351,7 @@ export class Engine extends EventEmitter {
       deselect: true,
       strategy: 'sequential',
       maxWebConns: 4,
-      announce: EXTRA_TRACKERS,
+      announce: this.trackers,
       storeCacheSlots: 20,
       destroyStoreOnDestroy: false,
       uploads: BACKGROUND_ORIGINS.has(entry.origin) ? false : UPLOAD_SLOTS,
@@ -387,7 +395,7 @@ export class Engine extends EventEmitter {
         entry.timer = setTimeout(() => {
           if (entry.ready || settled) return;
           log('metadata timed out', `(${torrent.numPeers} peers, ${torrent._peersLength ?? 0} seen)`);
-          finish(new EngineError('timeout', 'No peers answered with the torrent’s details. Check the link, or try again later.'));
+          finish(new EngineError('timeout', entry.timeoutMessage ?? 'No peers answered with the torrent’s details. Check the link, or try again later.'));
           // Without metadata nothing was written: never delete what may be on disk.
           this.remove(entry, { destroyStore: false }).catch(() => {});
         }, ms);
@@ -583,7 +591,7 @@ export async function resolveRemote(url) {
       res = await fetch(current, {
         redirect: 'manual',
         signal: AbortSignal.timeout(20_000),
-        headers: { Accept: 'application/x-bittorrent, */*', 'User-Agent': 'Torflix/0.31.1' },
+        headers: { Accept: 'application/x-bittorrent, */*', 'User-Agent': 'Torflix/0.32.0' },
       });
     } catch (err) {
       throw new EngineError('fetch', 'The .torrent file could not be fetched from that link.');

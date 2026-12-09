@@ -6,6 +6,7 @@ import { formatBytes } from '../../shared/format.js';
 
 /** What turning the metadata service back on sets (the main process' default). */
 const DEFAULT_META_SERVICE = 'https://torflix-meta.vercel.app';
+const DEFAULT_COMMUNITY_SERVICE = 'https://torflix-social.vercel.app';
 
 export class SettingsView {
   constructor(root, { api, onChanged, onError }) {
@@ -222,10 +223,14 @@ export class SettingsView {
         ),
         section(
           'Search',
-          h('p.help', { style: { margin: '0 0 0.5rem', color: 'var(--text-muted)', fontSize: '0.85rem' } }, 'Knaben, The Pirate Bay and any enabled index receive search terms and your IP address directly from this device. Pasting a magnet link only contacts the swarm.'),
-          toggle('search.theRarBg', 'Search The RarBg', 'Include results from therarbg.com.', s.search.theRarBg, (v) => this.update({ search: { theRarBg: v } })),
-          toggle('search.kickassTorrents', 'Search KickassTorrents', 'Include results from kickasstorrents.xyz.', s.search.kickassTorrents, (v) => this.update({ search: { kickassTorrents: v } })),
-          toggle('search.knaben1337x', 'Search 1337x via Knaben', 'Include magnet links from the 1337x feed on rss.knaben.org.', s.search.knaben1337x, (v) => this.update({ search: { knaben1337x: v } })),
+          h('p.help', { style: { margin: '0 0 0.5rem', color: 'var(--text-muted)', fontSize: '0.85rem' } }, this.api.platform === 'web'
+            ? 'The metadata service passes search terms to Knaben and The Pirate Bay.'
+            : 'Knaben, The Pirate Bay and any enabled index receive search terms and your IP address directly from this device. Pasting a magnet link only contacts the swarm.'),
+          this.api.platform !== 'web' ? [
+            toggle('search.theRarBg', 'Search The RarBg', 'Include results from therarbg.com.', s.search.theRarBg, (v) => this.update({ search: { theRarBg: v } })),
+            toggle('search.kickassTorrents', 'Search KickassTorrents', 'Include results from kickasstorrents.xyz.', s.search.kickassTorrents, (v) => this.update({ search: { kickassTorrents: v } })),
+            toggle('search.knaben1337x', 'Search 1337x via Knaben', 'Include magnet links from the 1337x feed on rss.knaben.org.', s.search.knaben1337x, (v) => this.update({ search: { knaben1337x: v } })),
+          ] : null,
           toggle('search.hideAdult', 'Hide adult categories', null, s.search.hideAdult, (v) => this.update({ search: { hideAdult: v } })),
           toggle('search.preloadTopResult', 'Preload the best pick', 'Fetch the start of the best search result, and of the title opened on Browse, so Play starts at once. Uses your connection for videos you may not watch; never uploaded, deleted if unused.', s.search.preloadTopResult, (v) => this.update({ search: { preloadTopResult: v } })),
           toggle('search.prefetchResults', 'Fetch details and pictures from results', 'Joins the swarms of the results on screen for their file lists and a picture from inside each torrent. Posters from TVmaze and Wikipedia show either way.', s.search.prefetchResults, (v) => this.update({ search: { prefetchResults: v } })),
@@ -286,8 +291,33 @@ export class SettingsView {
           ),
         ),
         section(
+          'Community',
+          toggle(
+            'community.service',
+            'Torflix community',
+            'Members post torrents, and rate, comment on and repost each other’s. An account is a Solana wallet address. The service (torflix-social.vercel.app, open source) sees a member’s address and what they do there; it is asked nothing until you make an account. Off: the Community page and its row on Browse are gone.',
+            Boolean(s.community.service),
+            (v) => this.update({ community: { service: v ? DEFAULT_COMMUNITY_SERVICE : '' } }),
+          ),
+        ),
+        section(
           'Advanced',
-          h(
+          this.api.platform === 'web'
+            ? h(
+                'div.field.block',
+                null,
+                h('span.label', null, 'Dolby and DTS audio'),
+                h(
+                  'span.help',
+                  null,
+                  'Many releases carry Dolby Digital, Dolby Digital Plus, TrueHD or DTS audio, which browsers cannot decode. ',
+                  this.tools?.ffmpeg
+                    ? `This site converts that audio in your browser as the video plays, with FFmpeg's decoders (version ${this.tools.version}). `
+                    : 'This site was built without its audio converter, so those videos are silent. ',
+                  h('a', { href: '../licenses.html', target: '_blank', rel: 'noopener' }, 'Licences'),
+                ),
+              )
+            : h(
             'div.field.block.desktop-only',
             null,
             h('span.label', null, 'FFmpeg (for Dolby and DTS audio)'),
