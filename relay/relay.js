@@ -192,8 +192,12 @@ export function createRelay({ origins = [], limits = {}, makeClient = null, stor
         heldBytes += buf.length;
       }
       this.pieces.set(index, buf);
+      // The oldest piece no reader is about to ask for goes first: one inside what is fetched
+      // ahead would be fetched again at once, pushing out another.
       while (heldBytes > lim.heldBytes && held.length > 1) {
-        const old = held.shift();
+        const at = held.findIndex((h) => !(h.store.torrent.relayWindows ?? []).some((w) => h.index >= w.from && h.index <= w.to));
+        if (at < 0) break;
+        const [old] = held.splice(at, 1);
         heldBytes -= old.bytes;
         if (old.store.pieces.delete(old.index)) old.store.torrent._markUnverified?.(old.index);
       }
@@ -287,7 +291,9 @@ export function createRelay({ origins = [], limits = {}, makeClient = null, stor
    */
   const ahead = (torrent, first, last, bytes = lim.aheadBytes, priority = 5) => {
     const windows = (torrent.relayWindows ??= []);
-    const span = Math.max(1, Math.ceil(bytes / torrent.pieceLength));
+    // Everything fetched ahead, for every reader of every torrent, fits in what may be held.
+    const readersNow = [...open.values()].reduce((n, e) => n + (e.torrent.relayWindows?.length ?? 0), 0);
+    const span = Math.max(1, Math.ceil(Math.min(bytes, lim.heldBytes / Math.max(1, readersNow + 1)) / torrent.pieceLength));
     const count = torrent.pieces?.length ?? Math.ceil(Math.max(...torrent.files.map((f) => f.offset + f.length)) / torrent.pieceLength);
     const to = Math.min(count - 1, last + span);
     // The reader this request carries on: the one it is inside or just past, else one it is just before.

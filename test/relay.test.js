@@ -131,6 +131,27 @@ test('the relay keeps fetching ahead of each reader, and starts on a torrent whe
   assert.deepEqual(calls.splice(0), [['deselect', 8, 9], ['select', 7, 9, 5], ['select', 1, 3, 5]]);
 });
 
+test('past what the relay may hold, a piece fetched ahead for a reader is never the one dropped', async () => {
+  let torrent;
+  const makeClient = () => ({
+    add(_id, opts) {
+      torrent = Object.assign(new EventEmitter(), {
+        metadata: true, pieceLength: 8, destroyed: false, numPeers: 1, torrentFile: Buffer.from('d4:infoe'),
+        files: [{ path: 'a.mp4', offset: 0, length: 80 }], bitfield: { get: () => true },
+        select() {}, deselect() {}, critical() {}, destroy() {}, _markUnverified() {},
+      });
+      torrent.store = new opts.store(8, { torrent });
+      return torrent;
+    },
+  });
+  const handle = createRelay({ makeClient, limits: { heldBytes: 24, aheadBytes: 16, warmBytes: 8, warmTailBytes: 0, readers: 2 } });
+  // Readers at the start (pieces 0 and 1) and at the end (piece 9); three pieces may be held.
+  await handle({ method: 'GET', path: `open/${A}.torrent` });
+  for (const i of [5, 0, 1, 9, 6]) torrent.store.put(i, Buffer.alloc(8));
+  assert.deepEqual([...torrent.store.pieces.keys()].sort(), [0, 1, 9]);
+  assert.equal(JSON.parse((await handle({ method: 'GET', path: 'health' })).body).heldBytes, 24);
+});
+
 /** The community database, as far as the relay uses it. */
 function fakeStore(values = {}, sets = {}) {
   return {
