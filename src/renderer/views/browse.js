@@ -5,13 +5,16 @@
 // grouped by title) plus what is streaming and airing today; posters and information fill in
 // as they arrive. A card opens the title's own page (title.js).
 
-import { h, icon, ICONS, replace, clear } from '../lib/dom.js';
+import { h, icon, ICONS, replace, clear, prefersReducedMotion } from '../lib/dom.js';
+import { ChoiceField } from '../lib/choice-menu.js';
 import { posterCard, fillCard, rankCard } from './poster-card.js';
 import { seriesKey, titleKey } from '../../shared/release.js';
 import { watchedRelease } from '../../shared/copies.js';
-import { editionMeta, tvmazeIdOf } from '../../shared/meta/tvmaze.js';
+import { editionMeta, titleSeriesId, tvmazeIdOf } from '../../shared/meta/tvmaze.js';
 import { formatTime } from '../../shared/format.js';
 import { fileKey, resumePosition } from '../../shared/watch.js';
+import { BROWSE_GENRES, FIRST_RELEASE_YEAR, browseYear, genreKey, matchesBrowseFilters } from '../../shared/browse-filters.js';
+import { DEFAULT_INDEX_SCOPE, INDEX_PROVIDERS, indexEnabled, indexScope } from '../../shared/index-providers.js';
 
 /** How long Browse is on screen before its hero's best torrent is preloaded. */
 const HERO_PRELOAD_DELAY_MS = 3000;
@@ -69,6 +72,27 @@ export function continueWatching(items) {
   return out;
 }
 
+const SCROLL_STEP = 0.8;
+const browseName = (title) => title.meta?.title || title.title;
+const DEFAULT_CATEGORIES = [['', 'All titles'], ['movie', 'Films'], ['tv', 'Series']];
+
+function mergeBrowseTitles(first, other) {
+  const copies = new Map();
+  for (const copy of [...(first.torrents ?? []), ...(other.torrents ?? [])]) {
+    const id = copy.infoHash ?? copy.key ?? copy.link;
+    if (!copies.has(id)) copies.set(id, copy);
+  }
+  const meta = first.meta && other.meta ? { ...other.meta, ...first.meta,
+    poster: first.meta.poster ?? other.meta.poster, rating: first.meta.rating ?? other.meta.rating,
+    genres: [...new Set([...(first.meta.genres ?? []), ...(other.meta.genres ?? [])])],
+  } : first.meta ?? other.meta;
+  const torrents = [...copies.values()];
+  const seeders = Math.max(first.seeders ?? 0, other.seeders ?? 0, torrents.reduce((sum, copy) => sum + (copy.seeders ?? 0), 0));
+  return { ...other, ...first, meta, seeders, best: first.best ?? other.best,
+    torrents,
+  };
+}
+
 export class BrowseView {
   constructor(root, { api, onPlay, onOpenTitle, onSearch, onError }) {
     this.root = root;
@@ -78,9 +102,21 @@ export class BrowseView {
     this.onSearch = onSearch;
     this.onError = onError;
     this.view = null;
+    this.enabled = true;
+    this.audioLanguage = '';
+    this.providerScope = DEFAULT_INDEX_SCOPE;
+    this.hasIndexes = true;
+    this.visible = false;
+    this.loadRequest = 0;
+    this.continueRequest = 0;
+    this.continueDeferred = false;
     this.loading = false;
     this.cards = new Map();
+    this.matchCards = new Map();
     this.titles = new Map();
+    this.filterSettings = '';
+    this.explicitCategory = false;
+    this.filterFrame = null;
     this.render();
   }
 
@@ -89,64 +125,226 @@ export class BrowseView {
     this.rowsEl = h('div.rows');
     this.status = h('p.browse-status', { 'aria-live': 'polite' });
     this.continueEl = h('div.rows.continue-rows');
-    replace(this.root, h('div.browse', null, this.hero, this.status, this.continueEl, this.rowsEl));
+    this.continueEl.addEventListener('focusout', (event) => {
+      if (this.visible && this.continueDeferred && !this.continueEl.contains(event.relatedTarget)) {
+        queueMicrotask(() => this.loadContinue());
+      }
+    });
+    this.fields = {};
+    const field = (key, label, options, layout) => {
+      const choice = new ChoiceField(label, options, {
+        layout, attrs: { dataset: { key: 'browse-' + key } },
+        onSelect: key === 'kind' ? () => { this.explicitCategory = true; } : undefined,
+        onChange: (value) => {
+          if (key === 'genre' && value && !this.explicitCategory && !this.fields.kind.value) this.fields.kind.value = 'movie';
+          this.changeFilters();
+        },
+      });
+      this.fields[key] = choice;
+      return h('div.browse-field', null, h('span', { 'aria-hidden': 'true' }, label), choice.button);
+    };
+    this.reset = h('button.btn.small', { type: 'button', hidden: true, onclick: () => {
+      this.fields.kind.button.focus();
+      this.resetFilters();
+    } }, 'Clear filters');
+    this.filters = h('div.browse-filters', { role: 'group', 'aria-label': 'Filter and sort Browse titles', hidden: true },
+      field('kind', 'Category', DEFAULT_CATEGORIES, 'categories'),
+      field('genre', 'Genre', [['', 'All genres']], 'grid'),
+      field('year', 'Release year', [['', 'All years']], 'years'),
+      field('sort', 'Sort by', [['', 'Most seeded'], ['year', 'Newest first'], ['rating', 'Highest rated'], ['name', 'Title A–Z']]),
+      this.reset);
+    this.matches = h('ul.browse-grid', { role: 'list', dataset: { row: 'filtered' } });
+    this.matchCount = h('p', { role: 'status' });
+    this.filtered = h('section.browse-matches', { hidden: true, 'aria-label': 'Filtered titles' }, this.matchCount, this.matches);
+    replace(this.root, h('div.browse', null, this.hero, this.status, this.filters, this.filtered, this.continueEl, this.rowsEl));
+    this.updateFilters();
   }
 
   /** The page is on screen: load it (once) and let the main process fill in information. */
   show() {
+    this.visible = true;
     this.api.browseVisible(true).catch(() => {});
     if (!this.view && !this.loading) this.load();
+    this.changeFilters();
     this.loadContinue();
   }
 
   /** The Continue watching row, from the library: what was stopped partway, newest first. */
   async loadContinue() {
+    if (!this.enabled) return;
+    const request = ++this.continueRequest;
     const list = continueWatching(await this.api.libraryItems().catch(() => []));
-    const signature = list.map((t) => `${t.key}|${t.note}`).join(',');
+    if (!this.enabled || request !== this.continueRequest) return;
+    const signature = list.map((t) => `${t.key}|${t.tvmazeId ?? ''}|${t.resumeFile ?? ''}|${t.note}`).join(',');
     // Redrawn only when it changed, and never under the remote's focus.
-    if (signature === this.continueSignature || this.continueEl.contains(document.activeElement)) return;
+    this.continueDeferred = signature !== this.continueSignature && this.continueEl.contains(document.activeElement);
+    if (signature === this.continueSignature || this.continueDeferred) return;
     this.continueSignature = signature;
     if (list.length === 0) return clear(this.continueEl);
     const cards = list.map((t) => {
-      const known = this.titles.get(t.key)?.meta ?? null;
-      const card = posterCard(t, { onOpen: () => this.onOpenTitle({ ...this.titles.get(t.key), ...t, meta: t.meta ?? known }) });
+      const known = this.titles.get(t.key);
+      const card = posterCard(t, { onOpen: () => {
+        const current = this.titles.get(t.key);
+        const id = titleSeriesId(current);
+        this.onOpenTitle(current && (!t.tvmazeId || !id || t.tvmazeId === id)
+          ? { ...current, ...t, meta: editionMeta(t, current.meta) ?? t.meta } : t);
+      } });
+      const progress = t.progress === null ? null : h('span.card-progress', null,
+        h('span', { style: { width: `${Math.round(t.progress * 100)}%` } }));
       const fill = (meta) => {
-        if (meta) t.meta = meta;
+        if (editionMeta(t, meta)) t.meta = meta;
         fillCard(card, t);
         card.querySelector('.card-sub').textContent = t.note;
-        if (t.progress !== null) card.querySelector('.poster').append(h('span.card-progress', null, h('span', { style: { width: `${Math.round(t.progress * 100)}%` } })));
+        const poster = card.querySelector('.poster');
+        if (progress && progress.parentElement !== poster) poster.append(progress);
       };
-      fill(known);
-      if (!known) this.api.lookupRelease(t.release).then((meta) => meta && fill(meta), () => {});
+      fill(known?.meta);
+      if (!t.meta) this.api.lookupRelease(t.release).then((meta) => meta && fill(meta), () => {});
       return card;
     });
     replace(this.continueEl, h('section.browse-row', { 'aria-label': 'Continue watching' }, h('h2', null, 'Continue watching'), h('div.row-scroller', null, h('ul.poster-row', { role: 'list', dataset: { row: 'continue' } }, cards))));
   }
 
   hide() {
+    this.visible = false;
     this.api.browseVisible(false).catch(() => {});
   }
 
+  setFilterSettings(settings) {
+    const scope = indexScope(settings.search);
+    const key = JSON.stringify([settings.browse.fetchInfo, scope]);
+    if (this.filterSettings === key) return;
+    const changed = this.providerScope !== scope;
+    this.providerScope = scope;
+    this.filterSettings = key;
+    this.hasIndexes = INDEX_PROVIDERS.some(({ key }) => indexEnabled(settings.search, key));
+    this.fetchInfo = settings.browse.fetchInfo;
+    if (changed) {
+      this.audioLanguage = settings.search?.audioLanguage ?? '';
+      this.loadRequest++;
+      this.loading = false;
+      clearTimeout(this.heroTimer);
+      this.setRows({ hero: null, rows: [], audioLanguage: this.audioLanguage, indexScope: scope, disabled: !this.enabled });
+      this.view = null;
+      if (this.visible && this.enabled) this.load();
+    }
+    this.changeFilters();
+  }
+
+  resetFilters() {
+    for (const field of Object.values(this.fields)) field.value = '';
+    this.explicitCategory = false;
+    this.changeFilters();
+  }
+
+  changeFilters() {
+    this.filterTitles();
+  }
+
+  setEnabled(enabled) {
+    if (this.enabled === enabled) return;
+    this.enabled = enabled;
+    this.loadRequest++;
+    this.loading = false;
+    clearTimeout(this.heroTimer);
+    if (!enabled) {
+      this.continueSignature = null;
+      clear(this.continueEl);
+      this.setRows({ hero: null, rows: [], disabled: true });
+    }
+    else {
+      this.view = null;
+      if (this.visible) this.show();
+    }
+  }
+
   async load({ refresh = false } = {}) {
+    if (!this.enabled) return;
+    const request = ++this.loadRequest;
     this.loading = true;
     if (!this.view || refresh) replace(this.status, h('span.pending', null, h('span.pulse'), 'Reading the swarm for the best-seeded films and series…'));
     try {
       const view = await this.api.browseRows({ refresh });
-      this.setRows(view);
+      if (request === this.loadRequest) this.setRows(view);
     } catch (err) {
+      if (request !== this.loadRequest) return;
       replace(this.status, h('span.error', null, err.message));
       this.onError(err);
     } finally {
-      this.loading = false;
+      if (request === this.loadRequest) this.loading = false;
     }
   }
 
   setRows(view) {
+    if (!view.disabled && (!this.enabled || (view.audioLanguage ?? '') !== this.audioLanguage ||
+        (view.indexScope ?? DEFAULT_INDEX_SCOPE) !== this.providerScope)) return;
+    if (this.filterFrame !== null) {
+      cancelAnimationFrame(this.filterFrame);
+      this.filterFrame = null;
+    }
     this.view = view;
     this.titles.clear();
-    for (const row of view.rows) for (const t of row.items) this.titles.set(t.key, t);
-    if (view.hero) this.titles.set(view.hero.key, view.hero);
+    for (const row of view.rows) for (const t of row.items) {
+      const previous = this.titles.get(t.key);
+      if (!previous) this.titles.set(t.key, t);
+      else this.titles.set(t.key, mergeBrowseTitles(previous, t));
+    }
+    if (view.hero && !this.titles.has(view.hero.key)) this.titles.set(view.hero.key, view.hero);
+    for (const [key, card] of this.matchCards) {
+      const t = this.titles.get(key);
+      if (t) fillCard(card, t);
+    }
     this.renderAll();
+    this.updateFilters();
+  }
+
+  updateFilters() {
+    const titles = this.filterableTitles();
+    this.filters.hidden = !this.enabled;
+    const genres = new Map((this.fetchInfo === false ? [] : BROWSE_GENRES).map((g) => [genreKey(g), g]));
+    const years = new Set();
+    for (let y = new Date().getFullYear(); y >= FIRST_RELEASE_YEAR; y--) years.add(String(y));
+    for (const t of titles) {
+      for (const genre of t.meta?.genres ?? []) if (!genres.has(genreKey(genre))) genres.set(genreKey(genre), genre);
+      if (browseYear(t)) years.add(browseYear(t));
+    }
+    const genreOptions = [...genres].sort((a, b) => a[1].localeCompare(b[1]));
+    this.fields.genre.setOptions([['', 'All genres'], ...genreOptions], true);
+    this.fields.year.setOptions([['', 'All years'], ...[...years].sort((a, b) => b - a).map((y) => [y, y])], true);
+    this.filterTitles(titles);
+  }
+
+  filterTitles(available = this.filterableTitles()) {
+    const { kind, genre, year, sort } = this.fields;
+    const active = !this.filters.hidden && Boolean(kind.value || genre.value || year.value || sort.value);
+    this.hero.hidden = this.status.hidden = this.rowsEl.hidden = this.continueEl.hidden = active;
+    this.filtered.hidden = this.reset.hidden = !active;
+    if (!active) {
+      clear(this.matches);
+      this.matchCards.clear();
+      return;
+    }
+    const titles = available.filter((t) => matchesBrowseFilters(t, { kind: kind.value, category: 0, year: year.value, genre: genre.value }));
+    if (!sort.value) titles.sort((a, b) => (b.seeders ?? 0) - (a.seeders ?? 0));
+    if (sort.value === 'name') titles.sort((a, b) => browseName(a).localeCompare(browseName(b)));
+    if (sort.value === 'year') titles.sort((a, b) => Number(browseYear(b)) - Number(browseYear(a)));
+    if (sort.value === 'rating') titles.sort((a, b) => (b.meta?.rating ?? -1) - (a.meta?.rating ?? -1));
+    const count = titles.length ? `${titles.length} matching ${titles.length === 1 ? 'title' : 'titles'}` : '';
+    const state = !this.hasIndexes ? 'Enable a search index in Settings to browse titles.' :
+      genre.value && this.fetchInfo === false ? 'Turn on title information in Settings to check this genre.' : '';
+    const summary = [count, state].filter(Boolean).join(' · ') || 'No titles match these filters.';
+    if (this.matchCount.textContent !== summary) this.matchCount.textContent = summary;
+    const focused = this.matches.contains(document.activeElement) ? document.activeElement : null;
+    const next = new Map();
+    titles.forEach((t, i) => {
+      const card = this.matchCards.get(t.key) ?? posterCard(t, { onOpen: () => this.onOpenTitle(this.filterableTitles().find((item) => item.key === t.key) ?? t) });
+      fillCard(card, t);
+      next.set(t.key, card);
+      if (this.matches.children[i] !== card) this.matches.insertBefore(card, this.matches.children[i] ?? null);
+    });
+    for (const card of [...this.matches.children]) if (next.get(card.dataset.key) !== card) card.remove();
+    this.matchCards = next;
+    if (focused && document.activeElement !== focused) (focused.isConnected ? focused : this.fields.kind.button).focus({ preventScroll: true });
   }
 
   /** Information arrived for a title: update its cards and the hero. */
@@ -155,12 +353,49 @@ export class BrowseView {
     if (!t) return;
     t.meta = meta;
     for (const card of this.cards.get(key) ?? []) fillCard(card, t);
+    const match = this.matchCards.get(key);
+    if (match) fillCard(match, t);
     if (this.view?.hero?.key === key) this.renderHero(t);
+    this.#scheduleFilterUpdate();
+  }
+
+  #scheduleFilterUpdate() {
+    // Several metadata replies can arrive before the next paint. Recompute the shelf once.
+    if (this.filterFrame === null) {
+      this.filterFrame = requestAnimationFrame(() => {
+        this.filterFrame = null;
+        this.updateFilters();
+      });
+    }
+  }
+
+  /** One card per edition, with metadata from both schedule and ranked rows. */
+  filterableTitles() {
+    const byIdentity = new Map();
+    const titles = new Map(this.titles);
+    for (const title of titles.values()) {
+      const id = title.kind === 'tv' ? titleSeriesId(title) : null;
+      const key = id ? `tvmaze:${id}` : title.key;
+      const previous = byIdentity.get(key);
+      if (!previous) {
+        byIdentity.set(key, title);
+        continue;
+      }
+      const [primary, secondary] = !previous.torrents?.length && title.torrents?.length
+        ? [title, previous] : [previous, title];
+      const meta = { ...secondary.meta, ...primary.meta,
+        year: primary.meta?.year ?? secondary.meta?.year,
+        rating: primary.meta?.rating ?? secondary.meta?.rating,
+        genres: [...new Set([...(primary.meta?.genres ?? []), ...(secondary.meta?.genres ?? [])])],
+      };
+      byIdentity.set(key, { ...mergeBrowseTitles(primary, secondary), meta });
+    }
+    return [...byIdentity.values()];
   }
 
   /** Every torrent of every title on the page (other copies to switch to). */
   knownTorrents() {
-    return [...this.titles.values()].flatMap((t) => t.torrents ?? []);
+    return this.allTitles().flatMap((t) => t.torrents ?? []);
   }
 
   /** Every title on the page (a title page's "More like this"). */
@@ -175,9 +410,10 @@ export class BrowseView {
    */
   scheduleHeroPreload(t) {
     clearTimeout(this.heroTimer);
+    if (t.kind === 'tv') return;
     this.heroTimer = setTimeout(() => {
       const best = (this.titles.get(t.key) ?? t).best;
-      if (this.root.offsetParent !== null && this.view?.hero?.key === t.key && best?.link) {
+      if (!this.hero.hidden && this.root.offsetParent !== null && this.view?.hero?.key === t.key && best?.link) {
         this.api.preloadBest({ link: best.link, infoHash: best.infoHash ?? null }).catch(() => {});
       }
     }, HERO_PRELOAD_DELAY_MS);
@@ -193,10 +429,14 @@ export class BrowseView {
     }
     if (v.rows.length === 0) {
       clear(this.hero);
+      if (!this.hasIndexes) return replace(this.rowsEl, h('p.empty', null, 'Enable a search index in Settings to browse titles.'));
+      const empty = v.error ? `Nothing to show: ${v.error}` : v.audioLanguage && v.fetchedAt
+        ? 'No titles have copies labelled with your preferred audio language. Change it in Settings → Search.'
+        : 'Nothing to show yet.';
       // A way to ask again (the remote has no other): the main process also retries by itself.
       return replace(
         this.rowsEl,
-        h('p.empty', { style: { padding: '2rem 2rem 1rem' } }, v.error ? `Nothing to show: ${v.error}` : 'Nothing to show yet.'),
+        h('p.empty', { style: { padding: '2rem 2rem 1rem' } }, empty),
         h('div', { style: { padding: '0 2rem' } }, h('button.btn', { type: 'button', dataset: { key: 'browse-retry', autofocus: '' }, onclick: () => this.load({ refresh: true }) }, 'Try again')),
       );
     }
@@ -218,7 +458,13 @@ export class BrowseView {
   }
 
   renderHero(t) {
+    const series = t.kind === 'tv';
+    const openTitle = () => this.onOpenTitle(this.titles.get(t.key) ?? t);
     const image = t.meta?.backdrop ?? t.meta?.image ?? t.meta?.poster ?? null;
+    const focusedKey = this.hero.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+    const primary = series
+      ? h('button.btn.primary', { type: 'button', dataset: { key: 'hero-episodes', autofocus: '' }, onclick: openTitle }, 'Choose episode')
+      : t.best && h('button.btn.primary', { type: 'button', dataset: { key: 'hero-play', autofocus: '' }, onclick: () => this.onPlay(t.best, t) }, icon(ICONS.play, { size: 16, cls: 'fill' }), 'Play');
     const back = h('div.hero-back');
     if (image) back.style.backgroundImage = `url("${image.replace(/["\\]/g, '')}")`;
     replace(
@@ -235,12 +481,13 @@ export class BrowseView {
         h(
           'div.hero-actions',
           null,
-          t.best ? h('button.btn.primary', { type: 'button', dataset: { key: 'hero-play', autofocus: '' }, onclick: () => this.onPlay(t.best, t) }, icon(ICONS.play, { size: 16, cls: 'fill' }), 'Play') : null,
-          h('button.btn', { type: 'button', dataset: { key: 'hero-info' }, onclick: () => this.onOpenTitle(this.titles.get(t.key) ?? t) }, icon(ICONS.info, { size: 16 }), 'More info'),
-          h('button.btn.secondary', { type: 'button', dataset: { key: 'hero-search' }, onclick: () => this.onSearch(searchQuery(t)) }, 'Search'),
+          primary,
+          !series ? h('button.btn', { type: 'button', dataset: { key: 'hero-info' }, onclick: openTitle }, icon(ICONS.info, { size: 16 }), 'More info') : null,
+      h('button.btn.secondary', { type: 'button', dataset: { key: 'hero-search' }, onclick: () => this.onSearch(searchQuery(t), t.kind) }, 'Search'),
         ),
       ),
     );
+    if (focusedKey) this.hero.querySelector(`[data-key="${focusedKey}"]`)?.focus({ preventScroll: true });
   }
 
   renderRow(row) {
@@ -255,7 +502,7 @@ export class BrowseView {
         return card;
       }),
     );
-    const scroll = (dir) => list.scrollBy({ left: dir * list.clientWidth * SCROLL_STEP, behavior: 'smooth' });
+    const scroll = (dir) => list.scrollBy({ left: dir * list.clientWidth * SCROLL_STEP, behavior: prefersReducedMotion() ? 'instant' : 'smooth' });
     return h(
       'section.browse-row',
       { 'aria-label': row.title },

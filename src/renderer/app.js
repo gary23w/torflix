@@ -241,16 +241,16 @@ const settingsView = new SettingsView(views.settings, {
 function applySettings(view, message) {
   if (view.revision < state.settings?.revision) return;
   const indexesChanged = indexScope(view.settings.search) !== indexScope(state.settings?.settings?.search);
-  const browseChanged = view.settings.browse.enabled !== (state.settings?.settings?.browse.enabled ?? true);
   state.settings = view;
   settingsView.setView(view);
+  browseView.setEnabled(view.settings.browse.enabled);
+  browseView.setFilterSettings(view.settings);
   if (indexesChanged) {
     titleSeeds.clear();
     titleView.invalidate();
     if (nav.current.view === 'search') searchView.show(nav.current.searchId ?? null);
     if (nav.current.view === 'title') titleView.show(nav.current);
   }
-  if ((browseChanged || indexesChanged) && currentView === 'browse') browseView.load({ refresh: true });
   if (message) toast(message);
 }
 
@@ -287,6 +287,7 @@ function itemFor(torrent, file) {
 function navigate(view) {
   if (view === 'browse') {
     closeChoiceMenu(false);
+    browseView.resetFilters();
     nav.go({ view });
     views.browse.scrollTop = 0;
   } else if (view === 'search') nav.go({ view: 'search', searchId: searchView.currentId ?? null });
