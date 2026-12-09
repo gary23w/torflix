@@ -26,7 +26,7 @@ const store = {
   },
 };
 // Without the database and a secret this copy answers nobody: it is never left open.
-const handle = url && token && secret ? createRelay({ origins, store, secret, limits: { ...gb('RELAY_DAILY_GB'), ...gb('RELAY_MEMBER_DAILY_GB') } }) : null;
+const handle = url && token && secret ? createRelay({ origins, store, secret, limits: { ...gb('RELAY_DAILY_GB'), ...gb('RELAY_MEMBER_DAILY_GB'), ...(Number(process.env.RELAY_STARTER_MB) > 0 ? { starterBytes: Number(process.env.RELAY_STARTER_MB) * 1024 ** 2 } : {}) } }) : null;
 
 export default async function handler(req, res) {
   if (!handle) return res.status(503).json({ error: 'notConfigured' });
