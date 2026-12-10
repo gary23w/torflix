@@ -8,7 +8,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
-import { checkFolder, SettingsStore } from './settings.js';
+import { checkFolder, SettingsStore, STORE_LOCKS } from './settings.js';
 import { Library } from './library.js';
 import { Engine, EXTRA_TRACKERS } from './engine.js';
 import { WEB_TRACKERS } from '../shared/web-trackers.js';
@@ -24,6 +24,8 @@ import { Titles } from './titles.js';
 import { Downloads } from './downloads.js';
 import { Cache, legacyCacheHashes, managedCacheDir, verifyDownloadFolder } from './cache.js';
 import { Bridge } from './bridge.js';
+import { Pipes } from './pipes.js';
+import { Quic } from './quic.js';
 import { MediaTools } from './media-tools.js';
 import { ShareServer } from './share.js';
 import { Social } from './social.js';
@@ -72,16 +74,28 @@ async function openDownloadStorage(dataDir, savedDir, { recoverFolder, desktop, 
  * @param {string} opts.platform 'desktop' or 'android-tv', the same
  * @param {(folder: string, reason: string) => Promise<string|{folder:string, replaceMissing:boolean}|null>} [opts.recoverFolder] retry, choose a folder, or quit
  * @param {object} [opts.share] for sharing to TVs (share.js): `deviceName`, `iconPath`, `onMulticast`
+ * @param {boolean} [opts.storeEdition] a store's package (Microsoft Store, Google Play): the
+ *   settings in STORE_LOCKS stay fixed, and the bridge waits to be switched on
  */
-export async function createCore({ dataDir, defaultDownloadDir, send, version = '0', platform = null, share: shareOpts = {}, recoverFolder }) {
+export async function createCore({ dataDir, defaultDownloadDir, send, version = '0', platform = null, share: shareOpts = {}, storeEdition = false, recoverFolder }) {
   // On a computer Torflix keeps sharing what was watched (until the ratio in Settings):
   // Torflix in a browser tab can get a film only from a computer that still has it. It is
   // switched on once, with a notice where it was off (settings.js). The TV and the Pi, which
   // have no WebRTC to share with a tab over, keep what they had.
   const onComputer = platform !== 'android-tv' && platform !== 'raspberry-pi';
+  const onTv = platform === 'android-tv';
   // Settings are saved only once changed: a library, a queue or Browse rows show Torflix ran here.
   const usedBefore = ['library.json', 'queue.json', 'browse-cache.json'].some((name) => fs.existsSync(path.join(dataDir, name)));
-  const settings = new SettingsStore(dataDir, defaultDownloadDir, { shareAfterWatching: onComputer, usedBefore, bridge: onComputer });
+  // A store edition fixes some settings (STORE_LOCKS in settings.js). Its bridge, which fetches
+  // what strangers chose, stays an ordinary setting that starts off. Everywhere else that can
+  // be a bridge (a computer, a TV) it is switched on once, with a notice.
+  const settings = new SettingsStore(dataDir, defaultDownloadDir, {
+    shareAfterWatching: onComputer,
+    usedBefore,
+    bridge: (onComputer || onTv) && !storeEdition,
+    smallBridge: onTv,
+    locks: storeEdition ? STORE_LOCKS : {},
+  });
   const savedDir = settings.activeDownloadDir;
   const storage = await openDownloadStorage(dataDir, savedDir, {
     recoverFolder, desktop: platform === 'desktop', chosenFolder: settings.settings.storage.downloadDir !== null,
@@ -90,6 +104,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   const { downloadDir, cacheDir } = storage;
   const changedLocation = path.relative(savedDir, downloadDir) !== '';
   const legacyHashes = await legacyCacheHashes(dataDir, downloadDir, cacheDir, savedDir);
+
   const library = new Library(dataDir);
   // Saved metadata and volume-bound piece maps let unchanged downloads reopen directly.
   const resume = new ResumeStore(path.join(dataDir, 'resume'));
@@ -154,15 +169,22 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   share.on('status', () => share.status().then((status) => send('share-status', status)));
 
   // The bridge (bridge.js): fetches for members watching in a browser tab, while switched on.
-  const bridge = new Bridge({ engine, settings, store: new JsonStore(path.join(dataDir, 'bridge.json'), () => ({})), serviceOf: () => settings.settings.community.service, trackers: WEB_TRACKERS });
+  // On a TV the engine has no WebRTC, but the app's WebView does: it joins the bridge swarm and
+  // brings asks here (android/tv-bridge.js), and the tab's connection reaches the engine
+  // through a pipe (pipes.js). On a computer, tabs can also come in over QUIC (quic.js).
+  const serviceOf = () => settings.settings.community.service;
+  const pipes = onComputer || onTv ? new Pipes({ portOf: () => engine.client?.torrentPort ?? 0 }) : null;
+  const bridge = new Bridge({ engine, settings, store: new JsonStore(path.join(dataDir, 'bridge.json'), () => ({})), serviceOf, trackers: WEB_TRACKERS, pipes, remote: onTv });
+  const quic = onComputer ? new Quic({ bridge, settings, serviceOf }) : null;
 
-  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, dataDir, downloadDir, browse, titles, metadata, media, share, social, bridge };
+  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, dataDir, downloadDir, browse, titles, metadata, media, share, social, bridge, pipes, quic };
 
   ctx.verifyDownloadFolder = (folder) => verifyDownloadFolder(dataDir, folder);
   ctx.startBackground = () => {
     downloads.start();
     cache.start();
-    if (onComputer) bridge.start();
+    if (onComputer || onTv) bridge.start();
+    quic?.start();
   };
 
   /**
@@ -174,6 +196,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   ctx.shutdown = async ({ closeWindow = () => {}, releaseNative = async () => {}, verbose = false } = {}) => {
     downloads.stop();
     cache.stop();
+    await quic?.stop().catch(() => {});
     await bridge.stop().catch(() => {});
     search.cancel();
     const t0 = Date.now();

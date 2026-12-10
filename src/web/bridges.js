@@ -9,6 +9,12 @@
 // through the trackers like any other, and every piece it sends is checked against the
 // torrent's hashes as always.
 //
+// Two shorter ways, where a bridge offers them. Bridges that can be reached from outside listen
+// over QUIC (quic.js): the tab is given a few by Torflix Social and asks those first, with no
+// tracker in between. And a bridge whose engine has no WebRTC of its own (a TV, or any bridge
+// over QUIC) lets the connection the ask came on become the tab's connection to the torrent:
+// the tab hands it to its engine as a peer.
+//
 // An ask is signed with a key made in this tab, which Torflix Social vouches for in a pass
 // good for a day (../shared/social/pass.js): bridges check both signatures themselves.
 //
@@ -19,6 +25,7 @@
 
 import { joinBridgeSwarm } from '../shared/bridge-swarm.js';
 import { makeAsk, signerOf } from '../shared/social/pass.js';
+import { connectQuic, hasQuic } from './quic.js';
 
 /** How long peers in reach get to send a torrent's details before bridges are asked. */
 const DETAILS_WAIT_MS = 2000;
@@ -30,17 +37,22 @@ const READY_MS = 70_000;
 const WANTED = 2;
 /** How long one bridge gets to say yes or no before the next is asked. */
 const ANSWER_MS = 4000;
-const CHECK_MS = 5000;
+const CHECK_MS = 2000;
 /** Asks for one torrent are this far apart at least, and this many at most. */
 const ASK_EVERY_MS = 20_000;
 const MAX_ASKS = 30;
 const OFFERS = 5;
+/** Bridges over QUIC tried for one ask, and how long the service's list of them is good. */
+const QUIC_TRIED = 3;
+const LISTED_MS = 5 * 60_000;
 
 /** The first piece a torrent wants and lacks, or null. */
 export function nextNeeded(torrent) {
-  const from = Math.min(...(torrent._selections ?? []).map((s) => s.from + (s.offset ?? 0)));
+  // WebTorrent keeps them in a list of its own making: something to go through, not an array.
+  const wanted = [...(torrent._selections ?? [])];
+  const from = Math.min(...wanted.map((s) => s.from + (s.offset ?? 0)));
   if (!Number.isFinite(from)) return null;
-  const to = Math.max(...torrent._selections.map((s) => s.to));
+  const to = Math.max(...wanted.map((s) => s.to));
   for (let i = from; i <= to; i++) if (!torrent.bitfield?.get(i)) return i;
   return null;
 }
@@ -54,7 +66,9 @@ export class Bridges {
    * @param {{account: object|null, call: (action: string, args: object) => Promise<any>}} opts.social
    * @param {string[]} opts.trackers WebSocket trackers
    */
-  constructor({ social, trackers, join = joinBridgeSwarm, now = Date.now }) {
+  constructor({ social, trackers, join = joinBridgeSwarm, quic = hasQuic() ? connectQuic : null, now = Date.now }) {
+    this.quic = quic;
+    this.listed = { bridges: [], at: -Infinity };
     this.social = social;
     this.trackers = trackers;
     this.join = join;
@@ -78,17 +92,38 @@ export class Bridges {
     return this.pass ? { pass: this.pass, signer: this.signer } : null;
   }
 
+  /** Connections to bridges that listen over QUIC: those of a few the service lists that answer. */
+  async #overQuic() {
+    if (!this.quic) return [];
+    if (this.now() - this.listed.at > LISTED_MS) {
+      this.listed.at = this.now();
+      try {
+        const { bridges } = await this.social.call('bridges', {});
+        this.listed.bridges = Array.isArray(bridges) ? bridges.filter((b) => b && typeof b.host === 'string' && /^[0-9a-f]{64}$/.test(b.hash ?? '')) : [];
+      } catch {
+        this.listed.bridges = [];
+      }
+    }
+    const tried = this.listed.bridges.filter((b) => b.expires > this.now()).slice(0, QUIC_TRIED);
+    const made = await Promise.all(tried.map((b) => this.quic(b)));
+    // One that did not answer is not tried again until the list is read anew.
+    this.listed.bridges = this.listed.bridges.filter((b) => !tried.includes(b) || made[tried.indexOf(b)]);
+    return made.filter(Boolean);
+  }
+
   /**
-   * Asks bridges for a torrent, from `piece` on when given.
+   * Asks bridges for a torrent, from `piece` on when given. With `torrent`, a bridge that
+   * offers the connection itself is taken up on it.
    * @returns {Promise<{asked: number, accepted: number, refused: string[], ready: Promise<boolean>}>}
    *   `ready` settles once an accepting bridge has the torrent's details (true), or none has
    */
-  async ask(infoHash, piece = null) {
+  async ask(infoHash, piece = null, torrent = null) {
     const nothing = { asked: 0, accepted: 0, refused: [], ready: Promise.resolve(false) };
     const credentials = await this.#credentials();
     if (!credentials) return nothing;
     const ask = await makeAsk({ infoHash, piece, ...credentials, now: this.now });
-    const out = { asked: 0, accepted: 0, refused: [], ready: null };
+    const out = { asked: 0, accepted: 0, piped: 0, refused: [], ready: null };
+    const direct = torrent ? await this.#overQuic() : [];
     let pending = 0;
     const met = new Set();
     // Bridges are asked one after another, so that no more of them fetch the torrent than
@@ -125,6 +160,15 @@ export class Bridges {
           clearTimeout(slow);
           move();
         } else if (m.t === 'ready') {
+          if (m.pipe && torrent && !torrent.destroyed && ch.take) {
+            // From here the connection carries the torrent: nothing more is read from it here.
+            ch.send({ t: 'pipe' });
+            try {
+              if (torrent.addPeer(ch.take())) out.piped += 1;
+            } catch {
+              ch.close();
+            }
+          }
           settleReady(true);
         } else if (m.t === 'no') {
           if (accepted) pending -= 1;
@@ -145,6 +189,8 @@ export class Bridges {
       const done = setTimeout(resolve, ASK_MS);
       done.unref?.();
       enough = resolve;
+      waiting.push(...direct);
+      next();
       this.join({
         trackers: this.trackers,
         offers: OFFERS,
@@ -178,14 +224,16 @@ export class Bridges {
       let askedAt = -Infinity;
       let asking = false;
       const ask = async (piece) => {
-        if (asking || asks >= MAX_ASKS || this.now() - askedAt < ASK_EVERY_MS) return;
+        // The ask for a torrent's details does not hold back the first ask for its pieces: a
+        // tab drops its peers while nothing plays, and Play should not wait on that.
+        if (asking || asks >= MAX_ASKS || (piece !== null && this.now() - askedAt < ASK_EVERY_MS)) return;
         asking = true;
         asks += 1;
-        askedAt = this.now();
+        if (piece !== null) askedAt = this.now();
         // Keeps the "nobody in reach" notice (patience.js) back while a bridge finds the torrent.
         if (!entry.metadataKnown) entry.bridgePending = true;
         try {
-          const out = await this.ask(hash, piece);
+          const out = await this.ask(hash, piece, torrent);
           entry.bridged = entry.bridged || out.accepted > 0;
           if (out.accepted > 0) await out.ready;
         } catch {

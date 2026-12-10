@@ -45,6 +45,14 @@ function channel(peer) {
     onClose(fn) {
       peer.once('close', fn);
     },
+    /**
+     * The connection itself, once the messages are done: what was a channel for an ask becomes
+     * the connection to the torrent (a tab gives it to its engine; a TV pipes it to its own).
+     */
+    take() {
+      peer.removeAllListeners('data');
+      return peer;
+    },
     close() {
       try {
         peer.destroy();

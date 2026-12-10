@@ -690,6 +690,17 @@ export class Player {
       this.stalled = false;
       return this.renderCenter();
     }
+    // An address that answers "not found" also reads as "not supported": in a browser that is
+    // a page without its service worker, and another copy would fail the same way.
+    if (code === 4) {
+      const status = await fetch(info.url, { method: 'HEAD' }).then((res) => res.status, () => 0);
+      if (this.info !== info) return;
+      if (status === 404) {
+        this.mediaError = 'This page cannot reach its own video player. Reload the page (F5), then press play again.';
+        this.stalled = false;
+        return this.renderCenter();
+      }
+    }
     // A file this player cannot decode: the app may know a copy it can.
     if ((code === 4 || code === 3) && this.onUnplayable?.(info) === true) return;
     const msg =
