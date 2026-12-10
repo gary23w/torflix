@@ -47,6 +47,14 @@
     "appId": "io.torflix.app",
     "productName": "Torflix",
     "npmRebuild": false,
+    "protocols": [
+      {
+        "name": "Torflix",
+        "schemes": [
+          "torflix"
+        ]
+      }
+    ],
     "files": [
       "src/**/*",
       "!src/android/**/*",

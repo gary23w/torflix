@@ -170,11 +170,14 @@ a {
   height: 1.9rem;
 }
 
-/* In a browser tab: Torflix is an experimental prototype, and the rail says so. */
+/*
+ * In a browser tab: Torflix is an experimental prototype, and the rail says so, at its foot
+ * just above Settings (which then no longer takes the free space above it).
+ */
 .rail .prototype-tag {
   align-self: center;
   /* As wide as the rail allows: into its side padding, never past its edge. */
-  margin: -0.35rem -0.2rem 0;
+  margin: auto -0.2rem 0;
   padding: 0.1rem 0.15rem;
   border: 1px solid var(--yellow);
   border-radius: 0.3rem;
@@ -190,6 +193,7 @@ a {
 }
 .rail .prototype-tag:hover,
 .rail .prototype-tag:focus-visible { background: rgb(230 184 0 / 24%); }
+.rail .prototype-tag + .item.settings { margin-top: 0; }
 
 .rail .history {
   display: flex;
@@ -726,7 +730,10 @@ select {
   text-align: center;
 }
 
+/* Above results, the search bar starts where they start: in their column (.results). */
 .search-hero.compact {
+  max-width: 64rem;
+  margin: 0 auto;
   padding: 1.25rem 0 0.75rem;
   text-align: left;
 }
@@ -1477,6 +1484,13 @@ select {
   justify-items: center;
   text-align: center;
   color: var(--text-muted);
+}
+
+.stage .placeholder-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
 }
 
 .stage .placeholder h2 {
@@ -2511,6 +2525,35 @@ select {
 
 .browse-status:empty {
   display: none;
+}
+
+/* In a browser tab that can play only some titles: why, and the app that plays the rest. */
+.browse-limited-wrap:empty {
+  display: none;
+}
+
+.browse-limited {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.25rem;
+  margin: 1.25rem clamp(1rem, 4vw, 3rem) 0;
+  padding: 0.85rem 1rem;
+  border: 1px solid rgb(230 184 0 / 45%);
+  border-radius: var(--radius);
+  background: rgb(230 184 0 / 8%);
+  color: var(--text-muted);
+  font-size: 0.875rem;
+}
+
+.browse-limited p {
+  flex: 1 1 28rem;
+  margin: 0;
+}
+
+.browse-limited-actions {
+  display: flex;
+  gap: 0.5rem;
 }
 
 .rows {

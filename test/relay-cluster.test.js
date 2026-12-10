@@ -5,6 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Relay, relayOrder } from '../src/web/relay.js';
+import { nobodyMessage, relayDayEnds } from '../src/web/patience.js';
 
 const A = 'https://a.test/v1/relay';
 const B = 'https://b.test/v1/relay';
@@ -96,4 +97,85 @@ test('with one relay everything is as it was', async () => {
   assert.equal(relay.address, A);
   assert.equal(await relay.available(), true);
   assert.deepEqual(await relay.pick(hashOf(3)), { address: A, ticket: 't' });
+});
+
+test('a relay that refuses for its allowance says so, and the viewer is told that, not "nobody is sharing"', async () => {
+  const hash = hashOf(4);
+  let refusal = { status: 429, error: 'relayAllowance' };
+  const relay = new Relay({
+    addresses: [A, B],
+    reach: null,
+    social: member(),
+    fetchImpl: async (url) => {
+      if (url.endsWith('/ticket')) return refusal ? answer(refusal.status, { error: refusal.error }) : answer(200, { ticket: 't', expires: Date.now() + 12 * 3600_000 });
+      return answer(504, { error: 'noDetails' });
+    },
+  });
+  assert.equal(await relay.details(hash), null);
+  assert.equal(relay.refused, 'relayAllowance');
+  const at = new Date(Date.UTC(2026, 11, 10, 21, 50));
+  assert.match(nobodyMessage({ refused: relay.refused }, at), /^The Torflix relay has used up today's allowance for all members \(it starts again at .+\), and nobody a browser can reach/);
+  assert.equal(relayDayEnds(at), new Date(Date.UTC(2026, 11, 11)).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }));
+  // A member's own allowance, and a ban, are said too; anything else is not a refusal to explain.
+  const fresh = () => {
+    relay.down.clear();
+    relay.spent = null;
+  };
+  refusal = { status: 429, error: 'memberAllowance' };
+  fresh();
+  await relay.details(hash);
+  assert.match(nobodyMessage({ refused: relay.refused }, at), /^You have used up your Torflix relay allowance for today/);
+  refusal = { status: 503, error: 'notConfigured' };
+  fresh();
+  await relay.details(hash);
+  assert.equal(relay.refused, null);
+  assert.match(nobodyMessage({ refused: relay.refused }), /^Nobody is sharing this copy right now/);
+  // A relay that gives a ticket but has nothing: no refusal to tell.
+  refusal = null;
+  fresh();
+  await relay.details(hash);
+  assert.equal(relay.refused, null);
+  assert.match(nobodyMessage({ needsAccount: true }), /create a free account under Social/);
+});
+
+test('a ticket given before the allowance ran out is refused at the details, and that is said too', async () => {
+  const relay = new Relay({
+    addresses: [A],
+    reach: null,
+    social: member(),
+    fetchImpl: async (url) => (url.endsWith('/ticket') ? answer(200, { ticket: 't', expires: Date.now() + 12 * 3600_000 }) : answer(429, { error: 'relayAllowance' })),
+  });
+  assert.equal(await relay.details(hashOf(5)), null);
+  assert.equal(relay.refused, 'relayAllowance');
+});
+
+test('a spent allowance stands: no relay is asked again for half an hour, and the relay is not available', async () => {
+  let at = Date.UTC(2026, 11, 10, 21, 50);
+  const tickets = [];
+  let refuse = true;
+  const relay = new Relay({
+    addresses: [A, B],
+    reach: null,
+    social: member(),
+    now: () => at,
+    fetchImpl: async (url) => {
+      if (url.endsWith('/health')) return answer(200, { ok: true });
+      if (url.endsWith('/ticket')) return (tickets.push(url), refuse ? answer(429, { error: 'memberAllowance' }) : answer(200, { ticket: 't', expires: at + 12 * 3600_000 }));
+      return answer(200, {});
+    },
+  });
+  assert.equal(await relay.available(), false, 'healthy, but not for this member today');
+  assert.equal(tickets.length, 1, 'one refusal is enough: the relays share one count');
+  assert.deepEqual([relay.spentNow().code, relay.spentNow().resetsAt], ['memberAllowance', Date.UTC(2026, 11, 11)]);
+  assert.equal(await relay.pick(hashOf(6)), null);
+  assert.equal(await relay.details(hashOf(6)), null);
+  assert.equal(relay.refused, 'memberAllowance', 'said again without asking');
+  assert.equal(tickets.length, 1);
+  // Half an hour on, a relay is asked again: an allowance raised meanwhile shows.
+  at += 31 * 60_000;
+  refuse = false;
+  relay.health.at = -Infinity;
+  assert.equal(await relay.available(), true);
+  assert.equal(relay.spentNow(), null);
+  assert.equal(tickets.length, 2);
 });
