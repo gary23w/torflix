@@ -10,6 +10,7 @@ import { watchedRelease } from '../shared/copies.js';
 import { pickable, watchScore } from '../shared/quality.js';
 import { episodeTag } from '../shared/episodes.js';
 import { editionMeta, hasSeasonYear, tvmazeIdOf } from '../shared/meta/tvmaze.js';
+import { resumePosition } from '../shared/watch.js';
 import { groupResults, bestScore } from './browse.js';
 
 const MOVIES = [2000];
@@ -17,18 +18,12 @@ const SERIES = [5000];
 /** Copies a title page keeps (a series has many episodes and packs). */
 const COPIES_PER_TITLE = 60;
 const COPIES_TTL_MS = 10 * 60 * 1000;
-/** Positions within this of either end are not offered to resume (as the library decides). */
-const RESUME_MARGIN_SECS = 10;
-
 /** A title page's identity: its kind, the key of its title, and (films) its year. */
 export function identityOf(req) {
   const { kind, title, year } = req;
   return { kind: kind === 'tv' ? 'tv' : 'movie', key: titleKey(title), year: Number.isInteger(year) ? year : null,
     tvmazeId: kind === 'tv' ? tvmazeIdOf(req) : null };
 }
-
-const resumable = (it) =>
-  !it.completed && it.positionSecs >= RESUME_MARGIN_SECS && (it.durationSecs === null || it.positionSecs <= it.durationSecs - RESUME_MARGIN_SECS) ? it.positionSecs : null;
 
 /**
  * What of a title the library has, most recent first: for a film, the file last opened (with
@@ -52,7 +47,7 @@ export function progressFor(items, want, knownYears = []) {
       positionSecs: it.positionSecs,
       durationSecs: it.durationSecs,
       completed: it.completed === true,
-      resumeSecs: resumable(it),
+      resumeSecs: resumePosition(it),
     };
     if (want.kind === 'movie') {
       if (id.kind === 'tv' || (want.year && id.year && Math.abs(want.year - id.year) > 1)) continue;

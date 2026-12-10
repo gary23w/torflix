@@ -877,6 +877,9 @@ export class Player {
       .reportPlayback(this.info.streamId, {
         positionSecs: this.video.currentTime,
         durationSecs: this.duration,
+        playing: !this.video.paused && !this.video.ended && !this.stalled,
+        playbackRate: this.video.playbackRate,
+        sampledAtMs: performance.now(),
         ended: extra.ended === true,
         seek: extra.seek === true,
         firstFrameMs: this.firstFrameMs ?? undefined,

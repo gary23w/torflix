@@ -391,7 +391,7 @@ class PlayerActivity : Activity() {
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (!isPlaying) report()
+            report()
         }
 
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
@@ -499,6 +499,9 @@ class PlayerActivity : Activity() {
         val r = JSONObject()
             .put("positionSecs", p.currentPosition / 1000.0)
             .put("durationSecs", durationSecs(p))
+            .put("playing", p.isPlaying)
+            .put("playbackRate", p.playbackParameters.speed.toDouble())
+            .put("sampledAtMs", SystemClock.elapsedRealtime())
             .put("ended", ended)
             .put("seek", seek)
         firstFrameMs?.let { r.put("firstFrameMs", it) }

@@ -9,10 +9,9 @@ import path from 'node:path';
 import { JsonStore } from './store.js';
 import { watchedRelease } from '../shared/copies.js';
 import { seriesKey } from '../shared/release.js';
+import { resumePosition, watchCheckpoint } from '../shared/watch.js';
 
 export const QUEUE_VERSION = 2;
-/** A position this close to either end is not worth resuming. */
-const RESUME_MARGIN_SECS = 10;
 const MAX_LIBRARY_ITEMS = 2000;
 const MAX_QUEUE_ITEMS = 1000;
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -116,12 +115,21 @@ export class Library extends EventEmitter {
     return Object.values(this.items).some((it) => it.infoHash === infoHash);
   }
 
+  /** Previous versions also updated the history date when a file was merely reopened. */
+  finishedWatchingAt(infoHash, fileIndex) {
+    const item = this.get(infoHash, fileIndex);
+    if (item?.completed !== true || item.infoHash !== infoHash || item.fileIndex !== fileIndex) return null;
+    const time = item.watchedAt;
+    return Number.isSafeInteger(time) && time > 0 ? time : null;
+  }
+
   /** Records that a file was opened; keeps its progress. */
   opened({ infoHash, fileIndex, source, title, torrentName, filePath, episode, sizeBytes }) {
     const key = Library.key(infoHash, fileIndex);
     const now = Math.floor(Date.now() / 1000);
     const prev = this.items[key];
     const release = watchedRelease({ title, torrentName, filePath, episode: episode ?? prev?.episode });
+    const checkpoint = prev ? watchCheckpoint(prev) : null;
     this.items[key] = {
       infoHash,
       fileIndex,
@@ -137,6 +145,11 @@ export class Library extends EventEmitter {
       positionSecs: prev?.positionSecs ?? 0,
       durationSecs: prev?.durationSecs ?? null,
       completed: prev?.completed ?? false,
+      ...(prev?.replaying === true && { replaying: true }),
+      watchedAt: this.finishedWatchingAt(infoHash, fileIndex),
+      watchTimeSecs: Number.isFinite(prev?.watchTimeSecs) ? prev.watchTimeSecs : 0,
+      lastPlayedAtSecs: prev?.lastPlayedAtSecs ?? null,
+      watchCheckpoint: checkpoint,
       updatedAtSecs: now,
     };
     this.#trim();
@@ -146,42 +159,68 @@ export class Library extends EventEmitter {
 
   /** A saved position worth offering to resume, or null. */
   resumePosition(infoHash, fileIndex) {
-    const it = this.get(infoHash, fileIndex);
-    if (!it || it.completed || it.positionSecs < RESUME_MARGIN_SECS) return null;
-    if (it.durationSecs !== null && it.positionSecs > it.durationSecs - RESUME_MARGIN_SECS) return null;
-    return it.positionSecs;
+    return resumePosition(this.get(infoHash, fileIndex));
   }
 
   /** A playback checkpoint. Out-of-order writes cannot move the playhead backward. */
-  progress(infoHash, fileIndex, { positionSecs, durationSecs, ended, revision }) {
+  progress(infoHash, fileIndex, { positionSecs, durationSecs, ended, seek, revision, watchedSecs = 0, seekedDuringPlayback = false }) {
     const key = Library.key(infoHash, fileIndex);
     const it = this.items[key];
     if (!it) return;
-    if (revision !== undefined && it.revision !== undefined && revision < it.revision) return;
+    if (revision !== undefined && it.revision !== undefined && revision <= it.revision) return;
     it.revision = revision ?? (it.revision ?? 0) + 1;
-    if (Number.isFinite(positionSecs) && positionSecs >= 0) it.positionSecs = positionSecs;
+    const previousCheckpoint = watchCheckpoint(it);
+    const now = Date.now();
+    if (Number.isFinite(watchedSecs) && watchedSecs > 0) {
+      it.watchTimeSecs = (Number.isFinite(it.watchTimeSecs) ? it.watchTimeSecs : 0) + watchedSecs;
+      it.lastPlayedAtSecs = Math.floor(now / 1000);
+    }
+    const oldPosition = it.positionSecs;
+    const oldDuration = it.durationSecs;
+    const wasComplete = it.completed;
+    const rewatching = it.completed && (it.replaying || watchedSecs > 0 || seekedDuringPlayback);
+    // Initial reports from a newly opened player can carry zero before it has resumed.
+    const acceptPosition = !it.completed || ended || watchedSecs > 0 || (rewatching && (positionSecs > 0 || seek));
+    if (acceptPosition && Number.isFinite(positionSecs) && positionSecs >= 0) it.positionSecs = positionSecs;
     if (Number.isFinite(durationSecs) && durationSecs > 0) it.durationSecs = durationSecs;
     if (ended) {
       it.completed = true;
+      it.watchedAt = now;
       it.positionSecs = it.durationSecs ?? it.positionSecs;
-    } else if (it.durationSecs && it.positionSecs < it.durationSecs - RESUME_MARGIN_SECS) {
-      it.completed = false;
-    }
-    it.updatedAtSecs = Math.floor(Date.now() / 1000);
+      delete it.replaying;
+    } else if (rewatching) it.replaying = true;
+    if (ended || watchedSecs > 0 || seekedDuringPlayback) {
+      const { positionSecs, durationSecs, completed, replaying } = it;
+      it.watchCheckpoint = { at: now, positionSecs, durationSecs, completed, replaying };
+    } else it.watchCheckpoint = previousCheckpoint;
+    if (!ended && !watchedSecs && !seekedDuringPlayback && it.positionSecs === oldPosition && it.durationSecs === oldDuration && it.completed === wasComplete) return;
+    it.updatedAtSecs = Math.floor(now / 1000);
     this.#save();
   }
 
   remove(infoHash, fileIndex) {
-    const key = Library.key(infoHash, fileIndex);
-    if (key in this.items) {
-      delete this.items[key];
-      this.#save();
-    }
+    return this.#deleteHistory(Library.key(infoHash, fileIndex));
   }
 
   clear() {
-    this.items = {};
-    this.#save();
+    return this.#deleteHistory(null);
+  }
+
+  async #deleteHistory(key) {
+    // Drain checkpoint writes, including any queued while waiting. The atomic
+    // save and the corresponding state change run together before another report.
+    let pending;
+    do {
+      pending = this.libraryStore.flush();
+      await pending;
+    } while (pending !== this.libraryStore.flush());
+    if (key !== null && !Object.hasOwn(this.items, key)) return;
+    const items = key === null ? {} : { ...this.items };
+    if (key !== null) delete items[key];
+    this.libraryStore.saveSync({ version: 1, items });
+    this.items = items;
+    this.revision++;
+    this.emit('library-changed');
   }
 
   #trim() {

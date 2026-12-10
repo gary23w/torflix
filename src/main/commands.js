@@ -167,6 +167,9 @@ export function createCommands(ctx, platform) {
       positionSecs: Number(report.positionSecs),
       durationSecs: Number(report.durationSecs),
       ended: report.ended === true,
+      playing: report.playing,
+      sampledAtMs: report.sampledAtMs,
+      playbackRate: report.playbackRate,
       seek: report.seek === true,
       firstFrameMs: typeof report.firstFrameMs === 'number' ? report.firstFrameMs : undefined,
       lastSeekMs: typeof report.lastSeekMs === 'number' ? report.lastSeekMs : undefined,
@@ -274,13 +277,13 @@ export function createCommands(ctx, platform) {
 
   // ----- library and queue -----
   handle('libraryItems', () => library.list());
-  handle('libraryRemove', (infoHash, fileIndex) => {
+  handle('libraryRemove', async (infoHash, fileIndex) => {
     if (!isHash(infoHash) || !isInt(fileIndex)) throw fail('invalid', 'Bad request.');
-    library.remove(infoHash.toLowerCase(), fileIndex);
+    await library.remove(infoHash.toLowerCase(), fileIndex);
     return true;
   });
-  handle('libraryClear', () => {
-    library.clear();
+  handle('libraryClear', async () => {
+    await library.clear();
     return true;
   });
   handle('loadQueue', () => library.loadQueue());

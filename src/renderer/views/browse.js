@@ -11,6 +11,7 @@ import { parseRelease, seriesKey, titleKey } from '../../shared/release.js';
 import { watchedRelease } from '../../shared/copies.js';
 import { editionMeta, titleSeriesId, tvmazeIdOf } from '../../shared/meta/tvmaze.js';
 import { formatTime } from '../../shared/format.js';
+import { resumePosition } from '../../shared/watch.js';
 
 /** How long Browse is on screen before its hero's best torrent is preloaded. */
 const HERO_PRELOAD_DELAY_MS = 3000;
@@ -18,9 +19,6 @@ const HERO_PRELOAD_DELAY_MS = 3000;
 const TOP_RANKS = 10;
 /** Titles in the Continue watching row, most recently watched first. */
 const CONTINUE_COUNT = 12;
-/** Watched less than this, or this near the end, a video is not worth continuing (the library's rule). */
-const CONTINUE_MARGIN_SECS = 10;
-
 /**
  * What the library says is worth continuing, one card per title: the film, or the series at
  * its last episode, with how far it got.
@@ -39,8 +37,7 @@ export function continueWatching(items) {
     idsByEdition.set(edition, previous === undefined || previous === id ? id : null);
   }
   for (const { item: it, release: p } of watched) {
-    if (it.completed || !(it.positionSecs >= CONTINUE_MARGIN_SECS)) continue;
-    if (it.durationSecs && it.positionSecs > it.durationSecs - CONTINUE_MARGIN_SECS) continue;
+    if (resumePosition(it) === null) continue;
     const kind = p.kind === 'tv' ? 'tv' : 'movie';
     const key = kind === 'tv' ? p.seriesKey ?? seriesKey(p.title, p.year) : `movie:${titleKey(p.title)}:${p.year ?? ''}`;
     const tvmazeId = kind === 'tv' ? tvmazeIdOf(p) ?? idsByEdition.get(seriesKey(p.title, p.year)) ?? null : null;
