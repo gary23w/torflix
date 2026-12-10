@@ -55,6 +55,7 @@ await build({
     'node:buffer': 'buffer',
     'node:events': shim('events.js'),
     events: shim('events.js'),
+    timers: shim('node.js'),
   },
   plugins: [
     {
