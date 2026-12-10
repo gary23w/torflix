@@ -34,6 +34,7 @@ const commands = [
   'reportPlayback',
   'streamSubtitles',
   'loadSubtitles',
+  'loadSubtitleTrack',
   'parseSubtitles',
   'streamAudio',
   'mediaTools',
