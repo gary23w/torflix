@@ -77,8 +77,10 @@ export function defaultSettings() {
       metaService: 'https://torflix-meta.vercel.app',
     },
     // The bridge (bridge.js): this computer fetches torrents for members watching in a browser
-    // tab, within these allowances. On a computer it is switched on once, with a notice
-    // (`switchedOn` records it); a TV or a Pi has no WebRTC to serve a tab over.
+    // tab, within these allowances. On a computer and on a TV it is switched on once, with a
+    // notice (`switchedOn` records it); a TV starts with smaller allowances (a TV box has little
+    // storage). A Raspberry Pi has no WebRTC to serve a tab over, and a store's edition waits
+    // for its owner to switch it on.
     bridge: {
       enabled: false,
       switchedOn: false,
@@ -87,6 +89,11 @@ export function defaultSettings() {
       memberGb: 4,
       // Most disk held by what it fetched for others; the one unused longest goes first.
       diskGb: 20,
+      // Also listen for tabs over QUIC (quic.js), on this UDP port. A computer only.
+      quic: true,
+      quicPort: 46881,
+      // On a TV: the allowances were made small once (SMALL_BRIDGE); after that they are the owner's.
+      sized: false,
     },
     community: {
       // The Torflix community service (social/); empty turns Community off. Nothing is asked
@@ -180,6 +187,8 @@ export function problems(s) {
   if (!(isInt(s.bridge.dailyGb) && inRange(s.bridge.dailyGb, [1, 1000]))) push('bridge.dailyGb', 'Choose between 1 and 1000 GB a day.');
   if (!(isInt(s.bridge.memberGb) && inRange(s.bridge.memberGb, [1, 1000]))) push('bridge.memberGb', 'Choose between 1 and 1000 GB a day.');
   if (!(isInt(s.bridge.diskGb) && inRange(s.bridge.diskGb, [1, 10000]))) push('bridge.diskGb', 'Choose between 1 and 10000 GB.');
+  if (!isBool(s.bridge.quic)) push('bridge.quic', 'On or off.');
+  if (!(isInt(s.bridge.quicPort) && inRange(s.bridge.quicPort, [1024, 65535]))) push('bridge.quicPort', 'Choose a port between 1024 and 65535.');
   if (!isBool(s.advanced.debugOverlay)) push('advanced.debugOverlay', 'On or off.');
   if (s.advanced.ffmpegDir !== null) {
     const m = checkFolder(s.advanced.ffmpegDir);
@@ -214,6 +223,23 @@ function normalize(raw) {
   return merged;
 }
 
+/**
+ * What a store edition (the Microsoft Store package; the Google Play build) fixes, and the
+ * reason Settings gives. Those editions have no adult categories and no Torflix Social; the
+ * direct downloads keep both as ordinary settings.
+ */
+export const STORE_LOCKS = Object.freeze({
+  'search.hideAdult': { value: true, reason: 'Adult categories stay hidden in this edition.' },
+  'community.service': { value: '', reason: 'Torflix Social is not part of this edition.' },
+});
+
+const getField = (s, field) => field.split('.').reduce((o, key) => o?.[key], s);
+function setField(s, field, value) {
+  const keys = field.split('.');
+  const last = keys.pop();
+  keys.reduce((o, key) => o[key], s)[last] = value;
+}
+
 /** Resets invalid fields to their defaults; returns a note per fix. */
 function sanitize(s) {
   const fixes = [];
@@ -227,6 +253,9 @@ function sanitize(s) {
   return fixes;
 }
 
+/** A TV's bridge, until its owner chooses otherwise: a box has a few GB to spare, not twenty. */
+export const SMALL_BRIDGE = { dailyGb: 5, memberGb: 2, diskGb: 2 };
+
 export class SettingsStore extends EventEmitter {
   /**
    * @param {string} dataDir the app's data folder
@@ -235,16 +264,21 @@ export class SettingsStore extends EventEmitter {
    * @param {boolean} [opts.shareAfterWatching] on a computer: sharing after watching is
    *   switched on, once. An installation that had it off is told so at this start.
    * @param {boolean} [opts.usedBefore] Torflix ran here before, though it saved no settings
-   * @param {boolean} [opts.bridge] on a computer: the bridge is switched on, once, and says so
+   * @param {boolean} [opts.bridge] on a computer or a TV: the bridge is switched on, once, and says so
+   * @param {boolean} [opts.smallBridge] on a TV: the bridge's allowances start small
+   * @param {Record<string, {value: any, reason: string}>} [opts.locks] settings this edition
+   *   fixes (STORE_LOCKS): they hold `value` whatever the file says, and a change is refused
    */
-  constructor(dataDir, defaultDownloadDir, { shareAfterWatching = false, usedBefore = false, bridge = false } = {}) {
+  constructor(dataDir, defaultDownloadDir, { shareAfterWatching = false, usedBefore = false, bridge = false, smallBridge = false, locks = {} } = {}) {
     super();
     this.store = new JsonStore(path.join(dataDir, 'settings.json'), defaultSettings);
     this.defaultDownloadDir = defaultDownloadDir;
+    this.locks = locks;
     const loaded = this.store.loadSync();
     const existed = usedBefore || this.store.loadedFromFile === true;
     this.settings = normalize(loaded);
     this.loadProblems = [...this.store.problems, ...sanitize(this.settings)];
+    for (const [field, { value }] of Object.entries(this.locks)) setField(this.settings, field, value);
     if (shareAfterWatching && !this.settings.bandwidth.sharingSwitchedOn) {
       const b = this.settings.bandwidth;
       if (existed && !b.seedAfterWatching) {
@@ -252,6 +286,10 @@ export class SettingsStore extends EventEmitter {
       }
       b.seedAfterWatching = true;
       b.sharingSwitchedOn = true;
+      this.store.save(this.settings);
+    }
+    if (smallBridge && !this.settings.bridge.sized) {
+      Object.assign(this.settings.bridge, SMALL_BRIDGE, { sized: true });
       this.store.save(this.settings);
     }
     if (bridge && !this.settings.bridge.switchedOn) {
@@ -275,6 +313,7 @@ export class SettingsStore extends EventEmitter {
       restartRequired: [...this.restartRequired],
       defaultDownloadDir: this.defaultDownloadDir,
       activeDownloadDir: this.activeDownloadDir,
+      ...(Object.keys(this.locks).length > 0 ? { lockedFields: Object.keys(this.locks) } : {}),
     };
   }
 
@@ -296,6 +335,9 @@ export class SettingsStore extends EventEmitter {
     const next = merge(this.settings, patch, defaultSettings(), '', changed);
     next.version = SCHEMA_VERSION;
     const errors = problems(next);
+    for (const [field, { value, reason }] of Object.entries(this.locks)) {
+      if (getField(next, field) !== value) errors.push({ field, message: reason });
+    }
     if (errors.length > 0) {
       const err = new Error('Some settings are invalid.');
       err.fieldErrors = errors;

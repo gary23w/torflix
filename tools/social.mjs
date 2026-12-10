@@ -56,7 +56,7 @@ if (process.argv.includes('--serve')) {
       } catch {
         return res.writeHead(400, headers).end('{"error":"json"}');
       }
-      const out = await handle({ method: req.method, path: url.pathname.slice('/v1/social'.length), query: url.searchParams, body, token: /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? null });
+      const out = await handle({ method: req.method, path: url.pathname.slice('/v1/social'.length), query: url.searchParams, body, token: /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? null, ip: String(req.socket.remoteAddress ?? '').replace(/^::ffff:/, '') });
       res.writeHead(out.status, headers).end(JSON.stringify(out.body));
     })
     .listen(port, '127.0.0.1', () => console.log(`[social] http://127.0.0.1:${port}/v1/social/ (in memory)`));
