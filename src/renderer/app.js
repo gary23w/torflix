@@ -156,6 +156,7 @@ function toggleDiscussion(on = discussionPanel.hidden) {
 
 const browseView = new BrowseView(views.browse, {
   api,
+  fetchArtwork: () => settings().browse.fetchInfo !== false,
   onPlayPost: playPost,
   onCommunity: () => navigate('community'),
   onPlay: (tor) => playSource(Q.torrentSpec(tor)),
@@ -171,6 +172,7 @@ const titleView = new TitleView(views.title, {
     else nav.replace(settings().browse.enabled ? { view: 'browse' } : { view: 'search', searchId: null });
   },
   prebufferTitles: () => settings().playback.prebufferTitles === true,
+  fetchArtwork: () => settings().browse.fetchInfo !== false,
   onPlay: (spec, start) => playSource(spec, start),
   onChooseFile: (t) => openLink(t.link, { infoHash: t.infoHash, choosePlay: true }),
   onDownload: offlineEnabled ? downloadOffline : null,

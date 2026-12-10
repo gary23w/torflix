@@ -384,6 +384,8 @@ Torflix has no telemetry. Its traffic is:
 - Poster images load from `static.tvmaze.com` and `*.wikimedia.org`; those two are the only
   hosts the window may load from besides itself and the loopback stream server. Information
   can be turned off in Settings → Browse.
+- Wide artwork can come from MetaHub using the title’s IMDb ID. Settings → Browse controls
+  artwork lookups.
 - On Android TV, this repository's latest release on GitHub, once per start, for updates.
 - On the desktop, Torflix checks the latest GitHub release for notes and updates at startup and
   once a day while its window is visible. If you choose to download an update it also contacts GitHub.

@@ -7,6 +7,7 @@
 
 import { h, icon, ICONS, replace, clear, prefersReducedMotion } from '../lib/dom.js';
 import { ChoiceField } from '../lib/choice-menu.js';
+import { BannerArt } from '../lib/banner-art.js';
 import { posterCard, fillCard, rankCard } from './poster-card.js';
 import { parseRelease, seriesKey, titleKey } from '../../shared/release.js';
 import { watchedRelease } from '../../shared/copies.js';
@@ -96,7 +97,7 @@ function mergeBrowseTitles(first, other) {
 }
 
 export class BrowseView {
-  constructor(root, { api, onPlay, onOpenTitle, onSearch, onError, onPlayPost = () => {}, onCommunity = () => {} }) {
+  constructor(root, { api, onPlay, onOpenTitle, onSearch, fetchArtwork, onError, onPlayPost = () => {}, onCommunity = () => {} }) {
     this.onPlayPost = onPlayPost;
     this.onCommunity = onCommunity;
     this.root = root;
@@ -105,6 +106,7 @@ export class BrowseView {
     this.onOpenTitle = onOpenTitle;
     this.onSearch = onSearch;
     this.onError = onError;
+    this.heroArt = new BannerArt('hero-back', fetchArtwork);
     this.view = null;
     this.enabled = true;
     this.audioLanguage = '';
@@ -172,6 +174,7 @@ export class BrowseView {
   /** The page is on screen: load it (once) and let the main process fill in information. */
   show() {
     this.visible = true;
+    this.heroArt.refresh();
     this.api.browseVisible(true).catch(() => {});
     if (!this.view && !this.loading) this.load();
     this.loadIndexOptions();
@@ -416,6 +419,7 @@ export class BrowseView {
   async load({ refresh = false } = {}) {
     if (!this.enabled) return;
     const request = ++this.loadRequest;
+    if (refresh) this.heroArt.retry();
     this.loading = true;
     if (!this.view || refresh) replace(this.status, h('span.pending', null, h('span.pulse'), 'Reading the swarm for the best-seeded films and series…'));
     try {
@@ -637,16 +641,14 @@ export class BrowseView {
   renderHero(t) {
     const series = t.kind === 'tv';
     const openTitle = () => this.onOpenTitle(this.titles.get(t.key) ?? t);
-    const image = t.meta?.backdrop ?? t.meta?.image ?? t.meta?.poster ?? null;
     const focusedKey = this.hero.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     const primary = series
       ? h('button.btn.primary', { type: 'button', dataset: { key: 'hero-episodes', autofocus: '' }, onclick: openTitle }, 'Choose episode')
       : t.best && h('button.btn.primary', { type: 'button', dataset: { key: 'hero-play', autofocus: '' }, onclick: () => this.onPlay(t.best, t) }, icon(ICONS.play, { size: 16, cls: 'fill' }), 'Play');
-    const back = h('div.hero-back');
-    if (image) back.style.backgroundImage = `url("${image.replace(/["\\]/g, '')}")`;
+    this.heroArt.set(t.meta);
     replace(
       this.hero,
-      back,
+      this.heroArt.element,
       h('div.hero-shade'),
       h(
         'div.hero-body',
