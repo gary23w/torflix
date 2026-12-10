@@ -91,6 +91,9 @@ async function main() {
     version: app.getVersion(),
     platform: 'desktop',
     share: { iconPath: path.join(ROOT, 'assets', 'icon.png') },
+    // Electron sets this when Torflix runs from its Microsoft Store package (MSIX): the same
+    // files as the release zip, so the edition is chosen here rather than at build time.
+    storeEdition: process.windowsStore === true,
   });
   win = createWindow();
   ctx.win = win;

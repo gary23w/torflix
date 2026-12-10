@@ -1,17 +1,49 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createWriteStream, existsSync } from 'node:fs';
+import { createWriteStream } from 'node:fs';
 import { chmod, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { promisify } from 'node:util';
 
 const REPO = 'gary23w/torflix';
 const FEED = `https://api.github.com/repos/${REPO}/releases/latest`;
 const DAY = 24 * 60 * 60 * 1000;
 const stableTag = /^v?(\d+)\.(\d+)\.(\d+)$/;
+// Electron Builder's NSIS installation key for the appId io.torflix.app.
+const NSIS_INSTALL_KEY = 'Software\\3ad5de45-2bf5-5685-959a-5ce0eb3c84c5';
+const runFile = promisify(execFile);
 
-export function desktopRelease(release, current, platform, arch, linuxFormat) {
+/** Return an installer only when the running copy identifies its installation channel. */
+export async function installedDesktopFormat({
+  packaged, executable = process.execPath, platform = process.platform,
+  windowsStore = process.windowsStore, env = process.env,
+}, run = runFile) {
+  if (!packaged || windowsStore || env.SNAP || env.FLATPAK_ID) return null;
+  if (platform === 'linux') {
+    if (!path.posix.isAbsolute(env.APPIMAGE ?? '') || !path.posix.isAbsolute(env.APPDIR ?? '') ||
+        !path.posix.isAbsolute(executable)) return null;
+    const relative = path.posix.relative(env.APPDIR, executable);
+    return relative && relative !== '..' && !relative.startsWith('../') ? 'appimage' : null;
+  }
+  if (platform !== 'win32' || !path.win32.isAbsolute(executable) || !path.win32.isAbsolute(env.SystemRoot ?? '')) return null;
+  const reg = path.win32.join(env.SystemRoot, 'System32', 'reg.exe');
+  const directory = path.win32.dirname(executable);
+  for (const hive of ['HKCU', 'HKLM']) {
+    try {
+      const { stdout } = await run(reg, ['query', hive + '\\' + NSIS_INSTALL_KEY, '/f', directory, '/d', '/e', '/reg:64'],
+        { windowsHide: true, timeout: 2000, maxBuffer: 16 * 1024 });
+      if (/^\s*InstallLocation\s+REG_SZ\s+\S/m.test(stdout)) return 'nsis';
+    } catch {
+      // A missing or unreadable registration leaves the release notes available.
+    }
+  }
+  return null;
+}
+
+export function desktopRelease(release, current, platform, arch, installer) {
   const tag = release.tag_name;
   const latest = stableTag.exec(tag);
   const installed = stableTag.exec(current);
@@ -21,12 +53,11 @@ export function desktopRelease(release, current, platform, arch, linuxFormat) {
   const version = latest.slice(1).join('.');
   const cpu = arch === 'arm64' ? 'arm64' : arch === 'x64' ? 'x64' : null;
   let name;
-  if (cpu && platform === 'win32') name = `Torflix-Setup-${version}${cpu === 'arm64' ? '-arm64' : ''}.exe`;
-  if (cpu && platform === 'darwin') name = `Torflix-${version}-mac-${cpu}.dmg`;
-  if (cpu && platform === 'linux') {
-    const suffix = { deb: cpu === 'x64' ? 'amd64.deb' : 'arm64.deb', rpm: cpu === 'x64' ? 'x86_64.rpm' : 'aarch64.rpm',
-      AppImage: cpu === 'x64' ? 'x86_64.AppImage' : 'arm64.AppImage' }[linuxFormat];
-    if (suffix) name = `Torflix-${version}-linux-${suffix}`;
+  if (cpu && platform === 'win32' && installer === 'nsis') {
+    name = `Torflix-Setup-${version}${cpu === 'arm64' ? '-arm64' : ''}.exe`;
+  }
+  if (cpu && platform === 'linux' && installer === 'appimage') {
+    name = `Torflix-${version}-linux-${cpu === 'x64' ? 'x86_64' : 'arm64'}.AppImage`;
   }
   const url = `https://github.com/${REPO}/releases/download/${tag}/${name}`;
   const asset = name && release.assets?.find((a) => a.name === name && a.browser_download_url === url && Number.isSafeInteger(a.size) &&
@@ -37,8 +68,8 @@ export function desktopRelease(release, current, platform, arch, linuxFormat) {
 }
 
 export class DesktopUpdates {
-  constructor({ current, temp, open, reveal, fetcher = fetch, platform = process.platform, arch = process.arch }) {
-    Object.assign(this, { current, temp, open, reveal, fetcher, platform, arch });
+  constructor({ current, temp, open, reveal, installer = () => null, fetcher = fetch, platform = process.platform, arch = process.arch }) {
+    Object.assign(this, { current, temp, open, reveal, installer, fetcher, platform, arch });
   }
 
   async check(manual = false) {
@@ -46,9 +77,8 @@ export class DesktopUpdates {
       this.checking = (async () => {
         const response = await this.fetcher(FEED, { headers: { Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(12_000) });
         if (!response.ok) throw new Error(`GitHub update check failed (HTTP ${response.status}).`);
-        const format = process.env.APPIMAGE ? 'AppImage' : existsSync('/etc/debian_version') ? 'deb' :
-          existsSync('/etc/redhat-release') || existsSync('/etc/SuSE-release') ? 'rpm' : 'AppImage';
-        this.release = desktopRelease(await response.json(), this.current, this.platform, this.arch, format);
+        const installer = await this.installer();
+        this.release = desktopRelease(await response.json(), this.current, this.platform, this.arch, installer);
         this.checkedAt = Date.now();
       })().finally(() => { this.checking = null; });
     }

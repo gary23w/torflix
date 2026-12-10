@@ -19,7 +19,8 @@ export class Rail {
     this.onNavigate = onNavigate;
     this.onBack = onBack;
     this.onForward = onForward;
-    this.state = { current: 'search', canBack: false, canForward: false, hasTorrent: false, playing: false, upcoming: 0 };
+    // `social` stays false until the settings say Social is on, so it never flashes up.
+    this.state = { current: 'search', canBack: false, canForward: false, hasTorrent: false, playing: false, upcoming: 0, social: false };
     this.render();
   }
 
@@ -37,7 +38,7 @@ export class Rail {
 
   draw() {
     const s = this.state;
-    const items = ITEMS.map((it) => {
+    const items = ITEMS.filter((it) => it.view !== 'community' || s.social).map((it) => {
       const disabled = it.view === 'files' && !s.hasTorrent;
       const wrap = h('span.iconwrap', null, icon(it.icon, { size: 19 }));
       if (it.view === 'player' && s.upcoming > 0) wrap.append(h('span.badge', { 'aria-hidden': 'true' }, s.upcoming > 99 ? '99+' : String(s.upcoming)));

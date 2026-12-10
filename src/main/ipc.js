@@ -6,12 +6,13 @@
 
 import { ipcMain, dialog, shell, app } from 'electron';
 import { createCommands, invokeCommand } from './commands.js';
-import { DesktopUpdates } from './desktop-updates.js';
+import { DesktopUpdates, installedDesktopFormat } from './desktop-updates.js';
 
 /** Serves the commands over Electron IPC, to the app's own window only. */
 export function registerIpc(ctx) {
   const { win } = ctx;
   const updates = new DesktopUpdates({ current: app.getVersion(), temp: app.getPath('temp'),
+    installer: () => installedDesktopFormat({ packaged: app.isPackaged, executable: app.getPath('exe') }),
     open: (file) => shell.openPath(file), reveal: (file) => shell.showItemInFolder(file) });
   const platform = {
     version: app.getVersion(),
