@@ -3350,6 +3350,31 @@ select {
   font-size: 1rem;
 }
 
+.update-dialog {
+  box-sizing: border-box;
+  width: min(38rem, calc(100% - 2rem));
+  max-height: 88dvh;
+  overflow: auto;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  padding: clamp(1rem, 3vw, 2rem);
+}
+.update-dialog::backdrop { background: rgb(0 0 0 / 72%); }
+.update-dialog[open] { display: flex; flex-direction: column; gap: 0.75rem; }
+.update-dialog > :where(h2, p) { margin: 0; }
+.release-notes {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding-inline-end: 0.5rem;
+  line-height: 1.5;
+}
+.update-dialog .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+
 /* ---- social: feeds, posts, profiles, reviews, moderation ---- */
 
 /* The page is one column, the width of the Library's lists. */

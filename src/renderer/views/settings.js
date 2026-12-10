@@ -9,11 +9,12 @@ const DEFAULT_META_SERVICE = 'https://torflix-meta.vercel.app';
 const DEFAULT_COMMUNITY_SERVICE = 'https://torflix-social.vercel.app';
 
 export class SettingsView {
-  constructor(root, { api, onChanged, onError }) {
+  constructor(root, { api, onChanged, onError, onCheckUpdates }) {
     this.root = root;
     this.api = api;
     this.onChanged = onChanged;
     this.onError = onError;
+    this.onCheckUpdates = onCheckUpdates;
     this.view = null;
     this.info = null;
     this.usage = null;
@@ -365,6 +366,9 @@ export class SettingsView {
         ),
         section(
           'About',
+          this.onCheckUpdates ? h('div.field', null,
+            h('span.label', null, 'Software updates'),
+            h('button.btn.secondary.small', { type: 'button', onclick: this.onCheckUpdates }, 'Check for updates')) : null,
           h(
             'div.about',
             null,
