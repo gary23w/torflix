@@ -46,6 +46,11 @@ export class SettingsView {
     this.usage = null;
     /** Sharing to TVs: its name, addresses and any problem (shareStatus). */
     this.share = null;
+    this.volumeNotice = api.platform === 'android-tv' ? h('p.help', { role: 'status', tabindex: '-1' }) : null;
+    this.volumeCache = new Map();
+    this.volumeCacheRequest = 0;
+    this.clearingVolume = null;
+    if (this.volumeNotice) api.on('storage-cache', (event) => this.#storageCacheResult(event));
     this.fieldErrors = new Map();
     this.draftErrors = new Map();
     this.drafts = new Map();
@@ -81,6 +86,7 @@ export class SettingsView {
       const currentRead = view.revision === undefined ? this.view === before : view.revision >= (this.view?.revision ?? -1);
       if (currentRead) this.view = view;
       this.render();
+      this.#requestVolumeCache();
       const dir = this.view?.settings.advanced.ffmpegDir;
       const shareRevision = this.shareRevision;
       const [usage, tools, share, bridgeStatus] = await Promise.all([this.api.cacheUsage(), this.api.mediaTools().catch(() => null), this.api.shareStatus().catch(() => null), Promise.resolve(this.api.bridge?.('status')).catch(() => null)]);
@@ -129,7 +135,115 @@ export class SettingsView {
     this.render();
   }
 
-  /** Under the switch: how a TV finds this device, or why it cannot. */
+  #requestVolumeCache(drive = null) {
+    const bridge = globalThis.tpNative;
+    if (typeof bridge?.requestStorageCache !== 'function' || this.clearingVolume) return;
+    const request = ++this.volumeCacheRequest;
+    this.clearingVolume = drive?.label ?? null;
+    if (drive) {
+      this.volumeNotice.textContent = `Clearing Torflix cache on ${drive.label}…`;
+      this.render();
+      this.volumeNotice.focus({ preventScroll: true });
+    }
+    try {
+      if (bridge.requestStorageCache(request, drive?.id ?? '', drive?.directory ?? '')) return;
+    } catch {
+      // The current storage snapshot will be refreshed below.
+    }
+    this.#storageCacheResult({ request, result: null });
+  }
+
+  #storageCacheResult({ request, result }) {
+    if (request !== this.volumeCacheRequest) return;
+    if (result) this.volumeCache = new Map(result.volumes.map((entry) => [entry.id, entry]));
+    const label = this.clearingVolume;
+    this.clearingVolume = null;
+    if (label) {
+      this.volumeNotice.textContent = result?.cleared?.removedDownloads > 0
+        ? `Cleared ${formatBytes(result.cleared.removedBytes)} from ${label}.`
+        : `Could not clear the cache on ${label}.`;
+    }
+    this.render();
+    if (label) this.volumeNotice.focus({ preventScroll: true });
+  }
+
+  #androidStorage() {
+    const bridge = globalThis.tpNative;
+    if (!this.volumeNotice || typeof bridge?.storageVolumes !== 'function') return null;
+    let snapshot;
+    try {
+      snapshot = JSON.parse(bridge.storageVolumes());
+    } catch {
+      return h('p.help', null, 'Storage devices could not be read.');
+    }
+    const { active, preferred, drives } = snapshot ?? {};
+    if (!Array.isArray(drives) || !drives.length) return null;
+    const canSelect = typeof bridge.selectStorageVolume === 'function';
+    const choices = drives.map((drive) => {
+      const cache = this.volumeCache.get(drive.id);
+      const usage = drive.id !== active && cache?.directory === drive.directory ? cache?.usage : null;
+      const state = !drive.writable ? 'Unavailable' : drive.id === active ? 'In use' : drive.id === preferred ? 'After restart' : '';
+      const measured = Number.isFinite(drive.total) && drive.total > 0 &&
+        Number.isFinite(drive.used) && drive.used >= 0 && Number.isFinite(drive.free) &&
+        drive.free >= 0 && drive.used + drive.free <= drive.total;
+      const space = measured
+        ? `${formatBytes(drive.used)} used of ${formatBytes(drive.total)} · ${formatBytes(drive.free)} available`
+        : 'Capacity unavailable';
+      return h('div.storage-volume', null,
+        h('div.storage-volume-heading', null, h('strong', null, drive.label), state ? h('span.muted', null, state) : null),
+        h('p.help', null, space),
+        measured ? h('meter', { min: 0, max: drive.total, value: drive.used,
+          'aria-label': `Space used on ${drive.label}`, 'aria-valuetext': space }) : null,
+        drive.directory ? h('details', null,
+          h('summary', { tabindex: '0', 'aria-label': `Download folder on ${drive.label}` }, 'Folder'),
+          h('div.path', null, drive.directory)) : null,
+        usage ? h('p.help', null, `${usage.complete ? '' : 'At least '}${formatBytes(usage.bytes)} in Torflix cache`) : null,
+        usage?.reclaimableDownloads > 0 && drive.writable ? h('button.btn.secondary.small', {
+          type: 'button', disabled: Boolean(this.clearingVolume),
+          'aria-label': `Clear Torflix cache on ${drive.label}`,
+          onclick: () => this.#requestVolumeCache(drive),
+        }, 'Clear cache') : null,
+        drive.writable && canSelect ? h('button.btn.small', {
+          type: 'button',
+          disabled: Boolean(this.clearingVolume),
+          dataset: { key: 'storage-' + drive.id },
+          'aria-label': (drive.id === preferred ? 'Verify ' : 'Use ') + drive.label,
+          onclick: () => {
+            try {
+              if (!bridge.selectStorageVolume(drive.id)) throw new Error('Drive could not be verified.');
+              this.volumeNotice.textContent = drive.id === active
+                ? `${drive.label} verified.`
+                : `${drive.label} selected. Reopen Torflix to use it.`;
+            } catch {
+              this.volumeNotice.textContent = `Could not verify ${drive.label}.`;
+            }
+            this.render();
+            this.#requestVolumeCache();
+            this.volumeNotice.focus({ preventScroll: true });
+          },
+        }, drive.id === preferred ? 'Verify drive' : 'Use drive') : null,
+      );
+    });
+    return h('div.field.block.storage-devices', null,
+      h('div.storage-volume-heading', null, h('span.label', null, 'Storage devices'),
+        h('button.btn.small', {
+          type: 'button',
+          onclick: () => {
+            this.volumeNotice.textContent = 'Storage devices refreshed.';
+            this.render();
+            this.#requestVolumeCache();
+            this.volumeNotice.focus({ preventScroll: true });
+          },
+        }, 'Refresh drives')),
+      preferred !== active && !drives.some((drive) => drive.id === preferred && drive.writable)
+        ? h('p.help', null, 'The selected drive is unavailable. Torflix is using another location in this session.')
+        : null,
+      h('div.storage-volume-grid', null, choices),
+      this.volumeNotice,
+    );
+  }
+
+  /** Under the switch: how a TV finds this device, or why it cannot be. */
   #shareStatus(on) {
     const share = this.share;
     const line = (text) => h('p.settings-help', null, text);
@@ -383,6 +497,7 @@ export class SettingsView {
               ),
             ),
           ),
+          this.#androidStorage(),
         ),
         section(
           'Bandwidth and seeding',

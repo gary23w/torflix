@@ -7,6 +7,9 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
@@ -66,6 +69,10 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
     }
 
     private val main = Handler(Looper.getMainLooper())
+    private val tvLayout by lazy {
+        val mode = resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
+        mode == Configuration.UI_MODE_TYPE_TELEVISION || packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    }
     private var updatePrompt: AlertDialog? = null
     private var promptState: Updater.State? = null
     private lateinit var web: WebView
@@ -85,6 +92,7 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (tvLayout) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         current = WeakReference(this)
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         web = WebView(this).apply {
@@ -373,6 +381,9 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
     /** `window.tpNative`. Called on a WebView thread; everything runs on the main thread. */
     private inner class NativeBridge {
         @JavascriptInterface
+        fun usesTvLayout(): Boolean = tvLayout
+
+        @JavascriptInterface
         fun checkForUpdates() { runOnUiThread { Updater.check(this@MainActivity, manual = true) } }
 
         /** Play was pressed: the TV's player opens now and waits for the stream (`play`). */
@@ -402,6 +413,37 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
         fun stop() {
             main.post { PlayerActivity.closeFromApp(null) }
         }
+
+        @JavascriptInterface
+        fun storageVolumes(): String {
+            val bridge = NodeBackend.bridge
+            return DownloadVolumes.snapshot(applicationContext, bridge?.volumeId, bridge?.downloadDirectory)
+        }
+
+        @JavascriptInterface
+        fun selectStorageVolume(id: String): Boolean {
+            val active = NodeBackend.bridge?.let { DownloadVolumes.Target(it.volumeId, it.downloadDirectory) }
+            return DownloadVolumes.select(applicationContext, id, active)
+        }
+
+        @JavascriptInterface
+        fun requestStorageCache(request: Int, clearId: String, expectedDirectory: String): Boolean = runCatching {
+            val bridge = NodeBackend.bridge ?: return false
+            val active = DownloadVolumes.Target(bridge.volumeId, bridge.downloadDirectory)
+            val targets = DownloadVolumes.cacheTargets(applicationContext, active)
+            if (clearId.isNotEmpty() && (0 until targets.length()).none { index ->
+                val target = targets.getJSONObject(index)
+                target.optString("id") == clearId && target.optString("directory") == expectedDirectory &&
+                    target.optBoolean("writable")
+            }) return false
+            Rpc.storageCache(bridge, JSONArray().put(targets).put(clearId)) { result ->
+                if (loadedBridge === bridge && bridge === NodeBackend.bridge && !leaving && !isDestroyed) {
+                    emitToPage("storage-cache", JSONObject().put("request", request)
+                        .put("result", result ?: JSONObject.NULL))
+                }
+            }
+            true
+        }.getOrDefault(false)
 
         @JavascriptInterface
         fun openLink(url: String) {

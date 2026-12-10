@@ -70,6 +70,7 @@ async function openDownloadStorage(dataDir, savedDir, { recoverFolder, desktop, 
  * @param {object} opts
  * @param {string} opts.dataDir settings, library, resume data and lookup caches
  * @param {string} opts.defaultDownloadDir used when none is chosen in Settings
+ * @param {(folder: string) => string} [opts.resumeDirFor] resolve the active volume's resume store
  * @param {(name: string, payload: any) => void} opts.send delivers an event to the window
  * @param {string} opts.version Torflix's version, for the User-Agent metadata sources see
  * @param {string} opts.platform 'desktop' or 'android-tv', the same
@@ -79,7 +80,11 @@ async function openDownloadStorage(dataDir, savedDir, { recoverFolder, desktop, 
  *   settings in STORE_LOCKS stay fixed, and the bridge waits to be switched on
  * @param {boolean} [opts.fallbackDownloadVolume] Android is using a fallback volume for this run
  */
-export async function createCore({ dataDir, defaultDownloadDir, send, version = '0', platform = null, share: shareOpts = {}, storeEdition = false, recoverFolder, fallbackDownloadVolume = false }) {
+export async function createCore({
+  dataDir, defaultDownloadDir, send, version = '0', platform = null, share: shareOpts = {},
+  storeEdition = false, recoverFolder, fallbackDownloadVolume = false,
+  resumeDirFor = () => path.join(dataDir, 'resume'),
+}) {
   // On a computer Torflix keeps sharing what was watched (until the ratio in Settings):
   // Torflix in a browser tab can get a film only from a computer that still has it. It is
   // switched on once, with a notice where it was off (settings.js). The TV and the Pi, which
@@ -106,12 +111,15 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   if (!storage) return null;
   const { downloadDir, cacheDir } = storage;
   const changedLocation = path.relative(savedDir, downloadDir) !== '';
+  const resumeDir = resumeDirFor(downloadDir);
+  const fallbackVolume = fallbackDownloadVolume || (onTv && changedLocation);
   // A fallback drive cannot establish ownership of the original volume's flat files.
-  const legacyHashes = fallbackDownloadVolume ? new Set() : await legacyCacheHashes(dataDir, downloadDir, cacheDir, savedDir);
+  const legacyHashes = fallbackVolume ? new Set() : await legacyCacheHashes(dataDir, downloadDir, cacheDir,
+    onTv ? downloadDir : savedDir, resumeDir);
 
   const library = new Library(dataDir);
   // Saved metadata and volume-bound piece maps let unchanged downloads reopen directly.
-  const resume = new ResumeStore(path.join(dataDir, 'resume'));
+  const resume = new ResumeStore(resumeDir);
   // On a computer the engine also meets peers over WebRTC, through WebSocket trackers: that is
   // how Torflix in a browser tab (src/web), which can reach no ordinary peer, gets what this
   // one has. The TV and Raspberry Pi bundles have no WebRTC (tools/android/webrtc-stub.js).
@@ -135,7 +143,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   const metadata = new Metadata({ dataDir, settings, version, platform });
   const browse = new Browse({ dataDir, search, metadata, settings });
   const offline = new OfflineDownloads({ dataDir, downloadDir, legacyDownloadDir: savedDir, engine, preloader, settings, library,
-    holdUnscoped: fallbackDownloadVolume });
+    holdUnscoped: fallbackVolume });
   if (changedLocation) {
     if (platform !== 'android-tv') {
       settings.update({ storage: { downloadDir: path.relative(downloadDir, defaultDownloadDir) === '' ? null : downloadDir } });
@@ -150,7 +158,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   ]);
   engine.keepPreviewStorage = (entry) => offline.items.some((item) => item.infoHash === entry.infoHash) ||
     library.queue.items.some((item) => item.infoHash === entry.infoHash || item.source === entry.source) || library.watched(entry.infoHash);
-  if (!fallbackDownloadVolume) resume.prune(undefined, retainedMetadata).catch(() => {});
+  if (!fallbackVolume) resume.prune(undefined, retainedMetadata).catch(() => {});
   const downloads = new Downloads({ engine, library, streams, settings, offline });
   const titles = new Titles({ browse, metadata, search, library });
   const cache = new Cache({ managedDir: cacheDir, engine, library, settings, offline });
