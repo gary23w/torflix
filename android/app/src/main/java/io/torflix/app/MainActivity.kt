@@ -7,6 +7,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
@@ -144,6 +145,11 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
         // A start of the app, not the window coming back after its page's renderer stopped.
         if (savedInstanceState == null) Updater.check(this)
         if (intent?.action == Updater.ACTION_STATUS) Updater.onStatus(this, intent)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::web.isInitialized) web.invalidate()
     }
 
     override fun onNewIntent(intent: Intent) {
