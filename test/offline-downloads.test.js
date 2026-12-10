@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import assert from 'node:assert/strict';
-import { access, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -350,7 +350,7 @@ test('a season queues matching pack files and individual copies, reporting gaps 
 
 
 test('completed permanent downloads are not reserved again before the engine reopens them', async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'torflix-reserve-'));
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'torflix-reserve-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const entries = new Map(['old', 'new', 'next'].map((name, index) => [name, {
     infoHash: String(index + 1).repeat(40),
@@ -384,7 +384,7 @@ test('completed permanent downloads are not reserved again before the engine reo
 });
 
 test('dormant checks use the chunk-store leaf and only eligible legacy locations', async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'torflix-dormant-path-'));
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'torflix-dormant-path-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const cache = path.join(root, 'managed');
   await mkdir(cache);
