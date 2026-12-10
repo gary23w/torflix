@@ -290,7 +290,8 @@ test('a verified offline stream keeps its media until close and its history afte
   const { default: WebTorrent } = await import('webtorrent');
   const rig = await setup(t, { Offline: [{ history: 'missing' }] });
   const { engine, offline, library, settings } = rig;
-  engine.client = new WebTorrent({ dht: false, tracker: false, lsd: false, natUpnp: false, natPmp: false });
+  // The fixture serves verified pieces from disk without peers.
+  engine.client = new WebTorrent({ dht: false, tracker: false, lsd: false, utp: false, natUpnp: false, natPmp: false });
   const server = new StreamServer();
   const streams = new Streams({ engine, server, library, settings });
   const commands = createCommands({ engine, streams, offline, settings, library, preloader: { status: () => null, claim() {} } }, {});
