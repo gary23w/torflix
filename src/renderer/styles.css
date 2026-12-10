@@ -3374,6 +3374,7 @@ select {
   line-height: 1.5;
 }
 .update-dialog .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.update-dialog .actions a.btn { text-decoration: none; }
 
 /* ---- social: feeds, posts, profiles, reviews, moderation ---- */
 

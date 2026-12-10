@@ -25,10 +25,13 @@ import { Discussion, titleNamed, titleOf } from './views/discussion.js';
 import { QueuePanel } from './views/queue-panel.js';
 import { Player } from './views/player.js';
 import { UpdateNotice } from './views/updates.js';
+import { BridgePrompt } from './views/bridge-prompt.js';
 import { isTv, startTv } from './lib/tv.js';
 
 const api = window.tp;
 const updates = api.platform !== 'web' && api.checkForUpdates ? new UpdateNotice(api) : null;
+// In a browser tab, somebody who has not joined is told what joining gets them, when they play.
+const bridgePrompt = api.platform === 'web' ? new BridgePrompt(api, { onJoin: () => navigate('community') }) : null;
 /** On Android TV, the TV's own player plays the video (see player.js). */
 const native = isTv(api) ? (window.tpNative ?? null) : null;
 const DOWNLOADS_POLL_MS = 2000;
@@ -471,6 +474,7 @@ let copyRun = { tried: new Set(), switches: 0, keep: false, toldNone: false };
 async function playItem(item, queue = state.queue, { switching = false, start = null } = {}) {
   const seq = ++playSeq;
   const pressedAt = performance.now();
+  if (!switching) void bridgePrompt?.offer();
   if (!switching) copyRun = { tried: new Set(), switches: 0, keep: false, toldNone: false };
   if (item.infoHash) copyRun.tried.add(item.infoHash.toLowerCase());
   const key = item.infoHash ?? item.source;
