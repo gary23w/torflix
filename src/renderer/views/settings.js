@@ -86,7 +86,7 @@ export class SettingsView {
       const currentRead = view.revision === undefined ? this.view === before : view.revision >= (this.view?.revision ?? -1);
       if (currentRead) this.view = view;
       this.render();
-      this.#requestVolumeCache();
+      if (this.volumeNotice) this.#requestVolumeCache();
       const dir = this.view?.settings.advanced.ffmpegDir;
       const shareRevision = this.shareRevision;
       const [usage, tools, share, bridgeStatus] = await Promise.all([this.api.cacheUsage(), this.api.mediaTools().catch(() => null), this.api.shareStatus().catch(() => null), Promise.resolve(this.api.bridge?.('status')).catch(() => null)]);
