@@ -26,12 +26,15 @@ import { QueuePanel } from './views/queue-panel.js';
 import { Player } from './views/player.js';
 import { UpdateNotice } from './views/updates.js';
 import { BridgePrompt } from './views/bridge-prompt.js';
+import { PrototypeNotice } from './views/prototype-notice.js';
 import { isTv, startTv } from './lib/tv.js';
 
 const api = window.tp;
 const updates = api.platform !== 'web' && api.checkForUpdates ? new UpdateNotice(api) : null;
 // In a browser tab, somebody who has not joined is told what joining gets them, when they play.
 const bridgePrompt = api.platform === 'web' ? new BridgePrompt(api, { onJoin: () => navigate('community') }) : null;
+// In a browser tab, Torflix says it is an experimental prototype: a notice and a tag in the rail.
+const prototypeNotice = api.platform === 'web' ? new PrototypeNotice(api) : null;
 /** On Android TV, the TV's own player plays the video (see player.js). */
 const native = isTv(api) ? (window.tpNative ?? null) : null;
 const DOWNLOADS_POLL_MS = 2000;
@@ -82,6 +85,7 @@ const rail = new Rail(document.getElementById('rail'), {
   onNavigate: (view) => navigate(view),
   onBack: () => nav.back(),
   onForward: () => nav.forward(),
+  onPrototype: prototypeNotice ? () => prototypeNotice.show() : null,
 });
 
 const torrentSpec = (tor) => ({ source: tor.link, infoHash: tor.infoHash, fileIndex: null, title: tor.title, torrentName: tor.title, sizeBytes: tor.sizeBytes });
@@ -839,6 +843,7 @@ window.addEventListener('drop', async (e) => {
   showView(nav.current);
   tv?.ensureFocus();
   api.rendererReady().catch(() => {});
+  prototypeNotice?.offer();
   if (updates && !native) {
     void updates.check();
     setInterval(() => { if (!document.hidden) void updates.check(); }, 24 * 60 * 60 * 1000);

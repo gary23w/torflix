@@ -14,11 +14,13 @@ const ITEMS = [
 ];
 
 export class Rail {
-  constructor(root, { onNavigate, onBack, onForward }) {
+  constructor(root, { onNavigate, onBack, onForward, onPrototype = null }) {
     this.root = root;
     this.onNavigate = onNavigate;
     this.onBack = onBack;
     this.onForward = onForward;
+    // Given (in a browser tab), a "Prototype" tag under the mark shows what that means.
+    this.onPrototype = onPrototype;
     // `social` stays false until the settings say Social is on, so it never flashes up.
     this.state = { current: 'search', canBack: false, canForward: false, hasTorrent: false, playing: false, upcoming: 0, social: false };
     this.render();
@@ -66,6 +68,9 @@ export class Rail {
     replace(
       this.root,
       h('div.brand', { title: 'Torflix' }, h('img', { src: '../assets/mark.svg', alt: 'Torflix' })),
+      this.onPrototype
+        ? h('button.prototype-tag', { type: 'button', dataset: { key: 'prototype' }, title: 'Torflix is an experimental prototype: what that means', onclick: this.onPrototype }, 'Prototype')
+        : null,
       h(
         'div.history',
         null,
