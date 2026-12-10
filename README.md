@@ -1,5 +1,17 @@
 # Torflix
 
+<p align="center">
+  <img src="https://img.shields.io/badge/status-experimental%20prototype-orange?style=for-the-badge" alt="Status: experimental prototype">
+</p>
+
+> [!CAUTION]
+> **Torflix is an experimental prototype. It is not a finished product or a streaming service.**
+> It is a new way for people to stream media, built to explore new ways to potentially monetize
+> creators, actors and influencers in the near future. It is in no way intended to be anything
+> other than that. It is experimental and should be treated as such: it can change, break or
+> stop at any time. Read the [disclaimer](#disclaimer-read-this-first) before you install or
+> use it.
+
 **Torflix is a cross-platform torrent streaming app, growing toward support for all platforms.**
 Browse what the swarm is watching, choose a film or episode, and press Play. A streaming-service
 front for torrents: rows of the most seeded films and series on the public index, with posters
@@ -7,16 +19,55 @@ and information, a page for every title with its seasons, episodes and Resume, a
 suited to your device. The whole torrent engine runs locally on the device you watch on: no
 separate server, no account, no keys.
 
-Torflix hosts, indexes and distributes no media. It is a BitTorrent client with a TV-style
-front end: Browse and Search ask public torrent indexes (Knaben and The Pirate Bay) what is
-listed and how many people share it, posters and descriptions come from Wikipedia, Wikidata
-and TVmaze, and what plays is the torrent you choose. You are responsible for what you
-download and watch; stream only what you have the right to.
+## Disclaimer: read this first
+
+This applies to every edition of Torflix (desktop, Android TV and Google TV, Raspberry Pi, and
+Torflix in a browser), wherever you got it, and to the online services it uses.
+
+- **A prototype and nothing more.** Torflix is a prototype of a new way for people to stream
+  media. It exists to explore new ways to potentially monetize creators, actors and
+  influencers in the near future, and it is in no way intended to be anything other than that.
+  It is not a commercial streaming service, and it is not meant for watching films or series
+  you have no right to.
+- **Experimental, and to be treated as such.** Features, settings, defaults and the online
+  services behind them (such as the metadata service and Torflix Social) can change, break,
+  lose what they keep, or be removed at any time, without notice. Nothing is guaranteed to keep
+  working and no support is promised. Do not rely on it for anything that matters.
+- **No monetization exists yet.** Nothing in Torflix is sold today, and no creator, actor or
+  influencer is paid through it. Monetization is what this prototype explores for the future,
+  not something it does.
+- **No one shown in it is involved.** Titles, names, faces, posters, descriptions and cast lists
+  come from public sources (Wikipedia, Wikidata and TVmaze) and from public torrent indexes.
+  Seeing a person or a title in Torflix does not mean they take part in it, are paid by it, or
+  endorse it. Torflix is not affiliated with or endorsed by any studio, distributor, streaming
+  service, torrent index or data source, and their names and marks belong to their owners.
+- **Torflix hosts no media.** It hosts, indexes and distributes no media. It is a BitTorrent
+  client with a TV-style front end: Browse and Search ask public torrent indexes (Knaben and
+  The Pirate Bay) what is listed and how many people share it, posters and descriptions come
+  from Wikipedia, Wikidata and TVmaze, and what plays is the torrent you choose. Torflix does
+  not control, check or vouch for what those indexes list: a torrent can be mislabeled, fake,
+  unsuitable for some viewers, or harmful.
+- **You are responsible for what you download and watch.** Stream only what you have the right
+  to. What is allowed differs from country to country; check the law where you live. Nothing
+  here is legal advice.
+- **Streaming a torrent means sharing it.** While a video plays, Torflix uploads it to other
+  peers, and everyone in the swarm can see your IP address: Torflix has no VPN, proxy or
+  anonymity mode. On a computer it keeps sharing a video after you watched it, until it has
+  uploaded twice what it downloaded (Settings → Bandwidth and seeding). On a computer, and on
+  an Android TV unless Torflix came from an app store, it also becomes a bridge once, with a
+  notice: it downloads and shares torrents other people chose (Settings → Bridge turns it off).
+  [How it streams](#how-it-streams) explains both.
+- **No warranty; use at your own risk.** Torflix is provided "as is", without warranty of any
+  kind, under the [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE) license, and as those
+  licenses say, its authors are not liable for anything that comes of using it. The desktop
+  installers are not code-signed or notarized.
 
 <p align="center">
   <a href="https://github.com/gary23w/torflix/releases/latest"><img src="https://img.shields.io/github/v/release/gary23w/torflix?label=Download%20Torflix&color=e50914&style=for-the-badge" alt="Download Torflix"></a>
   <br>
   <sub>Windows, macOS, Linux, Android TV, Google TV and Raspberry Pi. <a href="#platforms">Choose your platform</a>.</sub>
+  <br>
+  <sub><b>Experimental prototype:</b> read the <a href="#disclaimer-read-this-first">disclaimer</a> before you download.</sub>
 </p>
 
 ## Platforms
@@ -500,4 +551,5 @@ in `commands.js`. Stream URLs carry a random per-run token.
 
 Torflix is under the MIT license or the Apache License 2.0, at your option
 ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)). The FFmpeg decoders inside the
-APK are under the LGPL 2.1 or later, as above.
+APK are under the LGPL 2.1 or later, as above. Torflix is an experimental prototype, provided
+as is, without warranty: see the [disclaimer](#disclaimer-read-this-first).
