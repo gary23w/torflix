@@ -29,6 +29,23 @@ function contentType(path) {
   return mimeOf(path);
 }
 
+/** A page reloads itself for its worker at most once in this long, so it can never loop. */
+export const RELOAD_ONCE_MS = 60_000;
+const RELOAD_KEY = 'torflix.workerReload';
+
+/** True when this tab has not just reloaded itself for its worker; remembers that it now does. */
+export function mayReload(store, now) {
+  try {
+    const last = Number(store.getItem(RELOAD_KEY)) || 0;
+    if (now - last < RELOAD_ONCE_MS) return false;
+    store.setItem(RELOAD_KEY, String(now));
+    return true;
+  } catch {
+    // no storage for this page: it cannot remember, so it does not reload
+    return false;
+  }
+}
+
 const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
 
 export class StreamServer {
@@ -53,9 +70,15 @@ export class StreamServer {
     if (!navigator.serviceWorker.controller) {
       await new Promise((resolve) => {
         navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true });
-        // A forced reload leaves the page without its worker until the next plain one.
         setTimeout(resolve, 4000);
       });
+    }
+    // A forced reload (Ctrl+Shift+R) leaves the page without its worker for as long as it is
+    // open: every video address would then answer "not found". A plain reload gets the worker
+    // back, so do that once.
+    if (!navigator.serviceWorker.controller && mayReload(sessionStorage, Date.now())) {
+      location.reload();
+      await new Promise(() => {});
     }
     navigator.serviceWorker.addEventListener('message', (event) => {
       if (event.data?.type !== 'tp-stream' || !event.ports[0]) return;

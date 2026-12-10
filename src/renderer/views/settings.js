@@ -9,11 +9,12 @@ const DEFAULT_META_SERVICE = 'https://torflix-meta.vercel.app';
 const DEFAULT_COMMUNITY_SERVICE = 'https://torflix-social.vercel.app';
 
 export class SettingsView {
-  constructor(root, { api, onChanged, onError }) {
+  constructor(root, { api, onChanged, onError, onCheckUpdates }) {
     this.root = root;
     this.api = api;
     this.onChanged = onChanged;
     this.onError = onError;
+    this.onCheckUpdates = onCheckUpdates;
     this.view = null;
     this.info = null;
     this.usage = null;
@@ -58,7 +59,7 @@ export class SettingsView {
       this.info = info;
       this.view = view;
       this.render();
-      [this.usage, this.tools, this.share] = await Promise.all([this.api.cacheUsage(), this.api.mediaTools().catch(() => null), this.api.shareStatus().catch(() => null)]);
+      [this.usage, this.tools, this.share, this.bridgeStatus] = await Promise.all([this.api.cacheUsage(), this.api.mediaTools().catch(() => null), this.api.shareStatus().catch(() => null), Promise.resolve(this.api.bridge?.('status')).catch(() => null)]);
       this.render();
     } catch (err) {
       this.onError(err);
@@ -126,6 +127,8 @@ export class SettingsView {
   render() {
     if (!this.view) return replace(this.sections, h('p.empty', null, 'Loading…'));
     const s = this.view.settings;
+    const onComputer = this.api.platform === 'desktop' || this.api.platform === undefined || this.api.platform === null;
+    const onTv = this.api.platform === 'android-tv';
     const err = (field) => (this.fieldErrors.has(field) ? h('span.error', null, this.fieldErrors.get(field)) : null);
 
     const toggle = (field, label, help, value, onchange) =>
@@ -134,7 +137,7 @@ export class SettingsView {
         null,
         h('span.label', null, label),
         help ? h('span.help', null, help) : null,
-        h('span.control', null, h('label.toggle', null, h('input', { type: 'checkbox', checked: value, 'aria-label': label, onchange: (e) => onchange(e.target.checked) }), h('span.track'))),
+        h('span.control', null, h('label.toggle', null, h('input', { type: 'checkbox', checked: value, disabled: this.view.lockedFields?.includes(field) ?? false, 'aria-label': label, onchange: (e) => onchange(e.target.checked) }), h('span.track'))),
         err(field),
       );
     const number = (field, label, help, value, { min, max, step = 1, unit = '', blankMeans = null, onchange }) => {
@@ -263,7 +266,7 @@ export class SettingsView {
         section(
           'Search',
           h('p.help', { style: { margin: '0 0 0.5rem', color: 'var(--text-muted)', fontSize: '0.85rem' } }, 'Searches go from this device straight to the torrent indexes Knaben (api.knaben.org) and The Pirate Bay (apibay.org), which see your search terms and IP address. Pasting a magnet link needs nothing but the swarm.'),
-          toggle('search.hideAdult', 'Hide adult categories', null, s.search.hideAdult, (v) => this.update({ search: { hideAdult: v } })),
+          toggle('search.hideAdult', 'Hide adult categories', this.view.lockedFields?.includes('search.hideAdult') ? 'Adult categories stay hidden in this edition.' : null, s.search.hideAdult, (v) => this.update({ search: { hideAdult: v } })),
           toggle('search.preloadTopResult', 'Preload the best pick', 'Fetch the start of the best search result, and of the title opened on Browse, so Play starts at once. Uses your connection for videos you may not watch; never uploaded, deleted if unused.', s.search.preloadTopResult, (v) => this.update({ search: { preloadTopResult: v } })),
           toggle('search.prefetchResults', 'Fetch details and pictures from results', 'Joins the swarms of the results on screen for their file lists and a picture from inside each torrent. Posters from TVmaze and Wikipedia show either way.', s.search.prefetchResults, (v) => this.update({ search: { prefetchResults: v } })),
           number('search.resultsPerSearch', 'Results per search', null, s.search.resultsPerSearch, { min: 10, max: 500, onchange: (v) => this.update({ search: { resultsPerSearch: v } }) }),
@@ -322,16 +325,30 @@ export class SettingsView {
             err('browse.region'),
           ),
         ),
-        section(
-          'Community',
-          toggle(
-            'community.service',
-            'Torflix community',
-            'Members post torrents, and rate, comment on and repost each other’s. An account is a Solana wallet address. The service (torflix-social.vercel.app, open source) sees a member’s address and what they do there; it is asked nothing until you make an account. Off: the Community page and its row on Browse are gone.',
-            Boolean(s.community.service),
-            (v) => this.update({ community: { service: v ? DEFAULT_COMMUNITY_SERVICE : '' } }),
-          ),
-        ),
+        onComputer || onTv
+          ? section(
+              'Bridge',
+              toggle('bridge.enabled', 'Fetch for people watching in a browser', `Torflix in a browser tab cannot reach ordinary peers. On: when a member of Torflix Social asks, this ${onTv ? 'TV' : 'computer'} fetches the torrent they chose from the ordinary swarm and passes it to their tab, then keeps sharing it. Your connection downloads and uploads what they chose, within the allowances below; blocked torrents are refused. Off: it shares only what you watched yourself.`, s.bridge.enabled, (v) => this.update({ bridge: { enabled: v } })),
+              number('bridge.dailyGb', 'Fetch at most', 'For everyone together, each day.', s.bridge.dailyGb, { min: 1, max: 1000, unit: 'GB a day', onchange: (v) => this.update({ bridge: { dailyGb: v } }) }),
+              number('bridge.memberGb', 'For one member', 'Each day.', s.bridge.memberGb, { min: 1, max: 1000, unit: 'GB a day', onchange: (v) => this.update({ bridge: { memberGb: v } }) }),
+              number('bridge.diskGb', 'Keep at most', 'Of what was fetched for others; the one unused longest is deleted first.', s.bridge.diskGb, { min: 1, max: 10000, unit: 'GB', onchange: (v) => this.update({ bridge: { diskGb: v } }) }),
+              onComputer ? toggle('bridge.quic', 'Also listen over QUIC', `Tabs that are told of this computer connect to it directly, on the UDP port below, with no tracker in between. It is told of only while your router lets that port through. ${quicLine(this.bridgeStatus?.quic)}`, s.bridge.quic, (v) => this.update({ bridge: { quic: v } })) : null,
+              onComputer ? number('bridge.quicPort', 'QUIC port', 'UDP.', s.bridge.quicPort, { min: 1024, max: 65535, unit: '', onchange: (v) => this.update({ bridge: { quicPort: v } }) }) : null,
+            )
+          : null,
+        // An edition without Social (STORE_LOCKS) has no switch to show.
+        this.view.lockedFields?.includes('community.service')
+          ? null
+          : section(
+              'Social',
+              toggle(
+                'community.service',
+                'Torflix Social',
+                'Members post torrents, review films and series, and like, comment on and repost each other’s posts. An account is a Solana wallet address. The service (torflix-social.vercel.app, open source) sees a member’s address and what they do there; it is asked nothing until you make an account. Off: the Social page, its row on Browse and the reviews on title pages are gone.',
+                Boolean(s.community.service),
+                (v) => this.update({ community: { service: v ? DEFAULT_COMMUNITY_SERVICE : '' } }),
+              ),
+            ),
         section(
           'Advanced',
           this.api.platform === 'web'
@@ -388,6 +405,9 @@ export class SettingsView {
         ),
         section(
           'About',
+          this.onCheckUpdates ? h('div.field', null,
+            h('span.label', null, 'Software updates'),
+            h('button.btn.secondary.small', { type: 'button', onclick: this.onCheckUpdates }, 'Check for updates')) : null,
           h(
             'div.about',
             null,
@@ -411,4 +431,13 @@ export class SettingsView {
     );
     this.#findSettings();
   }
+}
+
+/** What the bridge's QUIC listener is doing, in a sentence for Settings. */
+function quicLine(quic) {
+  if (!quic) return '';
+  if (quic.listening) return quic.announced ? `Listening on UDP ${quic.port}; tabs are told of it.` : `Listening on UDP ${quic.port}; your router did not let the port through, so tabs are not told of it.`;
+  if (quic.why === 'unavailable') return 'Not available in this build of Torflix.';
+  if (quic.why === 'port') return 'The port is in use: choose another.';
+  return '';
 }

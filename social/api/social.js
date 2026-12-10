@@ -6,15 +6,21 @@
 //
 // Environment: the Redis REST address and token, under the names Vercel's Upstash integration
 // gives them (KV_REST_API_URL, KV_REST_API_TOKEN) or Upstash's own (UPSTASH_REDIS_REST_URL,
-// UPSTASH_REDIS_REST_TOKEN); SOCIAL_ADMIN_TOKEN, the moderator's token, if there is to be one.
+// UPSTASH_REDIS_REST_TOKEN); SOCIAL_OWNERS, the wallet addresses (comma-separated) of the members
+// who run the community: they moderate and name moderators; SOCIAL_ADMIN_TOKEN, a token that
+// acts as an owner for tools, if there is to be one; SOCIAL_SIGNER, the seed (32 bytes, base58)
+// of the key that signs members' passes and the blocklist for Torflix bridges (pass.js).
 
 import { createSocial } from '../lib/shared/social/service.js';
 import { UpstashStore } from '../lib/shared/social/store.js';
+import { signerOf } from '../lib/shared/social/pass.js';
 
 const MAX_BODY = 8 * 1024;
 const url = process.env.KV_REST_API_URL ?? process.env.UPSTASH_REDIS_REST_URL;
 const token = process.env.KV_REST_API_TOKEN ?? process.env.UPSTASH_REDIS_REST_TOKEN;
-const handle = url && token ? createSocial({ store: new UpstashStore({ url, token }), adminToken: process.env.SOCIAL_ADMIN_TOKEN || null }) : null;
+const owners = (process.env.SOCIAL_OWNERS ?? '').split(',').map((a) => a.trim()).filter(Boolean);
+const signer = process.env.SOCIAL_SIGNER ? await signerOf(process.env.SOCIAL_SIGNER).catch(() => null) : null;
+const handle = url && token ? createSocial({ store: new UpstashStore({ url, token }), adminToken: process.env.SOCIAL_ADMIN_TOKEN || null, owners, signer }) : null;
 
 export default async function handler(req, res) {
   // The web app is a page of another site; sessions are tokens it sends, not cookies.
@@ -36,7 +42,9 @@ export default async function handler(req, res) {
   for (const [k, v] of Object.entries(req.query)) if (k !== 'path' && typeof v === 'string') query.set(k, v);
   const bearer = /^Bearer (\S{1,200})$/.exec(req.headers.authorization ?? '')?.[1] ?? null;
   try {
-    const out = await handle({ method: req.method, path, query, body, token: bearer });
+    // The address the request came from, as the host reports it: where a bridge says it listens.
+    const ip = String(req.headers['x-real-ip'] ?? req.headers['x-forwarded-for'] ?? '').split(',')[0].trim();
+    const out = await handle({ method: req.method, path, query, body, token: bearer, ip });
     res.status(out.status).json(out.body);
   } catch (err) {
     console.error(`[social] ${req.method} ${path}: ${err?.message ?? err}`);

@@ -31,7 +31,11 @@ const MAX_NATIVE_SUBTITLES = 4;
 const rateLabel = (r) => `${r}×`;
 
 export class Player {
-  constructor(stage, { api, settings, onEnded, onNext, onPrev, onToggleQueue, onError, nextItem, onNoData = null, native = null, onLeave = null }) {
+  constructor(stage, { api, settings, onEnded, onNext, onPrev, onToggleQueue, onError, nextItem, onNoData = null, native = null, onLeave = null, onTop = null, onUnplayable = null }) {
+    /** The file is one this player cannot decode; true when the app plays another copy instead. */
+    this.onUnplayable = onUnplayable;
+    /** Adds the app's own buttons to the bar over the video (`(bar, info) => void`). */
+    this.onTop = onTop;
     /** The TV's own player (Android TV), or null for the `<video>` here. */
     this.native = native;
     /** Called when the viewer leaves the TV's player before the end. */
@@ -270,6 +274,7 @@ export class Player {
       replace(this.nowPlaying, h('div.disc', null, h('div.art', null, icon(ICONS.music, { size: 48 })), h('h2', null, info.fileName), h('p', null, info.torrentName)));
     }
     replace(this.top, h('span.title', { title: info.fileName }, info.fileName), info.torrentName && info.torrentName !== info.fileName ? h('span.torrent-name', null, '· ', info.torrentName) : null, h('span.spacer'));
+    this.onTop?.(this.top, info);
     if (this.native) return this.loadNative(info);
     this.video.playbackRate = this.settings().playback.defaultSpeed;
     this.video.src = info.url;
@@ -685,6 +690,19 @@ export class Player {
       this.stalled = false;
       return this.renderCenter();
     }
+    // An address that answers "not found" also reads as "not supported": in a browser that is
+    // a page without its service worker, and another copy would fail the same way.
+    if (code === 4) {
+      const status = await fetch(info.url, { method: 'HEAD' }).then((res) => res.status, () => 0);
+      if (this.info !== info) return;
+      if (status === 404) {
+        this.mediaError = 'This page cannot reach its own video player. Reload the page (F5), then press play again.';
+        this.stalled = false;
+        return this.renderCenter();
+      }
+    }
+    // A file this player cannot decode: the app may know a copy it can.
+    if ((code === 4 || code === 3) && this.onUnplayable?.(info) === true) return;
     const msg =
       code === 4
         ? 'The built-in player cannot play this file: its container or codec is not supported. Try a release marked “plays in built-in player” (MP4 or WebM with H.264/VP9/AV1 and AAC/Opus audio).'

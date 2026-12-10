@@ -20,6 +20,13 @@ const HOST_GAP_MS = 350;
 /** A search that failed as a whole: its message is already what the window shows. */
 export class SearchError extends Error {}
 
+/**
+ * Whether a finished search is kept for the next ten minutes: one that found something, or
+ * one every index answered. Nothing found while an index failed is not "nothing there": the
+ * next ask goes to the indexes again.
+ */
+const keepable = (search) => search.found.size > 0 || (search.error === null && search.indexers.every((i) => i.error === null));
+
 let nextSearchId = 1;
 
 const numOrNull = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
@@ -82,7 +89,7 @@ function candidate(raw, indexerName) {
 }
 
 class Search extends EventEmitter {
-  constructor({ id, query, categories, hideAdult, limit, audioConverts = false }) {
+  constructor({ id, query, categories, hideAdult, limit, audioConverts = false, browser = false }) {
     super();
     this.id = id;
     this.query = query;
@@ -90,6 +97,7 @@ class Search extends EventEmitter {
     this.hideAdult = hideAdult;
     this.limit = limit;
     this.audioConverts = audioConverts;
+    this.browser = browser;
     this.controller = new AbortController();
     /** @type {Map<string, any>} merged by key */
     this.found = new Map();
@@ -136,7 +144,7 @@ class Search extends EventEmitter {
   /** The response as the UI sees it: ranked, with reasons and a best pick. */
   response() {
     const results = [...this.found.values()].map((c) => {
-      const quality = parseQuality(c.title, c.category, c.sizeBytes, kindOfCategoryIds(c.categoryIds), { audioConverts: this.audioConverts });
+      const quality = parseQuality(c.title, c.category, c.sizeBytes, kindOfCategoryIds(c.categoryIds), { audioConverts: this.audioConverts, browser: this.browser });
       const r = {
         title: c.title,
         sizeBytes: c.sizeBytes,
@@ -257,10 +265,10 @@ export class SearchService {
       queueMicrotask(() => this.sink?.(id, { ...search.progress(), cached: true }));
       return id;
     }
-    const search = new Search({ id, query: text, categories: cats, hideAdult: s.hideAdult, limit: s.resultsPerSearch, audioConverts: this.audioConverts });
+    const search = new Search({ id, query: text, categories: cats, hideAdult: s.hideAdult, limit: s.resultsPerSearch, audioConverts: this.audioConverts, browser: this.browser });
     search.on('progress', (p) => this.sink?.(id, p));
     search.on('done', () => {
-      if (search.error === null || search.found.size > 0) this.cache.set(cacheKey, { at: Date.now(), search });
+      if (keepable(search)) this.cache.set(cacheKey, { at: Date.now(), search });
     });
     this.current = search;
     this.#run(search).catch((err) => {
@@ -284,11 +292,11 @@ export class SearchService {
     const hit = this.cache.get(cacheKey);
     if (hit) return Promise.resolve(hit.search.response());
     if (this.quickPending.has(cacheKey)) return this.quickPending.get(cacheKey);
-    const search = new Search({ id: 0, query: text, categories: cats, hideAdult: s.hideAdult, limit: Math.max(100, s.resultsPerSearch), audioConverts: this.audioConverts });
+    const search = new Search({ id: 0, query: text, categories: cats, hideAdult: s.hideAdult, limit: Math.max(100, s.resultsPerSearch), audioConverts: this.audioConverts, browser: this.browser });
     const p = (async () => {
       await this.#run(search);
       if (search.error !== null && search.found.size === 0) throw new SearchError(search.error);
-      this.cache.set(cacheKey, { at: Date.now(), search });
+      if (keepable(search)) this.cache.set(cacheKey, { at: Date.now(), search });
       return search.response();
     })().finally(() => this.quickPending.delete(cacheKey));
     this.quickPending.set(cacheKey, p);
