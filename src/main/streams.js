@@ -277,19 +277,41 @@ export class Streams {
     const s = this.streams.get(id);
     if (!s) throw new EngineError('noSuchStream', 'That stream is closed.');
     const tools = this.media ? await this.media.tools() : { ffmpeg: null, ffprobe: null };
-    const base = { ffmpeg: Boolean(tools.ffmpeg), probed: false, tracks: [], chosen: null, needsConversion: false, convert: false, url: null };
+    const base = { ffmpeg: Boolean(tools.ffmpeg), probed: false, tracks: [], embedded: [], chosen: null, needsConversion: false, convert: false, url: null };
     if (!tools.ffprobe) return base;
-    s.audioProbe ??= this.media.probeAudio(this.server.internalUrl(id)).catch((err) => {
-      console.error(`[audio] probe failed: ${err?.message ?? err}`);
+    const attempt = s.trackProbe ??= this.media.probeTracks(this.server.internalUrl(id)).catch((err) => {
+      console.error(`[media] probe failed: ${err?.message ?? err}`);
       return null;
     });
-    const tracks = await s.audioProbe;
-    if (!this.streams.has(id) || tracks === null) return base;
+    const probe = await attempt;
+    if (this.streams.get(id) !== s) return base;
+    if (probe === null) {
+      if (s.trackProbe === attempt) s.trackProbe = null;
+      return { ...base, retryAudio: true };
+    }
+    const { audio: tracks, subtitles: embedded } = probe;
     const chosen = chooseTrack(tracks, languages);
     const track = chosen === null ? null : tracks[chosen];
     const needsConversion = Boolean(track && !track.decodes);
     const convert = needsConversion && Boolean(tools.ffmpeg);
-    return { ...base, probed: true, tracks, chosen, needsConversion, convert, url: convert ? this.server.audioUrl(id) : null };
+    return { ...base, probed: true, tracks, embedded, chosen, needsConversion, convert, url: tools.ffmpeg && tracks.length > 0 ? this.server.audioUrl(id) : null };
+  }
+
+  /** Extracts an embedded text track only after it has been identified by this stream's probe. */
+  async loadSubtitleTrack(id, trackIndex) {
+    const s = this.streams.get(id);
+    if (!s) throw new EngineError('noSuchStream', 'That stream is closed.');
+    const probe = await s.trackProbe;
+    if (this.streams.get(id) !== s) throw new EngineError('noSuchStream', 'That stream is closed.');
+    if (!probe?.subtitles.some((track) => track.index === trackIndex && track.text)) {
+      throw new EngineError('notSubtitle', 'That embedded subtitle is not a supported text track.');
+    }
+    try {
+      const text = await this.media.extractSubtitle(this.server.internalUrl(id), trackIndex);
+      return parseSubtitles(text, 'embedded.srt');
+    } catch {
+      throw new EngineError('subtitleUnavailable', 'Could not read this embedded subtitle. Try again once more of the video is downloaded.');
+    }
   }
 
   /** Subtitle files in the stream's torrent, the video's own first. */
