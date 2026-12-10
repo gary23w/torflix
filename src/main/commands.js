@@ -290,11 +290,15 @@ export function createCommands(ctx, platform) {
     if (!patch || typeof patch !== 'object') throw fail('invalid', 'Bad settings.');
     return settings.update(patch);
   });
-  handle('chooseDownloadDir', () => platform.chooseFolder({ title: 'Choose the download folder', create: true }));
+  handle('chooseDownloadDir', async () => {
+    const folder = await platform.chooseFolder({ title: 'Choose the download folder', create: true });
+    if (folder) await ctx.verifyDownloadFolder(folder);
+    return folder;
+  });
   handle('cacheUsage', () => cache.usage());
   handle('shareStatus', () => ctx.share.status());
   handle('clearCache', () => cache.clear());
-  handle('openDownloadDir', () => platform.openPath(downloadDir));
+  handle('openDownloadDir', (which) => platform.openPath(which === 'cache' ? cache.downloadDir : downloadDir));
   handle('openLink', async (url) => {
     if (typeof url !== 'string' || !/^https?:\/\/[^\s]+$/i.test(url) || url.length > 4096) throw fail('invalid', 'Only http(s) links can be opened.');
     await platform.openExternal(url);
