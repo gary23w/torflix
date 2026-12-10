@@ -1606,7 +1606,7 @@ optgroup:not(:disabled) {
 
 .files-layout {
   display: grid;
-  grid-template-columns: 17rem 1fr 22rem;
+  grid-template-columns: 17rem minmax(0, 1fr) 22rem;
   height: 100%;
   min-height: 0;
 }
@@ -1802,11 +1802,48 @@ optgroup:not(:disabled) {
 
 @media (max-width: 1100px) {
   .files-layout {
-    grid-template-columns: 15rem 1fr;
+    grid-template-columns: minmax(11rem, 24%) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .files-torrents {
+    grid-row: 1 / span 2;
   }
 
   .files-preview {
-    display: none;
+    grid-column: 2;
+    grid-row: 1;
+    max-height: min(32vh, 18rem);
+    border-left: 0;
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .files-main {
+    grid-column: 2;
+    grid-row: 2;
+  }
+}
+
+@media (max-width: 640px) {
+  .files-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
+  }
+
+  .files-torrents {
+    grid-row: 1;
+    max-height: 22vh;
+    border-right: 0;
+  }
+
+  .files-preview {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .files-main {
+    grid-column: 1;
+    grid-row: 3;
   }
 }
 

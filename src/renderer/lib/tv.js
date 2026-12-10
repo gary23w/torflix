@@ -87,6 +87,7 @@ export function startTv({ api, nav, exit }) {
   /** The control last focused in each row of cards or set of buttons (see `entryPoint`). */
   const groupMemory = new WeakMap();
 
+  document.addEventListener('wheel', scrollCardRow, { passive: false });
   window.addEventListener(
     'keydown',
     (e) => {
@@ -164,6 +165,11 @@ export function startTv({ api, nav, exit }) {
     const scope = overlay() ?? document.body;
     const current = document.activeElement;
     if (!(current instanceof HTMLElement) || current === document.body || !scope.contains(current) || !shown(current)) return ensureFocus();
+    if ((dir === 'up' || dir === 'down') && current.matches('.files-preview')) {
+      const before = current.scrollTop;
+      current.scrollTop += (dir === 'down' ? 1 : -1) * current.clientHeight * 0.6;
+      if (current.scrollTop !== before) return;
+    }
     // Up and down stay on the page or in the rail; only left and right cross between them.
     const rail = document.getElementById('rail');
     const inRail = rail?.contains(current);
@@ -248,7 +254,7 @@ export function startTv({ api, nav, exit }) {
     if (last.el.isConnected) {
       if (!shown(last.el) || last.el.matches('input, textarea, select')) return false;
       focus(last.el);
-      return true;
+      return document.activeElement === last.el;
     }
     const scope = overlay() ?? document.querySelector('.view.active') ?? document.body;
     const near = (el) => {
@@ -303,6 +309,17 @@ export function startTv({ api, nav, exit }) {
   }
 
   return { ensureFocus };
+}
+
+/** A vertical mouse wheel moves a horizontal shelf until it reaches the end. */
+function scrollCardRow(event) {
+  if (event.ctrlKey || !(event.target instanceof Element) || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+  const row = event.target.closest('.poster-row, .season-tabs');
+  if (!row || row.scrollWidth <= row.clientWidth) return;
+  const start = row.scrollLeft;
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? row.clientWidth : 1;
+  row.scrollLeft += event.deltaY * unit;
+  if (row.scrollLeft !== start) event.preventDefault();
 }
 
 function focus(el) {
@@ -395,7 +412,7 @@ function focusables(scope) {
 }
 
 function shown(el) {
-  if (el.getClientRects().length === 0 || el.closest('[hidden], [inert]')) return false;
+  if (el.matches(':disabled') || el.getClientRects().length === 0 || el.closest('[hidden], [inert]')) return false;
   return getComputedStyle(el).visibility !== 'hidden';
 }
 
