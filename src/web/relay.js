@@ -24,7 +24,18 @@
 // details and the first pieces, while the bridge finds the swarm. Once the bridge delivers,
 // the relay sends nothing more of that torrent.
 
-const DEFAULT_RELAY = 'https://torflix-relay.vercel.app/v1/relay';
+/**
+ * The relays: copies of one service, each of which can serve any torrent. A torrent goes to
+ * the same copy from every tab (`relayOrder`), so the copy that already fetched it serves
+ * it again; the others are where a tab turns when that one does not answer.
+ */
+const DEFAULT_RELAYS = [
+  'https://torflix-relay.vercel.app/v1/relay',
+  'https://torflix-relay-eu.vercel.app/v1/relay',
+  'https://torflix-relay-ap.vercel.app/v1/relay',
+];
+/** How long a relay that did not answer is passed over. */
+const RELAY_DOWN_MS = 60_000;
 /** How long peers in reach get to send a torrent's details before the relay is asked. */
 const DETAILS_WAIT_MS = 2500;
 const DETAILS_TIMEOUT_MS = 45_000;
@@ -37,6 +48,87 @@ const SHARE_MS = 2000;
 const STALLED_BYTES_PER_S = 60_000;
 /** How long the relay then serves every piece, before peers are given another chance. */
 const HELP_MS = 30_000;
+/** How often the pieces a player is waiting for are looked at. */
+const URGENT_MS = 500;
+/** A peer delivering less than this does not get a piece a player is waiting for. */
+const URGENT_MIN_BYTES_PER_S = 200_000;
+/** How long the relay has to deliver something before peers get those pieces back. */
+const RELAY_PROVES_MS = 8000;
+
+/** The pieces kept from each slow peer just now: wire -> Set of piece numbers. */
+const kept = new WeakMap();
+
+/**
+ * Gives the pieces a player is waiting for, whole, to the relay while the peers that have
+ * them are slow.
+ *
+ * The engine shares a piece out block by block, and takes it back only from a peer that has
+ * all but stopped. So a slow peer that holds a few blocks of the piece the player needs holds
+ * the whole piece back, however fast the relay sends the rest: a video waits at the pace of
+ * its slowest source. Here a peer below `minSpeed` loses its requests for those pieces and is
+ * not asked for them again until it is faster or they are no longer waited for; the relay
+ * is asked for them whatever its share otherwise is.
+ *
+ * @param {object} torrent the engine's torrent
+ * @param {object} relayWire the engine's connection to the relay
+ * @param {object} [opts]
+ * @param {boolean} [opts.relayDelivers] false gives every piece back to the peers: a relay
+ *   that sends nothing (its allowance used up) must not keep peers from them
+ * @returns {number} how many pieces are with the relay for this reason
+ */
+export function urgentToRelay(torrent, relayWire, { minSpeed = URGENT_MIN_BYTES_PER_S, relayDelivers = true } = {}) {
+  const peers = torrent.wires.filter((w) => w !== relayWire && w.type !== 'webSeed');
+  // Several peers that are each slow can keep a video playing between them: then none is.
+  const together = peers.reduce((n, w) => n + w.downloadSpeed(), 0);
+  const slow = (w) => together < 2 * minSpeed && w.downloadSpeed() < minSpeed;
+  // What is waited for: the run of pieces ahead of each reader (a focus, pieces.js), not yet
+  // there. A reader that moved on (a seek) took its run with it.
+  const urgent = [];
+  if (relayDelivers) {
+    for (const s of [...(torrent._selections ?? [])]) {
+      if (!s.isStreamSelection) continue;
+      for (let i = s.from + (s.offset ?? 0); i <= s.to; i++) if (!torrent.bitfield.get(i) && !urgent.includes(i)) urgent.push(i);
+    }
+  }
+  let changed = false;
+  for (const w of peers) {
+    const mine = kept.get(w) ?? new Set();
+    // Given back: pieces no longer waited for, and everything once the peer keeps up.
+    for (const i of [...mine]) {
+      if (slow(w) && urgent.includes(i)) continue;
+      mine.delete(i);
+      w.peerPieces.set(i, true);
+      changed = true;
+    }
+    if (slow(w)) {
+      for (const i of urgent) {
+        // A peer that says again it has the piece (its 'have') is kept from it again.
+        if (!w.peerPieces.get(i)) continue;
+        w.peerPieces.set(i, false);
+        mine.add(i);
+        changed = true;
+      }
+      // What it was already asked for of those pieces is taken back: the engine frees the
+      // blocks, and the relay's next request covers them.
+      for (const req of [...w.requests]) {
+        if (!mine.has(req.piece)) continue;
+        w.cancel(req.piece, req.offset, req.length);
+        changed = true;
+      }
+    }
+    if (mine.size > 0) kept.set(w, mine);
+    else kept.delete(w);
+  }
+  let withRelay = 0;
+  for (const i of urgent) {
+    if (peers.some((w) => !slow(w) && !w.peerChoking && w.peerPieces.get(i))) continue;
+    if (!relayWire.peerPieces.get(i)) changed = true;
+    relayWire.peerPieces.set(i, true);
+    withRelay += 1;
+  }
+  if (changed) torrent._update?.();
+  return withRelay;
+}
 
 /**
  * Leaves to the relay only the pieces no connected peer has: `relayWire` is the engine's
@@ -60,54 +152,130 @@ export function leavePeersTheirs(torrent, relayWire, { all = false, none = false
   return left;
 }
 
-/** The relay's address; `localStorage['torflix-relay']` names another, or none (empty). */
-export function relayAddress() {
+/**
+ * How much of a torrent the relay is asked for just now:
+ *
+ *   'all'    peers are there and deliver next to nothing: every piece wanted, for a while
+ *   'none'   a bridge (bridges.js) took the torrent on and its pieces are arriving. The relay
+ *            was the start: its allowance is a film or so a day for everyone, and a bridge has
+ *            the whole swarm
+ *   'rest'   the pieces no connected peer has
+ *
+ * A bridge that delivered once and now only trickles does not keep a video playing, so 'all'
+ * comes before 'none': the relay steps back in, and out again when the bridge keeps up.
+ */
+export function relayShare({ bridged, delivered, helping }) {
+  if (helping) return 'all';
+  if (bridged && delivered) return 'none';
+  return 'rest';
+}
+
+/**
+ * Where the engine asks the relay for a torrent's pieces. To a torrent of several files the
+ * engine adds each file's path itself. A torrent of one file it asks at this very address, and
+ * an address that ends in a slash is one the relay's host does not pass on to the relay: every
+ * piece then fails. So a name follows the slash; the relay has one file to mean by it.
+ */
+export function seedAddress(address, ticket, hash, torrent) {
+  const base = `${address}/${ticket}/${hash}/`;
+  return (torrent.files?.length ?? 0) <= 1 ? `${base}file` : base;
+}
+
+/** The relays' addresses; `localStorage['torflix-relay']` names others (commas between), or none (empty). */
+export function relayAddresses() {
   try {
     const own = globalThis.localStorage?.getItem('torflix-relay');
-    if (own !== null && own !== undefined) return own.trim().replace(/\/+$/, '');
+    if (own !== null && own !== undefined) return own.split(',').map((a) => a.trim().replace(/\/+$/, '')).filter(Boolean);
   } catch {
     // no storage here
   }
-  return DEFAULT_RELAY;
+  return [...DEFAULT_RELAYS];
+}
+
+/** FNV-1a, 32 bits: a quick, even spread of short strings. Not a secret. */
+function spread(text) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  return h >>> 0;
+}
+
+/**
+ * The relays in the order a torrent tries them: the same order in every tab, a different one
+ * for each torrent. Each relay gets a score from its address and the torrent's hash together
+ * and the highest goes first (rendezvous hashing): the torrents spread evenly over the
+ * relays, and adding or losing a relay moves only the torrents that were, or now are, its own.
+ */
+export function relayOrder(addresses, infoHash) {
+  const hash = String(infoHash ?? '').toLowerCase();
+  return addresses
+    .map((address) => ({ address, score: spread(`${address}|${hash}`) }))
+    .sort((a, b) => b.score - a.score || (a.address < b.address ? -1 : 1))
+    .map((r) => r.address);
 }
 
 export class Relay {
   /**
    * @param {object} opts
-   * @param {string} opts.address where the relay answers; empty for none
+   * @param {string[]} [opts.addresses] where the relays answer; none for no relay
+   * @param {string} [opts.address] one relay's address (as `addresses` of one)
    * @param {{playable: (hashes: string[]) => Promise<Set<string>>}} opts.reach what WebRTC peers have
    * @param {{account: object|null, signIn: () => Promise<any>}} opts.social the member's account
    * @param {typeof fetch} [opts.fetchImpl]
    */
-  constructor({ address, reach, social = null, fetchImpl = (...a) => fetch(...a), now = Date.now }) {
-    this.address = address;
+  constructor({ address = '', addresses = address ? [address] : [], reach, social = null, fetchImpl = (...a) => fetch(...a), now = Date.now }) {
+    this.addresses = addresses.filter(Boolean);
     this.social = social;
-    /** `{ ticket, expires, address }` of the member it was given to. */
-    this.pass = null;
+    /** By relay: `{ ticket, expires, address }` of the member it was given to. */
+    this.passes = new Map();
+    /** By relay: until when it is passed over, having not answered. */
+    this.down = new Map();
     this.reach = reach;
     this.fetch = fetchImpl;
     this.now = now;
     this.health = { at: -Infinity, ok: false };
   }
 
+  /** The first relay, for a caller that has no torrent in mind. */
+  get address() {
+    return this.addresses[0] ?? '';
+  }
+
+  /** The relays as a torrent tries them: those that did not answer just now go last. */
+  order(infoHash) {
+    const all = relayOrder(this.addresses, infoHash);
+    const up = all.filter((a) => !(this.down.get(a) > this.now()));
+    return [...up, ...all.filter((a) => !up.includes(a))];
+  }
+
+  /** The relay for a torrent and the member's ticket there: the first in its order that gives one. */
+  async pick(infoHash) {
+    for (const address of this.order(infoHash)) {
+      const ticket = await this.ticket(address);
+      if (ticket) return { address, ticket };
+      this.down.set(address, this.now() + RELAY_DOWN_MS);
+    }
+    return null;
+  }
+
   /**
-   * The member's ticket, asked for once and kept until shortly before it runs out; null with
-   * no account, or when the relay refuses (the day's allowance is used up, for one).
+   * The member's ticket at one relay, asked for once and kept until shortly before it runs
+   * out; null with no account, or when the relay refuses (the day's allowance is used up, for one).
    */
-  async ticket() {
+  async ticket(address = this.address) {
     const account = this.social?.account ?? null;
-    if (!this.address || !account) return null;
-    if (this.pass && this.pass.address === account.address && this.pass.expires - this.now() > 10 * 60_000) return this.pass.ticket;
-    this.pass = null;
+    if (!address || !account) return null;
+    const pass = this.passes.get(address);
+    if (pass && pass.address === account.address && pass.expires - this.now() > 10 * 60_000) return pass.ticket;
+    this.passes.delete(address);
     try {
       // A session that ran out is renewed once.
       for (const renew of [false, true]) {
         if (renew || !account.token) await this.social.signIn();
-        const res = await this.fetch(`${this.address}/ticket`, { method: 'POST', headers: { Authorization: `Bearer ${account.token}` }, signal: AbortSignal.timeout(10_000) });
+        const res = await this.fetch(`${address}/ticket`, { method: 'POST', headers: { Authorization: `Bearer ${account.token}` }, signal: AbortSignal.timeout(10_000) });
         if (res.status === 401 && !renew) continue;
         if (!res.ok) return null;
         const { ticket, expires } = await res.json();
-        this.pass = { ticket, expires, address: account.address };
+        this.passes.set(address, { ticket, expires, address: account.address });
         return ticket;
       }
     } catch {
@@ -116,16 +284,21 @@ export class Relay {
     return null;
   }
 
-  /** Whether the relay answers now and this member may use it; asked at most once a minute. */
+  /** Whether a relay answers now and this member may use it; asked at most once a minute. */
   async available() {
     if (!this.address || !this.social?.account) return false;
     if (this.now() - this.health.at < HEALTH_KEEP_MS) return this.health.ok;
     let ok = false;
-    try {
-      const res = await this.fetch(`${this.address}/health`, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
-      ok = res.ok && (await res.json())?.ok === true;
-    } catch {
-      // not answering
+    // One that answers is enough: any relay serves any torrent.
+    for (const address of this.order('')) {
+      try {
+        const res = await this.fetch(`${address}/health`, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+        ok = res.ok && (await res.json())?.ok === true;
+      } catch {
+        // not answering
+      }
+      if (ok) break;
+      this.down.set(address, this.now() + RELAY_DOWN_MS);
     }
     this.health = { at: this.now(), ok };
     return ok;
@@ -133,14 +306,23 @@ export class Relay {
 
   /** A torrent's .torrent file from the relay, or null. */
   async details(infoHash) {
-    try {
-      const ticket = await this.ticket();
-      if (!ticket) return null;
-      const res = await this.fetch(`${this.address}/${ticket}/${infoHash}.torrent`, { signal: AbortSignal.timeout(DETAILS_TIMEOUT_MS) });
-      return res.ok ? new Uint8Array(await res.arrayBuffer()) : null;
-    } catch {
-      return null;
+    for (const address of this.order(infoHash)) {
+      try {
+        const ticket = await this.ticket(address);
+        if (!ticket) {
+          this.down.set(address, this.now() + RELAY_DOWN_MS);
+          continue;
+        }
+        const res = await this.fetch(`${address}/${ticket}/${infoHash}.torrent`, { signal: AbortSignal.timeout(DETAILS_TIMEOUT_MS) });
+        if (res.ok) return new Uint8Array(await res.arrayBuffer());
+        // The relay looked and found nobody with the details: the next relay would not either.
+        if (res.status < 500 && res.status !== 429) return null;
+      } catch {
+        // not answering: the next relay
+      }
+      this.down.set(address, this.now() + RELAY_DOWN_MS);
     }
+    return null;
   }
 
   /** Has the relay stand in for every torrent the engine adds that peers in reach do not serve. */
@@ -174,10 +356,10 @@ export class Relay {
       const seed = async () => {
         if (seeded) return;
         seeded = true;
-        const ticket = await this.ticket();
-        if (!ticket || torrent.destroyed) return;
+        const picked = await this.pick(hash);
+        if (!picked || torrent.destroyed) return;
         entry.relayed = true;
-        const url = `${this.address}/${ticket}/${hash}/`;
+        const url = seedAddress(picked.address, picked.ticket, hash, torrent);
         // Peers first: the relay's share is worked out again as peers come, go and fetch.
         let slow = 0;
         let helpUntil = 0;
@@ -193,13 +375,9 @@ export class Relay {
           // Peers that have what is wanted and still deliver next to nothing: the relay helps.
           slow = others.length > 0 && torrent.downloadSpeed < STALLED_BYTES_PER_S ? slow + 1 : 0;
           if (slow >= 2) helpUntil = Date.now() + HELP_MS;
-          // A bridge (bridges.js) took the torrent on and its pieces are arriving: from there the
-          // relay sends nothing, however slow the bridge is. It was only ever the start: its
-          // allowance is a film or so a day for everyone, and a bridge has the whole swarm.
-          // Should every peer leave, the relay is the start again.
-          const handedOver = entry.bridged === true && others.some((w) => w.downloaded > 0);
+          const share = relayShare({ bridged: entry.bridged === true, delivered: others.some((w) => w.downloaded > 0), helping: Date.now() < helpUntil });
           try {
-            leavePeersTheirs(torrent, wire, { all: !handedOver && Date.now() < helpUntil, none: handedOver });
+            leavePeersTheirs(torrent, wire, { all: share === 'all', none: share === 'none' });
           } catch {
             // the engine's own list stands: every piece from the relay
           }
@@ -208,6 +386,19 @@ export class Relay {
         tend();
         // Never what keeps a process going (the tests' own, with no torrent to end it).
         timer.unref?.();
+        // What a player is waiting for goes whole to the relay while peers are slow.
+        const since = Date.now();
+        const hurry = setInterval(() => {
+          if (torrent.destroyed || torrent.done) return clearInterval(hurry);
+          const wire = torrent._peers?.get(url)?.wire;
+          if (torrent.paused || !wire?.peerPieces?.set) return;
+          try {
+            urgentToRelay(torrent, wire, { relayDelivers: Date.now() - since < RELAY_PROVES_MS || wire.downloadSpeed() > 0 });
+          } catch {
+            // the engine's own choice of source stands
+          }
+        }, URGENT_MS);
+        hurry.unref?.();
       };
       const start = async () => {
         // Nobody in reach has a whole copy: the relay from the start.
