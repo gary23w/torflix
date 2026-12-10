@@ -148,6 +148,7 @@ function toggleDiscussion(on = discussionPanel.hidden) {
 
 const browseView = new BrowseView(views.browse, {
   api,
+  fetchArtwork: () => settings().browse.fetchInfo !== false,
   onPlayPost: playPost,
   onCommunity: () => navigate('community'),
   onPlay: (tor) => playSource(torrentSpec(tor)),
@@ -158,6 +159,7 @@ const browseView = new BrowseView(views.browse, {
 
 const titleView = new TitleView(views.title, {
   api,
+  fetchArtwork: () => settings().browse.fetchInfo !== false,
   onPlay: (spec, start) => playSource(spec, start),
   onSearch: searchFor,
   onOpenTitle: (t) => openTitle(t, 'title'),

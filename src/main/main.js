@@ -18,8 +18,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(here, '..', '..');
 const SMOKE = process.argv.includes('--smoke');
 const DEV = process.argv.includes('--dev') || Boolean(process.env.TORRENTPLAYER_DEV);
-/** Hosts the window may load poster images from (TVmaze and Wikimedia; no key, no account). */
-const IMAGE_HOSTS = /(^|\.)(tvmaze\.com|wikimedia\.org)$/i;
+/** Hosts the window may load artwork from (TVmaze, Wikimedia and MetaHub). */
+const IMAGE_HOSTS = /(^|\.)(tvmaze\.com|wikimedia\.org)$|^images\.metahub\.space$/i;
 
 app.setName('Torflix');
 app.setAppUserModelId('io.torflix.app');
