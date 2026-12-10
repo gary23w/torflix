@@ -425,6 +425,7 @@ export class SearchView {
       null,
       `${plural(all.length, 'result')}${rows.length !== all.length ? ` · ${rows.length} shown` : ''}`,
       p.response.excludedAdult > 0 ? ` · ${plural(p.response.excludedAdult, 'adult result')} hidden` : '',
+      p.response.excludedAudioLanguage > 0 ? ` · ${plural(p.response.excludedAudioLanguage, 'video result')} filtered by audio language` : '',
       searching ? [' · ', h('span.pending', null, h('span.pulse'), searching)] : '',
       indexers.length > 0 ? [' · ', this.renderIndexers(indexers, indexerSummary)] : '',
       p.cached ? ' · from the last 10 minutes' : '',

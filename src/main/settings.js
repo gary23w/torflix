@@ -60,6 +60,7 @@ export function defaultSettings() {
       preloadTopResult: false,
       prefetchResults: false,
       resultsPerSearch: 100,
+      audioLanguage: '',
     },
     network: {
       incomingPeers: { enabled: false, port: 0, upnp: false },
@@ -166,6 +167,10 @@ export function problems(s) {
   if (!isBool(s.search.preloadTopResult)) push('search.preloadTopResult', 'On or off.');
   if (!isBool(s.search.prefetchResults)) push('search.prefetchResults', 'On or off.');
   if (!(isInt(s.search.resultsPerSearch) && inRange(s.search.resultsPerSearch, RESULTS_RANGE))) push('search.resultsPerSearch', 'Choose between 10 and 500 results.');
+  if (s.search.audioLanguage !== '' &&
+      (typeof s.search.audioLanguage !== 'string' || !audioLanguageName(s.search.audioLanguage))) {
+    push('search.audioLanguage', 'Choose an audio language or Any language.');
+  }
   if (!['temporary', 'permanent'].includes(s.storage.offlineRetention)) {
     push('storage.offlineRetention', 'Choose Temporary or Permanent.');
   }
