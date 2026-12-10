@@ -74,9 +74,10 @@ export function defaultSettings() {
       metaService: 'https://torflix-meta.vercel.app',
     },
     // The bridge (bridge.js): this computer fetches torrents for members watching in a browser
-    // tab, within these allowances. On a computer it is switched on once, with a notice
-    // (`switchedOn` records it). On a TV it is its owner's to switch on, with smaller allowances
-    // (a TV box has little storage); a Raspberry Pi has no WebRTC to serve a tab over.
+    // tab, within these allowances. On a computer and on a TV it is switched on once, with a
+    // notice (`switchedOn` records it); a TV starts with smaller allowances (a TV box has little
+    // storage). A Raspberry Pi has no WebRTC to serve a tab over, and a store's edition waits
+    // for its owner to switch it on.
     bridge: {
       enabled: false,
       switchedOn: false,
@@ -258,7 +259,7 @@ export class SettingsStore extends EventEmitter {
    * @param {boolean} [opts.shareAfterWatching] on a computer: sharing after watching is
    *   switched on, once. An installation that had it off is told so at this start.
    * @param {boolean} [opts.usedBefore] Torflix ran here before, though it saved no settings
-   * @param {boolean} [opts.bridge] on a computer: the bridge is switched on, once, and says so
+   * @param {boolean} [opts.bridge] on a computer or a TV: the bridge is switched on, once, and says so
    * @param {boolean} [opts.smallBridge] on a TV: the bridge's allowances start small
    * @param {Record<string, {value: any, reason: string}>} [opts.locks] settings this edition
    *   fixes (STORE_LOCKS): they hold `value` whatever the file says, and a change is refused

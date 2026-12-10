@@ -55,11 +55,12 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   // Settings are saved only once changed: a library, a queue or Browse rows show Torflix ran here.
   const usedBefore = ['library.json', 'queue.json', 'browse-cache.json'].some((name) => fs.existsSync(path.join(dataDir, name)));
   // A store edition fixes some settings (STORE_LOCKS in settings.js). Its bridge, which fetches
-  // what strangers chose, stays an ordinary setting that starts off.
+  // what strangers chose, stays an ordinary setting that starts off. Everywhere else that can
+  // be a bridge (a computer, a TV) it is switched on once, with a notice.
   const settings = new SettingsStore(dataDir, defaultDownloadDir, {
     shareAfterWatching: onComputer,
     usedBefore,
-    bridge: onComputer && !storeEdition,
+    bridge: (onComputer || onTv) && !storeEdition,
     smallBridge: onTv,
     locks: storeEdition ? STORE_LOCKS : {},
   });

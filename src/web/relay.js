@@ -37,6 +37,87 @@ const SHARE_MS = 2000;
 const STALLED_BYTES_PER_S = 60_000;
 /** How long the relay then serves every piece, before peers are given another chance. */
 const HELP_MS = 30_000;
+/** How often the pieces a player is waiting for are looked at. */
+const URGENT_MS = 500;
+/** A peer delivering less than this does not get a piece a player is waiting for. */
+const URGENT_MIN_BYTES_PER_S = 200_000;
+/** How long the relay has to deliver something before peers get those pieces back. */
+const RELAY_PROVES_MS = 8000;
+
+/** The pieces kept from each slow peer just now: wire -> Set of piece numbers. */
+const kept = new WeakMap();
+
+/**
+ * Gives the pieces a player is waiting for, whole, to the relay while the peers that have
+ * them are slow.
+ *
+ * The engine shares a piece out block by block, and takes it back only from a peer that has
+ * all but stopped. So a slow peer that holds a few blocks of the piece the player needs holds
+ * the whole piece back, however fast the relay sends the rest: a video waits at the pace of
+ * its slowest source. Here a peer below `minSpeed` loses its requests for those pieces and is
+ * not asked for them again until it is faster or they are no longer waited for; the relay
+ * is asked for them whatever its share otherwise is.
+ *
+ * @param {object} torrent the engine's torrent
+ * @param {object} relayWire the engine's connection to the relay
+ * @param {object} [opts]
+ * @param {boolean} [opts.relayDelivers] false gives every piece back to the peers: a relay
+ *   that sends nothing (its allowance used up) must not keep peers from them
+ * @returns {number} how many pieces are with the relay for this reason
+ */
+export function urgentToRelay(torrent, relayWire, { minSpeed = URGENT_MIN_BYTES_PER_S, relayDelivers = true } = {}) {
+  const peers = torrent.wires.filter((w) => w !== relayWire && w.type !== 'webSeed');
+  // Several peers that are each slow can keep a video playing between them: then none is.
+  const together = peers.reduce((n, w) => n + w.downloadSpeed(), 0);
+  const slow = (w) => together < 2 * minSpeed && w.downloadSpeed() < minSpeed;
+  // What is waited for: the run of pieces ahead of each reader (a focus, pieces.js), not yet
+  // there. A reader that moved on (a seek) took its run with it.
+  const urgent = [];
+  if (relayDelivers) {
+    for (const s of [...(torrent._selections ?? [])]) {
+      if (!s.isStreamSelection) continue;
+      for (let i = s.from + (s.offset ?? 0); i <= s.to; i++) if (!torrent.bitfield.get(i) && !urgent.includes(i)) urgent.push(i);
+    }
+  }
+  let changed = false;
+  for (const w of peers) {
+    const mine = kept.get(w) ?? new Set();
+    // Given back: pieces no longer waited for, and everything once the peer keeps up.
+    for (const i of [...mine]) {
+      if (slow(w) && urgent.includes(i)) continue;
+      mine.delete(i);
+      w.peerPieces.set(i, true);
+      changed = true;
+    }
+    if (slow(w)) {
+      for (const i of urgent) {
+        // A peer that says again it has the piece (its 'have') is kept from it again.
+        if (!w.peerPieces.get(i)) continue;
+        w.peerPieces.set(i, false);
+        mine.add(i);
+        changed = true;
+      }
+      // What it was already asked for of those pieces is taken back: the engine frees the
+      // blocks, and the relay's next request covers them.
+      for (const req of [...w.requests]) {
+        if (!mine.has(req.piece)) continue;
+        w.cancel(req.piece, req.offset, req.length);
+        changed = true;
+      }
+    }
+    if (mine.size > 0) kept.set(w, mine);
+    else kept.delete(w);
+  }
+  let withRelay = 0;
+  for (const i of urgent) {
+    if (peers.some((w) => !slow(w) && !w.peerChoking && w.peerPieces.get(i))) continue;
+    if (!relayWire.peerPieces.get(i)) changed = true;
+    relayWire.peerPieces.set(i, true);
+    withRelay += 1;
+  }
+  if (changed) torrent._update?.();
+  return withRelay;
+}
 
 /**
  * Leaves to the relay only the pieces no connected peer has: `relayWire` is the engine's
@@ -233,6 +314,19 @@ export class Relay {
         tend();
         // Never what keeps a process going (the tests' own, with no torrent to end it).
         timer.unref?.();
+        // What a player is waiting for goes whole to the relay while peers are slow.
+        const since = Date.now();
+        const hurry = setInterval(() => {
+          if (torrent.destroyed || torrent.done) return clearInterval(hurry);
+          const wire = torrent._peers?.get(url)?.wire;
+          if (torrent.paused || !wire?.peerPieces?.set) return;
+          try {
+            urgentToRelay(torrent, wire, { relayDelivers: Date.now() - since < RELAY_PROVES_MS || wire.downloadSpeed() > 0 });
+          } catch {
+            // the engine's own choice of source stands
+          }
+        }, URGENT_MS);
+        hurry.unref?.();
       };
       const start = async () => {
         // Nobody in reach has a whole copy: the relay from the start.

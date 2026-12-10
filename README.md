@@ -306,8 +306,9 @@ its connection to the torrent: the bridge copies it to and from its own engine's
   (`@fails-components/webtransport`); a build without it has no QUIC and is otherwise the same.
 - On Android TV. The TV's engine has no WebRTC, but the app's WebView does: the page waits in
   the bridge swarm, brings each ask to the engine, and copies the tab's connection to it
-  (`src/android/tv-bridge.js`, `src/android/pipe-server.js`). On a TV the bridge is off until
-  its owner switches it on (Settings → Bridge), and its allowances start smaller: 5 GB a day,
+  (`src/android/tv-bridge.js`, `src/android/pipe-server.js`). On a TV the bridge is switched on
+  once, with the same notice as on a computer (Settings → Bridge switches it off; a store's
+  edition leaves it off until its owner switches it on), and its allowances start smaller: 5 GB a day,
   2 GB for one member, 2 GB of disk. While the TV's own player covers the page, Android slows
   the page down, and new asks are answered late.
 
