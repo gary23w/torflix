@@ -448,3 +448,27 @@ test('ranking: engagement, age, who you follow, and not one member only', () => 
   const order = rank([post({ id: 1, author: 'a', comments: 3 }), post({ id: 2, author: 'a', comments: 2.9 }), post({ id: 3, author: 'b', comments: 2 })], { now }).map((p) => p.id);
   assert.deepEqual(order, [1, 3, 2]);
 });
+
+test('bridges that listen over QUIC say where, under the address they came from, and members are given a few', async () => {
+  const { member, handle, clock } = setup();
+  const a = await member();
+  const hash = 'ab'.repeat(32);
+  const say = (ip, body) => handle({ method: 'POST', path: '/bridges', body, ip });
+  const good = { port: 46881, hash, expires: clock.at + 9 * 86_400_000 };
+  assert.equal((await say('203.0.113.7', good)).status, 200);
+  assert.equal((await say('2001:db8::7', { ...good, port: 5000 })).status, 200);
+  // Said again: still one entry. Not a bridge's words, or from nowhere: refused.
+  assert.equal((await say('203.0.113.7', good)).status, 200);
+  assert.equal((await say('203.0.113.7', { ...good, port: 80 })).status, 400);
+  assert.equal((await say('203.0.113.7', { ...good, hash: 'zz' })).status, 400);
+  assert.equal((await say('203.0.113.7', { ...good, expires: clock.at + 30 * 86_400_000 })).status, 400);
+  assert.equal((await say('', good)).status, 400);
+  // For members only.
+  assert.equal((await handle({ method: 'GET', path: '/bridges' })).status, 401);
+  const { body } = await a.call('GET', '/bridges');
+  assert.deepEqual(body.bridges.map((b) => `${b.host}|${b.port}`).sort(), ['2001:db8::7|5000', '203.0.113.7|46881']);
+  assert.equal(body.bridges[0].hash, hash);
+  // A bridge that stopped saying so is gone within the half hour.
+  clock.at += 26 * 60_000;
+  assert.deepEqual((await a.call('GET', '/bridges')).body.bridges, []);
+});

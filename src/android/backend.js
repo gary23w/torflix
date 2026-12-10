@@ -7,6 +7,8 @@
 //   GET  /renderer/…, /shared/…, /assets/…, /android/tp-shim.js   the app's own files
 //   POST /rpc/<command>   a JSON array of arguments → { ok, value } or { ok: false, error }
 //   GET  /events          Server-Sent Events, one { name, payload } per message
+//   GET  /pipe            a WebSocket: one tab's connection to a torrent, for the bridge
+//                         (pipe-server.js)
 //
 // Every request must carry the `tp` cookie, which the app sets from the token it passed in.
 // Bytes travel as { $bytes } (bridge.js). Video goes through the stream server as on the
@@ -27,6 +29,7 @@ import { fileURLToPath } from 'node:url';
 import { createCore } from '../main/core.js';
 import { createCommands, invokeCommand } from '../main/commands.js';
 import { toWire, fromWire, adaptIndex, hasToken, matchesToken } from './bridge.js';
+import { servePipes } from './pipe-server.js';
 import { storageCache, volumeResumeDir } from './volume-cache.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -123,6 +126,9 @@ async function main() {
     });
   });
   server.on('clientError', (_err, socket) => socket.destroy());
+  // A tab's connection to the torrent, brought by the page (tv-bridge.js): the same checks as
+  // any request, and a WebSocket's origin is always sent.
+  if (ctx.pipes) servePipes(server, { pipes: ctx.pipes, allowed: (req) => req.headers.host === `127.0.0.1:${port}` && hasToken(req.headers.cookie, token) && req.headers.origin === `http://127.0.0.1:${port}` });
 
   async function handle(req, res) {
     res.setHeader('Cache-Control', 'no-store');
@@ -246,8 +252,8 @@ async function serveFile(pathname, req, res) {
   }
   const base = SERVED[parts[0]];
   if (!base || parts.length < 2 || parts.slice(1).some((p) => p === '..' || p === '.' || p.includes('\\'))) return end(res, 404);
-  // Of the Android folder, only the shim is for the page.
-  if (parts[0] === 'android' && !(parts.length === 2 && parts[1] === 'tp-shim.js')) return end(res, 404);
+  // Of the Android folder, only the shim and the bridge's page half are for the page.
+  if (parts[0] === 'android' && !(parts.length === 2 && (parts[1] === 'tp-shim.js' || parts[1] === 'tv-bridge.js'))) return end(res, 404);
   const file = path.join(base, ...parts.slice(1));
   if (!file.startsWith(base + path.sep)) return end(res, 404);
   let body;

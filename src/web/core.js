@@ -32,7 +32,7 @@ import { StreamServer } from './stream-server.js';
 import { indexFetch } from './index-fetch.js';
 import { watchReach } from './patience.js';
 import { Reach, onlyPlayable } from './reach.js';
-import { Relay, relayAddress } from './relay.js';
+import { Relay, relayAddresses } from './relay.js';
 import { WEB_TRACKERS } from '../shared/web-trackers.js';
 import { Bridges } from './bridges.js';
 
@@ -150,7 +150,7 @@ export async function createCore({ send, version = '0', base }) {
   };
   const social = new Social({ store: new JsonStore(`${DATA_DIR}/account.json`, () => ({})), serviceOf: () => settings.settings.community.service, wallet });
   // The relay, for what WebRTC peers do not have; it serves members.
-  const relay = new Relay({ address: relayAddress(), reach, social });
+  const relay = new Relay({ addresses: relayAddresses(), reach, social });
   relay.watch(engine);
   // Torflix bridges, on other people's computers: they fetch for members what nobody in reach has.
   const bridges = new Bridges({ social, trackers: WEB_TRACKERS });
