@@ -178,13 +178,17 @@ a {
   align-self: center;
   /* As wide as the rail allows: into its side padding, never past its edge. */
   margin: auto -0.2rem 0;
-  padding: 0.1rem 0.15rem;
-  border: 1px solid var(--yellow);
+  padding: 0.2em 0.35em;
   border-radius: 0.3rem;
   background: rgb(230 184 0 / 12%);
   color: var(--yellow);
   font: inherit;
-  font-size: 0.5rem;
+  /*
+   * Sized from the rail it sits in, so it keeps the same share of the rail at every width
+   * (the rail narrows on small viewports), in rem so it follows zoom and the reader's text
+   * size; never below a size that stays legible.
+   */
+  font-size: max(0.36rem, calc(var(--rail-w) * 0.11));
   font-weight: 700;
   letter-spacing: 0.02em;
   line-height: 1.3;
@@ -317,6 +321,8 @@ a {
   font-size: 0.875rem;
   line-height: 1.2;
   white-space: nowrap;
+  /* Links drawn as buttons (Open the Torflix app, Get the app) carry no underline. */
+  text-decoration: none;
   transition: background 120ms;
 }
 
@@ -2418,12 +2424,6 @@ select {
     display: none;
   }
 
-  .rail .prototype-tag {
-    padding-inline: 0.08rem;
-    font-size: 0.4rem;
-    letter-spacing: 0;
-  }
-
   .result .row {
     grid-template-columns: 1fr;
   }
@@ -3444,7 +3444,6 @@ select {
   line-height: 1.5;
 }
 .update-dialog .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-.update-dialog .actions a.btn { text-decoration: none; }
 
 /* ---- social: feeds, posts, profiles, reviews, moderation ---- */
 
