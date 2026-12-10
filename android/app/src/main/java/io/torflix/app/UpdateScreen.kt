@@ -21,6 +21,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import java.util.Locale
 import kotlin.math.abs
@@ -55,14 +56,13 @@ class UpdateScreen(context: Context) : FrameLayout(context) {
     private val amount: TextView
     private val percent: TextView
     private val hint: TextView
+    private val scroll: ScrollView
 
     init {
         setWillNotDraw(false)
         visibility = GONE
         // Touches stop here, not on the page underneath.
         isClickable = true
-        val width = min(520 * dp, resources.displayMetrics.widthPixels - 64 * dp).toInt()
-
         val icon = ImageView(context).apply { setImageResource(R.drawable.torflix_icon) }
         badge = text(14f, MUTED).apply {
             background = GradientDrawable().apply {
@@ -72,10 +72,12 @@ class UpdateScreen(context: Context) : FrameLayout(context) {
             setPadding((14 * dp).toInt(), (5 * dp).toInt(), (14 * dp).toInt(), (5 * dp).toInt())
             fontFeatureSettings = "tnum"
         }
-        title = text(30f, TEXT).apply { typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+        title = text(30f, TEXT).apply {
+            gravity = Gravity.CENTER
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }
         detail = text(17f, MUTED).apply {
             gravity = Gravity.CENTER
-            maxWidth = (600 * dp).toInt()
             setLineSpacing(0f, 1.2f)
         }
         bar = UpdateBar(context)
@@ -89,9 +91,14 @@ class UpdateScreen(context: Context) : FrameLayout(context) {
             addView(amount, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             addView(percent, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         }
-        hint = text(15f, DIM)
+        hint = text(15f, DIM).apply { gravity = Gravity.CENTER }
 
-        val column = LinearLayout(context).apply {
+        val column = object : LinearLayout(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val width = min(MeasureSpec.getSize(widthMeasureSpec), (520 * dp).toInt())
+                super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightMeasureSpec)
+            }
+        }.apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             addView(icon, LinearLayout.LayoutParams((88 * dp).toInt(), (88 * dp).toInt()))
@@ -99,13 +106,22 @@ class UpdateScreen(context: Context) : FrameLayout(context) {
             addView(title, spaced(WRAP_CONTENT, 14))
             addView(detail, spaced(WRAP_CONTENT, 8))
             // The bar's view is taller than the bar, for its glow.
-            addView(bar, spaced(width, 28).apply { height = (28 * dp).toInt() })
-            addView(row, spaced(width, 2))
+            addView(bar, spaced(MATCH_PARENT, 28).apply { height = (28 * dp).toInt() })
+            addView(row, spaced(MATCH_PARENT, 2))
+            addView(hint, spaced(WRAP_CONTENT, 24))
         }
-        addView(column, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
-        addView(hint, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-            bottomMargin = (40 * dp).toInt()
-        })
+        // Centre the content when it fits. Short windows and larger text can scroll.
+        val content = FrameLayout(context).apply {
+            addView(column, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER).apply {
+                val margin = (24 * dp).toInt()
+                setMargins(margin, margin, margin, margin)
+            })
+        }
+        scroll = ScrollView(context).apply {
+            isFillViewport = true
+            addView(content, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        addView(scroll, LayoutParams(MATCH_PARENT, MATCH_PARENT))
     }
 
     private fun text(sp: Float, color: Int) = TextView(context).apply {
@@ -115,6 +131,10 @@ class UpdateScreen(context: Context) : FrameLayout(context) {
 
     private fun spaced(width: Int, topDp: Int) =
         LinearLayout.LayoutParams(width, WRAP_CONTENT).apply { topMargin = (topDp * dp).toInt() }
+
+    fun scrollPage(direction: Int) {
+        scroll.pageScroll(direction)
+    }
 
     fun show(state: Updater.State) {
         if (state is Updater.State.Idle) {

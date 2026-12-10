@@ -42,7 +42,9 @@ export default async function handler(req, res) {
   for (const [k, v] of Object.entries(req.query)) if (k !== 'path' && typeof v === 'string') query.set(k, v);
   const bearer = /^Bearer (\S{1,200})$/.exec(req.headers.authorization ?? '')?.[1] ?? null;
   try {
-    const out = await handle({ method: req.method, path, query, body, token: bearer });
+    // The address the request came from, as the host reports it: where a bridge says it listens.
+    const ip = String(req.headers['x-real-ip'] ?? req.headers['x-forwarded-for'] ?? '').split(',')[0].trim();
+    const out = await handle({ method: req.method, path, query, body, token: bearer, ip });
     res.status(out.status).json(out.body);
   } catch (err) {
     console.error(`[social] ${req.method} ${path}: ${err?.message ?? err}`);

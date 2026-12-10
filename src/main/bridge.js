@@ -34,6 +34,8 @@ import { checkAsk, readBlocklist, sha256Hex } from '../shared/social/pass.js';
 import { fileKind } from '../shared/files.js';
 
 const GB = 1024 ** 3;
+/** How long a tab has to take over the connection it asked on, once told it may. */
+const PIPE_WAIT_MS = 10_000;
 /** Torrents fetched for others at once. */
 export const MAX_SESSIONS = 3;
 /** A torrent no tab is connected to, and nobody asked for, this long is no longer fetched. */
@@ -81,9 +83,18 @@ export class Bridge extends EventEmitter {
    * @param {import('./store.js').JsonStore} opts.store what was fetched, and today's count
    * @param {() => string} opts.serviceOf Torflix Social's address (its signer key and blocklist)
    * @param {string[]} opts.trackers WebSocket trackers
+   * @param {import('./pipes.js').Pipes} [opts.pipes] joins connections the engine does not
+   *   speak to it: where given, a connection an ask came on can become the tab's connection
+   * @param {boolean} [opts.remote] the bridge swarm is joined elsewhere (the TV app's WebView,
+   *   android/tv-bridge.js), which brings each ask here through `answer`
    */
-  constructor({ engine, settings, store, serviceOf, trackers, join = joinBridgeSwarm, fetchImpl = (...a) => fetch(...a), now = Date.now }) {
+  constructor({ engine, settings, store, serviceOf, trackers, join = joinBridgeSwarm, pipes = null, remote = false, fetchImpl = (...a) => fetch(...a), now = Date.now }) {
     super();
+    this.pipes = pipes;
+    this.remote = remote;
+    this.running = false;
+    /** Asks said yes to and not fetched yet (`answer`): id -> verdict. */
+    this.accepted = new Map();
     this.engine = engine;
     this.settings = settings;
     this.store = store;
@@ -112,7 +123,7 @@ export class Bridge extends EventEmitter {
   }
 
   get on() {
-    return Boolean(this.engine.webrtc && this.limits.enabled && this.serviceOf());
+    return Boolean((this.engine.webrtc || this.remote) && this.limits.enabled && this.serviceOf());
   }
 
   /** Follows the switch in Settings from here on. */
@@ -126,6 +137,7 @@ export class Bridge extends EventEmitter {
   async stop() {
     clearInterval(this.timer);
     this.timer = null;
+    this.running = false;
     this.swarm?.leave();
     this.swarm = null;
     for (const hash of [...this.sessions.keys()]) this.#end(hash);
@@ -133,21 +145,27 @@ export class Bridge extends EventEmitter {
   }
 
   #apply() {
+    if (this.on && !this.running) {
+      this.running = true;
+      this.timer ??= setInterval(() => this.tick().catch(() => {}), TICK_MS);
+      this.timer.unref?.();
+      this.refresh().catch(() => {});
+    } else if (!this.on && this.running) {
+      this.running = false;
+      for (const hash of [...this.sessions.keys()]) this.#end(hash);
+    }
+    if (this.remote) return;
     if (this.on && !this.swarm && !this.joining) {
-      this.joining = this.join({ trackers: this.trackers, offers: 0, onPeer: (ch) => this.#onPeer(ch) })
+      this.joining = this.join({ trackers: this.trackers, offers: 0, onPeer: (ch) => this.take(ch) })
         .then((swarm) => {
           if (this.on) this.swarm = swarm;
           else swarm.leave();
         })
         .catch(() => {})
         .finally(() => (this.joining = null));
-      this.timer ??= setInterval(() => this.tick().catch(() => {}), TICK_MS);
-      this.timer.unref?.();
-      this.refresh().catch(() => {});
     } else if (!this.on && this.swarm) {
       this.swarm.leave();
       this.swarm = null;
-      for (const hash of [...this.sessions.keys()]) this.#end(hash);
     }
   }
 
@@ -244,11 +262,24 @@ export class Bridge extends EventEmitter {
     return entry;
   }
 
-  #onPeer(ch) {
+  /**
+   * Hears one connection out: an ask, the answer, and then either it closes or, where the
+   * connection can carry the torrent itself (`becomes`), the tab takes it over as its peer.
+   * @param {object} ch a channel (bridge-swarm.js), with `raw()` where it can be taken over
+   * @param {{ becomes?: boolean }} [opts]
+   */
+  take(ch, { becomes = false } = {}) {
     let asked = false;
+    let offered = false;
+    let piped = false;
+    const later = (ms) => setTimeout(() => !piped && ch.close(), ms).unref?.();
     const quiet = setTimeout(() => ch.close(), FIRST_MESSAGE_MS);
     quiet.unref?.();
     ch.onMessage(async (message) => {
+      if (offered && message.t === 'pipe' && !piped) {
+        piped = true;
+        return void this.pipes.open(ch.raw());
+      }
       // One ask a connection: a tab that wants another piece of the film connects again.
       if (asked || message.t !== 'ask') return ch.close();
       asked = true;
@@ -256,17 +287,44 @@ export class Bridge extends EventEmitter {
       const verdict = await this.consider(message.ask).catch(() => ({ ok: false, why: 'failed' }));
       if (!verdict.ok) {
         ch.send({ t: 'no', why: verdict.why });
-        return setTimeout(() => ch.close(), 1000);
+        return later(1000);
       }
       ch.send({ t: 'ok' });
       try {
         const entry = await this.serve(verdict);
-        ch.send({ t: 'ready', name: entry.torrent?.name ?? null });
+        offered = Boolean(becomes && this.pipes && ch.raw);
+        ch.send({ t: 'ready', name: entry.torrent?.name ?? null, ...(offered ? { pipe: true } : {}) });
       } catch {
         ch.send({ t: 'no', why: 'notFound' });
       }
-      setTimeout(() => ch.close(), 1000);
+      later(offered ? PIPE_WAIT_MS : 1000);
     });
+  }
+
+  /**
+   * An ask that came in elsewhere (the TV app's WebView): whether it is served, at once.
+   * `{ ok: true, id }`, then `fetch(id)`, or `{ ok: false, why }`.
+   */
+  async answer(ask) {
+    const verdict = await this.consider(ask).catch(() => ({ ok: false, why: 'failed' }));
+    if (!verdict.ok) return { ok: false, why: verdict.why };
+    const id = `${this.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+    if (this.accepted.size > 100) this.accepted.clear();
+    this.accepted.set(id, verdict);
+    return { ok: true, id };
+  }
+
+  /** Fetches what `answer` said yes to: `{ ok: true, name }` once its details are known. */
+  async fetchAccepted(id) {
+    const verdict = this.accepted.get(id);
+    this.accepted.delete(id);
+    if (!verdict) return { ok: false, why: 'malformed' };
+    try {
+      const entry = await this.serve(verdict);
+      return { ok: true, name: entry.torrent?.name ?? null };
+    } catch {
+      return { ok: false, why: 'notFound' };
+    }
   }
 
   #newDay() {
@@ -304,7 +362,7 @@ export class Bridge extends EventEmitter {
         for (const address of session.members) this.state.members[address] = (this.state.members[address] ?? 0) + fetched / session.members.size;
       }
       // A tab that still wants pieces: one that only has the torrent open asks for nothing.
-      if (torrent.wires.some((w) => w.type === 'webrtc' && w.peerInterested)) session.activeAt = at;
+      if (torrent.wires.some((w) => (w.type === 'webrtc' || this.pipes?.has(w)) && w.peerInterested)) session.activeAt = at;
       const idle = at - Math.max(session.activeAt, session.askedAt) > IDLE_MS;
       if (idle || this.state.bytes >= this.limits.dailyGb * GB) this.#end(hash);
       else this.state.torrents[hash] = at;
@@ -364,7 +422,7 @@ export class Bridge extends EventEmitter {
     this.#newDay();
     return {
       on: this.on,
-      waiting: Boolean(this.swarm),
+      waiting: Boolean(this.swarm) || (this.remote && this.running),
       ready: Boolean(this.signer.key && this.blocklist.hashes),
       fetching: this.sessions.size,
       todayBytes: this.state.bytes,

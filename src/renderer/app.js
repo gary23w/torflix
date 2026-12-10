@@ -24,9 +24,17 @@ import { CommunityView } from './views/community.js';
 import { Discussion, titleNamed, titleOf } from './views/discussion.js';
 import { QueuePanel } from './views/queue-panel.js';
 import { Player } from './views/player.js';
+import { UpdateNotice } from './views/updates.js';
+import { BridgePrompt } from './views/bridge-prompt.js';
+import { PrototypeNotice } from './views/prototype-notice.js';
 import { isTv, startTv } from './lib/tv.js';
 
 const api = window.tp;
+const updates = api.platform !== 'web' && api.checkForUpdates ? new UpdateNotice(api) : null;
+// In a browser tab, somebody who has not joined is told what joining gets them, when they play.
+const bridgePrompt = api.platform === 'web' ? new BridgePrompt(api, { onJoin: () => navigate('community') }) : null;
+// In a browser tab, Torflix says it is an experimental prototype: a notice and a tag in the rail.
+const prototypeNotice = api.platform === 'web' ? new PrototypeNotice(api) : null;
 /** On Android TV, the TV's own player plays the video (see player.js). */
 const native = isTv(api) ? (window.tpNative ?? null) : null;
 const DOWNLOADS_POLL_MS = 2000;
@@ -77,6 +85,7 @@ const rail = new Rail(document.getElementById('rail'), {
   onNavigate: (view) => navigate(view),
   onBack: () => nav.back(),
   onForward: () => nav.forward(),
+  onPrototype: prototypeNotice ? () => prototypeNotice.show() : null,
 });
 
 const torrentSpec = (tor) => ({ source: tor.link, infoHash: tor.infoHash, fileIndex: null, title: tor.title, torrentName: tor.title, sizeBytes: tor.sizeBytes });
@@ -155,6 +164,11 @@ const titleView = new TitleView(views.title, {
   browseTitles: () => browseView.allTitles(),
   onError,
   onDiscussion: (el, name) => {
+    // Without Social the "Members' reviews" section goes too: the stylesheet hides it with
+    // :has(), which TV WebViews older than 105 lack.
+    const section = el.closest('.title-social');
+    if (section) section.hidden = !settings().community?.service;
+    if (!settings().community?.service) return;
     const title = titleNamed(name);
     if (title) new Discussion(el, discussionOpts).show({ title, headings: false });
   },
@@ -225,9 +239,11 @@ const filesView = new FilesView(views.files, {
 
 const settingsView = new SettingsView(views.settings, {
   api,
+  onCheckUpdates: updates ? () => updates.check(true) : null,
   onChanged: (view, message) => {
     state.settings = view;
     queuePanel.renderMenu();
+    updateRail();
     if (message) toast(message);
   },
   onError,
@@ -323,6 +339,8 @@ function updateRail() {
     hasTorrent: state.torrents.length > 0,
     playing: state.playing !== null,
     upcoming: Q.upcoming(state.queue).length,
+    // Social switched off (or not in this edition): no Social page to go to.
+    social: Boolean(settings().community?.service),
   });
 }
 
@@ -460,6 +478,7 @@ let copyRun = { tried: new Set(), switches: 0, keep: false, toldNone: false };
 async function playItem(item, queue = state.queue, { switching = false, start = null } = {}) {
   const seq = ++playSeq;
   const pressedAt = performance.now();
+  if (!switching) void bridgePrompt?.offer();
   if (!switching) copyRun = { tried: new Set(), switches: 0, keep: false, toldNone: false };
   if (item.infoHash) copyRun.tried.add(item.infoHash.toLowerCase());
   const key = item.infoHash ?? item.source;
@@ -824,4 +843,9 @@ window.addEventListener('drop', async (e) => {
   showView(nav.current);
   tv?.ensureFocus();
   api.rendererReady().catch(() => {});
+  prototypeNotice?.offer();
+  if (updates && !native) {
+    void updates.check();
+    setInterval(() => { if (!document.hidden) void updates.check(); }, 24 * 60 * 60 * 1000);
+  }
 })();

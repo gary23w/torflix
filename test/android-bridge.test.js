@@ -30,7 +30,8 @@ test('an object that only looks like bytes keeps its other keys, and __proto__ s
 test('the desktop page is adapted for the bridge: its own origin, and the shim before the app', () => {
   const html = fs.readFileSync(new URL('../src/renderer/index.html', import.meta.url), 'utf8');
   const adapted = adaptIndex(html);
-  assert.match(adapted, /connect-src 'self'/);
+  assert.match(adapted, /connect-src 'self' wss: ws:\/\/127\.0\.0\.1:\*/);
+  assert.match(adapted, /tp-shim\.js"><\/script>\s+<script src="\.\.\/android\/tv-bridge\.js" defer>/);
   assert.doesNotMatch(adapted, /connect-src 'none'/);
   assert.ok(adapted.indexOf('../android/tp-shim.js') < adapted.indexOf('src="app.js"'));
   assert.throws(() => adaptIndex('<html></html>'));
