@@ -757,17 +757,25 @@ export class TitleView {
       positionSecs: watched?.resumeSecs, fromStart: Boolean(watched && !watched.resumeSecs) });
   }
 
-  /** Which copy plays an episode (its own torrent, a season pack, or one found by searching). */
+  /**
+   * Which copy plays an episode (its own torrent, a season pack, or one found by searching), as
+   * `{ found, error }`: `found` null when there is none, `error` what went wrong when the index
+   * could not be asked. Only a copy found is kept: after nothing, or a failure, the next press
+   * asks again.
+   */
   #resolveEpisode(p, season, episode) {
     const k = `S${season}E${episode}`;
-    const active = p.resolved.get(k);
-    if (active) return active;
-    const pending = this.api.titleEpisode(p.req, season, episode).catch(() => null).then((result) => {
-      if (!result && p.resolved.get(k) === pending) p.resolved.delete(k);
-      return result;
-    });
-    p.resolved.set(k, pending);
-    return pending;
+    if (!p.resolved.has(k)) {
+      const asked = this.api.titleEpisode(p.req, season, episode).then(
+        (found) => ({ found: found ?? null, error: null }),
+        (err) => ({ found: null, error: err?.message || 'The torrent indexes did not answer.' }),
+      );
+      p.resolved.set(k, asked);
+      asked.then(({ found }) => {
+        if (!found && p.resolved.get(k) === asked) p.resolved.delete(k);
+      });
+    }
+    return p.resolved.get(k);
   }
 
   #current(p, visit, intent = null) {
@@ -794,9 +802,14 @@ export class TitleView {
       const label = episodeLabel(play.season, play.episode);
       const row = p.episodeRows.get(`S${play.season}E${play.episode}`);
       row?.classList.add('busy');
-      const found = await this.#resolveEpisode(p, play.season, play.episode);
+      const { found, error } = await this.#resolveEpisode(p, play.season, play.episode);
       row?.classList.remove('busy');
-      if (intent !== null && !this.#current(p, visit, intent)) return undefined;
+      if (!this.#current(p, visit, intent)) return undefined;
+      if (error) {
+        // The index was not heard out: that is not "no copy", and asking again may find one.
+        toast(`${label} could not be looked for. ${error}`, { action: 'Try again', onAction: () => this.#current(p, visit) && this.#play(play, playWith) });
+        return undefined;
+      }
       if (!found) {
         toast(`No copy of ${label} is on the swarm right now.`, { action: 'Search the index', onAction: () => this.onSearch(`${p.req.title} S${String(play.season).padStart(2, '0')}E${String(play.episode).padStart(2, '0')}`, 'tv') });
         return undefined;
@@ -819,7 +832,7 @@ export class TitleView {
     if (play.item) target = { link: play.item.source, infoHash: play.item.infoHash, fileIndex: play.item.fileIndex, pick: null, positionSecs: play.positionSecs ?? null, durationSecs: play.item.durationSecs ?? null };
     else if (play.kind === 'torrent') target = { link: play.torrent.link, infoHash: play.torrent.infoHash ?? null, fileIndex: null, pick: null };
     else if (play.kind === 'episode') {
-      const found = await this.#resolveEpisode(p, play.season, play.episode);
+      const { found } = await this.#resolveEpisode(p, play.season, play.episode);
       if (!found || found.offlineOnly || !this.#current(p, visit) || p.actions?.primary.play !== play) return;
       target = { link: found.source, infoHash: found.infoHash, fileIndex: found.fileIndex, pick: found.pick ?? null };
     }
