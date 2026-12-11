@@ -17,6 +17,23 @@ import { StreamServer } from '../src/main/stream-server.js';
 import { createCommands } from '../src/main/commands.js';
 import { Library } from '../src/main/library.js';
 
+test('control-only reports update player state without writing a resume checkpoint', () => {
+  const checkpoints = [];
+  const streams = new Streams({ library: { progress: (...args) => checkpoints.push(args) }, server: { status: () => null } });
+  const stream = { id: 1, infoHash: 'a'.repeat(40), fileIndex: 0, revision: 0, seeks: 0 };
+  streams.streams.set(1, stream);
+  const commands = createCommands({ streams }, {});
+  commands.reportPlayback(1, { paused: true, volume: 0.35, hasAudioTracks: true });
+  assert.equal(stream.paused, true);
+  assert.equal(stream.playerVolume, 0.35);
+  assert.equal(stream.hasAudioTracks, true);
+  assert.deepEqual(checkpoints, []);
+  commands.reportPlayback(1, { positionSecs: 20, durationSecs: 100, paused: false, volume: 2 });
+  assert.equal(stream.paused, false);
+  assert.equal(stream.playerVolume, 0.35);
+  assert.equal(checkpoints.length, 1);
+});
+
 test('watch history measures playback across seeks, speeds and sessions for each episode independently', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-watch-log-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

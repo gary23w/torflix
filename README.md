@@ -62,6 +62,8 @@ Torflix in a browser), wherever you got it, and to the online services it uses.
   licenses say, its authors are not liable for anything that comes of using it. The desktop
   installers are not code-signed or notarized.
 
+[Can artists get paid for torrents?](https://garrettstimpson.ca/posts/2026/12/10/can-artists-get-paid-for-torrents/)
+
 <p align="center">
   <a href="https://github.com/gary23w/torflix/releases/latest"><img src="https://img.shields.io/github/v/release/gary23w/torflix?label=Download%20Torflix&color=e50914&style=for-the-badge" alt="Download Torflix"></a>
   <br>

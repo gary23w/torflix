@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import parseTorrent, { toTorrentFile } from 'parse-torrent';
 import { Cache, diskBytes, managedCacheDir, TORRENT_STORAGE, torrentStoragePath, verifyDownloadFolder } from '../src/main/cache.js';
 import { ResumeStore } from '../src/main/resume.js';
+import { Library } from '../src/main/library.js';
 import { Engine } from '../src/main/engine.js';
 import { createCore } from '../src/main/core.js';
 import { MediaTools } from '../src/main/media-tools.js';
@@ -42,6 +43,33 @@ function sparseFile(file, length, written) {
   fs.ftruncateSync(fd, length);
   fs.closeSync(fd);
 }
+
+test('clearing idle streaming data keeps episode progress and protects an explicitly queued file', async (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-stream-cache-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const cache = cacheOf(dir, { limitGb: null });
+  const library = new Library(path.join(dir, 'profile'));
+  cache.library = library;
+  const hash = 'c'.repeat(40), queuedHash = 'd'.repeat(40);
+  const row = { id: 'last', source: 'magnet:?xt=urn:btih:' + hash, infoHash: hash, fileIndex: 0,
+    torrentName: 'Fixture', title: 'Fixture.S01E02.mkv', sizeBytes: 6, playbackOnly: true };
+  const manual = { ...row, id: 'manual', infoHash: queuedHash, source: 'magnet:?xt=urn:btih:' + queuedHash, playbackOnly: false };
+  library.saveQueue({ items: [row, manual], current: row.id });
+  library.opened(row);
+  library.progress(hash, 0, { positionSecs: 32, durationSecs: 80, watchedSecs: 12 });
+  const streamFile = managedFile(dir, hash), queuedFile = managedFile(dir, queuedHash);
+  fs.writeFileSync(streamFile, 'pieces');
+  fs.writeFileSync(queuedFile, 'queued');
+  await cache.clear();
+  await library.flush();
+  const reopened = new Library(path.join(dir, 'profile'));
+  assert.equal(fs.existsSync(streamFile), false);
+  assert.equal(fs.existsSync(queuedFile), true);
+  assert.equal(reopened.get(hash, 0).watchTimeSecs, 12);
+  assert.equal(reopened.get(hash, 0).episode.episode, 2);
+  assert.equal(reopened.resumePosition(hash, 0), 32);
+  assert.equal(reopened.queue.current, row.id);
+});
 
 test('a partial download counts what it holds, not its length, against the size limit', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-cache-'));
