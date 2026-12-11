@@ -154,6 +154,11 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
         if (intent?.action == Updater.ACTION_STATUS) Updater.onStatus(this, intent)
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::web.isInitialized) web.invalidate()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.action == Updater.ACTION_STATUS) Updater.onStatus(this, intent)

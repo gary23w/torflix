@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { SettingsStore } from '../src/main/settings.js';
 import { Downloads } from '../src/main/downloads.js';
+import { Streams } from '../src/main/streams.js';
 import { createCommands } from '../src/main/commands.js';
 
 test('a first run on a computer shares after watching', async () => {
@@ -131,6 +132,27 @@ test('only playback that needs the network reserves a download slot', (t) => {
       d.stop();
     }
   }
+});
+
+test('a pause reported by the player releases the download slot while loading', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const playing = entry(1, 'a'.repeat(40));
+  const stream = { id: 1, entry: playing, file: playing.file, fileIndex: 0, firstFrameMs: null, startedAt: Date.now() };
+  const streams = new Streams({ library: {}, server: { status: () => null } });
+  streams.streams.set(1, stream);
+  const commands = createCommands({ streams }, {});
+  const offline = {
+    items: [{ id: 'offline', source: 'magnet:?xt=urn:btih:' + 'b'.repeat(40), infoHash: 'b'.repeat(40), fileIndex: 0 }],
+    storageWaitReason: () => null,
+  };
+  const { d, added } = rig({ entries: [playing], stream, offline, maxDownloads: 1 });
+  d.start();
+  t.after(() => d.stop());
+  t.mock.timers.tick(1000);
+  assert.equal(added.length, 0);
+  commands.reportPlayback(1, { paused: true });
+  t.mock.timers.tick(1000);
+  assert.equal(added.length, 1);
 });
 
 test('a playlist waits for Play without opening a torrent', async () => {
