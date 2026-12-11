@@ -14,7 +14,7 @@ import { cardMeta, groupResults } from '../src/main/browse.js';
 import { otherCopies } from '../src/shared/copies.js';
 import { Library, emptyQueue } from '../src/main/library.js';
 import { fromKnaben } from '../src/main/indexers.js';
-import { SearchService } from '../src/main/search.js';
+import { SearchError, SearchService } from '../src/main/search.js';
 import { makeItem, torrentSpec } from '../src/renderer/lib/queue.js';
 import { Streams } from '../src/main/streams.js';
 import { createCommands } from '../src/main/commands.js';
@@ -293,7 +293,6 @@ test('Browse cards carry a short version of the information', () => {
   assert.equal(cardMeta(null), null);
 });
 
-
 test('season gaps try known individual copies and then look up alternatives even behind the title copy limit', async () => {
   const req = { key: 'tv:show', kind: 'tv', title: 'Show', year: null };
   const copy = (id, season, episode, seeders) => ({
@@ -319,4 +318,46 @@ test('season gaps try known individual copies and then look up alternatives even
   assert.equal((await choices.next()).value.source, 'magnet:fresh');
   assert.deepEqual(searched, ['Show S01E03']);
   assert.equal((await choices.next()).done, true);
+});
+
+// ----- finding an episode's copy by searching the index -----
+
+const SHOW = { key: 'some show', kind: 'tv', title: 'Some Show', year: 2004 };
+const hit = (title, n = 1) => ({ title, key: `k${n}`, link: `magnet:?xt=urn:btih:${String(n).padStart(40, '0')}`, infoHash: String(n).padStart(40, '0'), seeders: 20, peers: 2, sizeBytes: 1e9, quality: { kind: 'video', playable: 'yes' } });
+const answered = (results) => ({ results, indexers: [{ name: 'Knaben', results: results.length, error: null }, { name: 'The Pirate Bay', results: 0, error: null }] });
+
+/** Title pages over a search whose answers are `asks`, one per ask (an Error rejects); the last repeats. */
+function titlesOver(asks) {
+  const calls = [];
+  const search = {
+    quick: async (query) => {
+      calls.push(query);
+      const a = asks[Math.min(calls.length, asks.length) - 1];
+      if (a instanceof Error) throw a;
+      return a;
+    },
+  };
+  const titles = new Titles({ browse: { titles: new Map() }, metadata: {}, search, library: { list: () => [] }, retryMs: 1 });
+  return { titles, calls };
+}
+
+test('an episode search that failed is asked again, and finds the episode', async () => {
+  const { titles, calls } = titlesOver([new SearchError('The torrent indexes did not answer in time.'), answered([hit('Some Show S08E03 1080p WEB-DL x264')])]);
+  const found = await titles.episode(SHOW, 8, 3);
+  assert.equal(found.via, 'episode');
+  assert.equal(found.title, 'Some Show S08E03 1080p WEB-DL x264');
+  assert.deepEqual(calls, ['Some Show S08E03', 'Some Show S08E03']);
+});
+
+test('an index that does not answer is said as such, never as "no copy"', async () => {
+  const { titles, calls } = titlesOver([new SearchError('The torrent indexes did not answer in time.')]);
+  await assert.rejects(titles.episode(SHOW, 8, 4), (e) => e instanceof SearchError && e.message === 'The torrent indexes did not answer in time.');
+  assert.ok(calls.length >= 2, 'asked more than once before giving up');
+  assert.ok(calls.length <= 4, 'but not without end: the indexes are asked gently');
+});
+
+test('an answer every index gave is trusted: nothing there is "no copy", asked once', async () => {
+  const { titles, calls } = titlesOver([answered([hit('Other Show S08E04 1080p')])]);
+  assert.equal(await titles.episode(SHOW, 8, 4), null);
+  assert.equal(calls.length, 1);
 });
