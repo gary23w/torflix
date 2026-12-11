@@ -21,7 +21,7 @@ export class Rail {
     this.onBack = onBack;
     this.onForward = onForward;
     this.items = offline ? ITEMS : ITEMS.filter((item) => item.view !== 'downloads');
-    // Given (in a browser tab), a "Prototype" tag under the mark shows what that means.
+    // Given (in a browser tab), a "Prototype" tag above Settings shows what that means.
     this.onPrototype = onPrototype;
     // `social` stays false until the settings say Social is on, so it never flashes up.
     this.state = { current: 'search', canBack: false, canForward: false, hasTorrent: false, playing: false, upcoming: 0, social: false };
@@ -71,9 +71,6 @@ export class Rail {
     replace(
       this.root,
       h('div.brand', { title: 'Torflix' }, h('img', { src: '../assets/mark.svg', alt: 'Torflix' })),
-      this.onPrototype
-        ? h('button.prototype-tag', { type: 'button', dataset: { key: 'prototype' }, title: 'Torflix is an experimental prototype: what that means', onclick: this.onPrototype }, 'Prototype')
-        : null,
       h(
         'div.history',
         null,
@@ -81,6 +78,9 @@ export class Rail {
         h('button.step', { type: 'button', dataset: { key: 'forward' }, 'aria-label': 'Forward', title: 'Forward (Alt+→)', disabled: !s.canForward, onclick: this.onForward }, icon(ICONS.forward, { size: 16 })),
       ),
       h('ul', null, items),
+      this.onPrototype
+        ? h('button.prototype-tag', { type: 'button', dataset: { key: 'prototype' }, title: 'Torflix is an experimental prototype: what that means', onclick: this.onPrototype }, 'Prototype')
+        : null,
       h(
         'button.item.settings',
         { type: 'button', dataset: { key: 'settings' }, class: s.current === 'settings' ? 'active' : '', 'aria-current': s.current === 'settings' ? 'page' : null, title: 'Settings (Ctrl+,)', onclick: () => this.onNavigate('settings') },

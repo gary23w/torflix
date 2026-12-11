@@ -10,6 +10,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { PhoneRemote } from '../src/main/phone-remote.js';
+import { Streams } from '../src/main/streams.js';
 import { createCommands, invokeCommand } from '../src/main/commands.js';
 import { Player } from '../src/renderer/views/player.js';
 import { resumePosition } from '../src/shared/watch.js';
@@ -135,6 +136,31 @@ test('the phone can open the audio menu before track discovery has finished', as
   assert.equal(status.nowPlaying.audioTracks, true);
   assert.equal((await call('/api/command/audioTracks', { key, method: 'POST' })).status, 200);
   assert.equal(state.events.at(-1).command, 'audioTracks');
+});
+
+test('the phone sees playback state reported by the player while a video is loading', async (t) => {
+  const streams = new Streams({ library: {}, server: { status: () => null } });
+  streams.streams.set(17, { ...item, id: 17, kind: 'video' });
+  const commands = createCommands({ streams }, {});
+  const player = Object.assign(Object.create(Player.prototype), {
+    info: { streamId: 17 }, video: { paused: false, ended: false }, positionReady: false,
+    volume: 0.35, muted: false, audioInfo: { tracks: [{}] },
+    api: { reportPlayback: async (id, report) => commands.reportPlayback(id, report) },
+  });
+  const { state, call, pair } = await fixture(t, { streams });
+  await state.remote.apply(true);
+  const key = await pair();
+  player.report({ pauseChange: true });
+  let current = (await (await call('/api/state', { key })).json()).nowPlaying;
+  assert.equal(current.paused, false);
+  assert.equal(current.volume, 0.35);
+  assert.equal(current.audioTracks, true);
+  player.video.paused = true;
+  player.muted = true;
+  player.report({ pauseChange: true });
+  current = (await (await call('/api/state', { key })).json()).nowPlaying;
+  assert.equal(current.paused, true);
+  assert.equal(current.volume, 0);
 });
 
 test('a phone gets the actual open result through the renderer after acceptance', async (t) => {
