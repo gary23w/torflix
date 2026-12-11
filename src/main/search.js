@@ -511,7 +511,7 @@ export class SearchService {
     );
     if (search.done) return;
     const answered = search.indexers.some((i) => i.error === null);
-    search.finish((answered && errors.length === 0) || search.found.size > 0 ? null : errors[0] ?? 'No index answered.');
+    search.finish(answered || search.found.size > 0 ? null : errors[0] ?? 'No index answered.');
   }
 }
 

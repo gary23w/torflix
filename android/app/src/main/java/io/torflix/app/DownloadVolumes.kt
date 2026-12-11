@@ -104,18 +104,21 @@ internal object DownloadVolumes {
             .distinctBy { it.base }
         for (drive in candidates) {
             if (current?.id == drive.id && current.directory != drive.target.directory) continue
-            val target = prepare(drive) ?: continue
+            val target = prepare(app, drive) ?: continue
             return target.copy(fallback = !drive.matches(preferred))
         }
         throw IOException("No writable Torflix download folder was available.")
     }
 
-    private fun prepare(drive: Drive): Target? {
+    private fun prepare(app: Context, drive: Drive): Target? {
         if (!drive.writable) return null
         val target = drive.target
         val directory = target.directory
         if (!directory.isDirectory) directory.mkdirs()
-        return target.takeIf { writableDirectory(directory) && canUse(drive.base) }
+        return target.takeIf {
+            writableDirectory(directory) && canUse(drive.base) &&
+                ManagedCacheLocation.destination(File(app.filesDir, "data"), directory) != null
+        }
     }
 
     /** Check the destination itself before changing the saved volume. */
@@ -124,8 +127,9 @@ internal object DownloadVolumes {
         val drive = drives(app, active?.takeIf { it.id == PRIMARY }?.directory).firstOrNull { it.matches(id) }
             ?: return false
         if (active?.id == drive.id && active.directory != drive.target.directory) return false
-        val target = prepare(drive) ?: return false
-        val probe = File.createTempFile(".torflix-write-", ".tmp", target.directory)
+        val target = prepare(app, drive) ?: return false
+        val destination = ManagedCacheLocation.destination(File(app.filesDir, "data"), target.directory) ?: return false
+        val probe = File.createTempFile(".torflix-write-", ".tmp", destination)
         try {
             probe.outputStream().use { it.write(0x54) }
             if (!probe.inputStream().use { it.read() == 0x54 && it.read() == -1 }) return false
@@ -180,7 +184,8 @@ internal object DownloadVolumes {
                 drive.id == PRIVATE -> app.filesDir
                 else -> null
             }
-            val writable = drive.writable && (activePath == null || activePath == drive.target.directory)
+            val writable = drive.writable && (activePath == null || activePath == drive.target.directory) &&
+                ManagedCacheLocation.destination(File(app.filesDir, "data"), drive.target.directory) != null
             val row = JSONObject().put("id", drive.id).put("label", label).put("writable", writable)
             if (writable || activePath != null || (drive.appScoped && drive.target.directory.isDirectory)) {
                 row.put("directory", (activePath ?: drive.target.directory).path)

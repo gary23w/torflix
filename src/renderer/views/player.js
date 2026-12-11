@@ -123,14 +123,15 @@ export class Player {
       this.renderControls();
       this.scheduleHide();
     });
+    v.addEventListener('play', () => this.report({ pauseChange: true }));
     v.addEventListener('pause', () => {
       this.renderControls();
       this.showControls(true);
-      this.report();
+      this.report({ pauseChange: true });
     });
     v.addEventListener('waiting', () => {
-      this.report();
       this.stalled = true;
+      this.report();
       this.renderCenter();
     });
     v.addEventListener('stalled', () => {
@@ -512,6 +513,7 @@ export class Player {
     }
     if (this.info !== info) return;
     this.audioInfo = a;
+    this.report();
     this.refreshDefaultSubtitle();
     const preferred = a.chosen === null ? null : a.tracks[a.chosen];
     const fallback = this.defaultAudioTrack();
@@ -715,12 +717,14 @@ export class Player {
       this.muted = false;
     } else this.muted = !this.muted;
     this.applyVolume();
+    this.report();
   }
 
   setVolume(v) {
     this.volume = Math.min(1, Math.max(0, v));
     if (v > 0) this.muted = false;
     this.applyVolume();
+    this.report();
   }
 
   toggleFullscreen() {
@@ -872,19 +876,25 @@ export class Player {
 
   report(extra = {}) {
     // The TV's player reports its own position.
-    if (!this.info || this.native || !this.positionReady || (this.video.seeking && !extra.seek)) return;
+    if (!this.info || this.native) return;
+    const state = {
+      hasAudioTracks: Boolean(this.audioInfo?.tracks?.length),
+      volume: this.muted ? 0 : this.volume,
+    };
+    if (this.positionReady || extra.pauseChange) state.paused = this.video.paused || this.video.ended;
+    if (this.positionReady && (!this.video.seeking || extra.seek)) Object.assign(state, {
+      positionSecs: this.video.currentTime,
+      durationSecs: this.duration,
+      playing: !this.video.paused && !this.video.ended && !this.stalled,
+      playbackRate: this.video.playbackRate,
+      sampledAtMs: performance.now(),
+      ended: extra.ended === true,
+      seek: extra.seek === true,
+      firstFrameMs: this.firstFrameMs ?? undefined,
+      lastSeekMs: this.lastSeekMs ?? undefined,
+    });
     this.api
-      .reportPlayback(this.info.streamId, {
-        positionSecs: this.video.currentTime,
-        durationSecs: this.duration,
-        playing: !this.video.paused && !this.video.ended && !this.stalled,
-        playbackRate: this.video.playbackRate,
-        sampledAtMs: performance.now(),
-        ended: extra.ended === true,
-        seek: extra.seek === true,
-        firstFrameMs: this.firstFrameMs ?? undefined,
-        lastSeekMs: this.lastSeekMs ?? undefined,
-      })
+      .reportPlayback(this.info.streamId, state)
       .catch(() => {});
   }
 

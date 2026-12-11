@@ -69,9 +69,19 @@ export class Reach {
     for (let i = 0; i < stale.length; i += BATCH) {
       const batch = stale.slice(i, i + BATCH);
       const answers = await Promise.all(this.trackers.map((t) => this.#ask(t, batch)));
-      for (const h of batch) this.known.set(h, { at: this.now(), seeded: answers.some((a) => (a.get(h) ?? 0) > 0) });
+      for (const h of batch) {
+        // The trackers overlap: the largest count any one gives, never their sum.
+        const seeds = Math.max(0, ...answers.map((a) => a.get(h) ?? 0));
+        this.known.set(h, { at: this.now(), seeded: seeds > 0, seeds });
+      }
     }
     return new Set(wanted.filter((h) => this.known.get(h)?.seeded));
+  }
+
+  /** How many complete copies of one torrent the trackers list (for the bridge swarm: bridges online). */
+  async seeds(hash) {
+    await this.playable([hash]);
+    return this.known.get(hash)?.seeds ?? 0;
   }
 }
 
