@@ -804,10 +804,11 @@ export class TitleView {
       row?.classList.add('busy');
       const { found, error } = await this.#resolveEpisode(p, play.season, play.episode);
       row?.classList.remove('busy');
-      if (!this.#current(p, visit, intent)) return undefined;
+      if (intent !== null && !this.#current(p, visit, intent)) return undefined;
       if (error) {
         // The index was not heard out: that is not "no copy", and asking again may find one.
-        toast(`${label} could not be looked for. ${error}`, { action: 'Try again', onAction: () => this.#current(p, visit) && this.#play(play, playWith) });
+        const retry = this.#current(p, visit) ? { action: 'Try again', onAction: () => this.#current(p, visit) && this.#play(play, playWith) } : undefined;
+        toast(`${label} could not be looked for. ${error}`, retry);
         return undefined;
       }
       if (!found) {
