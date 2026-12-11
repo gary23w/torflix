@@ -10,7 +10,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { episodeOf, episodeFile, episodeTag } from '../src/shared/episodes.js';
 import { Titles, progressFor, episodeChoice, identityOf } from '../src/main/titles.js';
-import { SearchError } from '../src/main/search.js';
 import { cardMeta, groupResults } from '../src/main/browse.js';
 import { otherCopies } from '../src/shared/copies.js';
 import { Library, emptyQueue } from '../src/main/library.js';
