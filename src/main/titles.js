@@ -13,6 +13,7 @@ import { episodeTag } from '../shared/episodes.js';
 import { editionMeta, hasSeasonYear, tvmazeIdOf } from '../shared/meta/tvmaze.js';
 import { fileKey, resumePosition } from '../shared/watch.js';
 import { groupResults, bestScore } from './browse.js';
+import { SearchError, describeError } from './search.js';
 
 const MOVIES = [2000];
 const SERIES = [5000];
@@ -110,11 +111,13 @@ function mergeTorrents(...lists) {
 }
 
 export class Titles {
-  constructor({ browse, metadata, search, library }) {
+  /** @param {object} opts `retryMs`: how long an episode search that failed waits before it is asked again */
+  constructor({ browse, metadata, search, library, retryMs = 1500 }) {
     this.browse = browse;
     this.metadata = metadata;
     this.search = search;
     this.library = library;
+    this.retryMs = retryMs;
     /** Copies found by searching, by page key: `{ at, torrents }`. */
     this.copies = new Map();
   }
@@ -227,16 +230,53 @@ export class Titles {
   }
 
   /**
-   * The copy that plays one episode, or null: the file watched before (its data is on disk),
-   * else a known copy, else one found by searching the index for "Title S01E03".
+   * The index's answer to an episode search, asked again when it failed: an index that did not
+   * answer this once must not read as "no copy of this episode".
+   *
+   * `this.search.quick(query, { categories: SERIES })` resolves to `{ results, indexers }`,
+   * where each of `indexers` is `{ name, results, error }` (`error` null when that index
+   * answered), and rejects with a SearchError when no index answered at all. Waiting between
+   * two asks: `await new Promise((r) => setTimeout(r, this.retryMs))`.
+   *
+   * @returns {Promise<{response: object|null, failure: Error|null}>} the last answer (null if
+   *   none came) and the last thing that went wrong (null if the answer can be trusted)
+   */
+  async #askForEpisode(query) {
+    let response = null;
+    let failure = null;
+    // Twice at most: the indexes ask clients to go easy, and every viewer's page asks them.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, this.retryMs));
+      try {
+        response = await this.search.quick(query, { categories: SERIES });
+        failure = null;
+      } catch (err) {
+        failure = err;
+        continue;
+      }
+      // Something found, or every index answered: that is the answer. Nothing found while
+      // an index failed is asked once more (search.js did not keep it), then trusted.
+      if (response.results.length > 0 || !response.indexers || response.indexers.every((i) => i.error === null)) break;
+    }
+    return { response, failure };
+  }
+
+  /**
+   * The copy that plays one episode, or null when the index has none: the file watched before
+   * (its data is on disk), else a known copy, else one found by searching the index for
+   * "Title S01E03". Rejects (with a SearchError saying why) when the index could not be asked.
    */
   async episode(req, season, episode) {
     const watched = this.#episodeHistory(req, season, episode);
     if (watched) return watched;
     let choice = episodeChoice(this.#torrents(req), season, episode);
     if (!choice || choice.via === 'completePack') {
-      const fresh = await this.#searchEpisode(req, season, episode);
-      choice = episodeChoice([...fresh, ...this.#torrents(req)], season, episode);
+      try {
+        const fresh = await this.#searchEpisode(req, season, episode);
+        choice = episodeChoice([...fresh, ...this.#torrents(req)], season, episode) ?? choice;
+      } catch (error) {
+        if (!choice) throw error;
+      }
     }
     return choice ? this.#episodeSpec(choice.torrent, choice) : null;
   }
@@ -271,7 +311,8 @@ export class Titles {
   }
 
   async #searchEpisode(req, season, episode) {
-    const response = await this.search.quick(`${req.title} ${episodeTag(season, episode)}`, { categories: SERIES }).catch(() => null);
+    const { response, failure } = await this.#askForEpisode(`${req.title} ${episodeTag(season, episode)}`);
+    if (failure) throw failure instanceof SearchError ? failure : new SearchError(describeError(failure));
     if (!response) return [];
     const wanted = identityOf(req).key;
     const found = groupResults(response.results, 'tv', { perTitle: COPIES_PER_TITLE }).filter((g) => titleKey(g.title) === wanted);

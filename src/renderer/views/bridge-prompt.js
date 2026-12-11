@@ -5,8 +5,10 @@
 // where the app is.
 import { h } from '../lib/dom.js';
 
+import { APP_URL } from '../../shared/app-link.js';
+
 /** Where the apps are: the repository's latest release. */
-export const APP_URL = 'https://github.com/gary23w/torflix/releases/latest';
+export { APP_URL };
 /** Put off ("Not now"), the prompt stays away this long. */
 export const PROMPT_AGAIN_MS = 3 * 24 * 60 * 60 * 1000;
 const KEY = 'torflix.bridgePrompt';

@@ -8,12 +8,14 @@ import { Player } from '../src/renderer/views/player.js';
 
 test('volume input keeps its range element and writes through to the video', () => {
   const slider = {};
-  const player = { video: {}, volumeSlider: slider, muted: true, applyVolume: Player.prototype.applyVolume };
+  let reports = 0;
+  const player = { video: {}, volumeSlider: slider, muted: true, applyVolume: Player.prototype.applyVolume, report: () => reports++ };
   Player.prototype.setVolume.call(player, 0.35);
   assert.equal(player.volumeSlider, slider);
   assert.equal(slider.value, '0.35');
   assert.equal(player.video.volume, 0.35);
   assert.equal(player.video.muted, false);
+  assert.equal(reports, 1);
 });
 
 test('a stalled conversion stops requesting audio and reports failure once', () => {
@@ -40,20 +42,20 @@ test('the desktop resume prompt preserves its checkpoint until the chosen positi
     info: { streamId: 1 }, resume: { hidden: false }, pendingStart: null, positionReady: false,
     video: { currentTime: 0, readyState: 0, duration: 1000, play: async () => {} },
     seek: { el: { setAttribute() {} } }, renderControls() {},
-    api: { reportPlayback: async (_id, report) => { reported.push(report.positionSecs); } },
+    api: { reportPlayback: async (_id, report) => { reported.push(report); } },
   });
   player.report();
   player.resumeFrom(600);
   player.report();
-  assert.deepEqual(reported, []);
+  assert.ok(reported.every((report) => !('positionSecs' in report) && !('paused' in report)));
   player.video.readyState = 1;
   player.video.seeking = true;
   player.onMeta();
   player.report();
-  assert.deepEqual(reported, []);
+  assert.ok(reported.every((report) => !('positionSecs' in report)));
   player.video.seeking = false;
   player.report({ seek: true });
-  assert.deepEqual(reported, [600]);
+  assert.equal(reported.at(-1).positionSecs, 600);
 });
 
 test('an old stats request cannot initialise the next stream or trigger a copy switch', async () => {
