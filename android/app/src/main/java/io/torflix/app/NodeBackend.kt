@@ -36,7 +36,10 @@ object NodeBackend {
     private const val STOP_WAIT_MS = 4_000L
 
     /** Where the page and its commands are served, and the token every request must carry. */
-    data class Bridge(val port: Int, val token: String) {
+    data class Bridge(
+        val port: Int, val token: String, val volumeId: String, val downloadDirectory: File,
+        internal val storageToken: String,
+    ) {
         val origin get() = "http://127.0.0.1:$port"
     }
 
@@ -54,6 +57,7 @@ object NodeBackend {
     private val lastLines = ArrayDeque<String>()
     private var process: Process? = null
     private var processPid: Int? = null
+    private var sessionVolume: DownloadVolumes.Target? = null
     /** Held while sharing to TVs: without it Android drops the players' searches on Wi-Fi. */
     private var multicastLock: WifiManager.MulticastLock? = null
     private var starting = false
@@ -160,6 +164,7 @@ object NodeBackend {
         starting = false
         stopping = true
         startAfterStop = false
+        sessionVolume = null
         bridge = null
         process?.destroy()
         multicast(null, false)
@@ -173,7 +178,8 @@ object NodeBackend {
             }
             val root = unpack(app)
             val token = randomHex(16)
-            val downloads = File(app.getExternalFilesDir(null) ?: File(app.filesDir, "downloads"), "Torflix")
+            val storageToken = randomHex(16)
+            val downloads = DownloadVolumes.forLaunch(app, synchronized(this) { sessionVolume })
             // Report the PID before Node starts. exec keeps it the same for the engine,
             // including on Android versions where java.lang.Process has no pid() method.
             val builder = ProcessBuilder(
@@ -182,8 +188,10 @@ object NodeBackend {
             ).directory(root)
             builder.environment().apply {
                 put("TORFLIX_TOKEN", token)
+                put("TORFLIX_STORAGE_TOKEN", storageToken)
                 put("TORFLIX_DATA", File(app.filesDir, "data").path)
-                put("TORFLIX_DOWNLOADS", downloads.path)
+                put("TORFLIX_DOWNLOADS", downloads.directory.path)
+                put("TORFLIX_VOLUME_ID", downloads.id)
                 put("TORFLIX_STATIC", root.path)
                 put("UV_THREADPOOL_SIZE", "16")
                 put("HOME", app.filesDir.path)
@@ -198,6 +206,7 @@ object NodeBackend {
                 builder.start().also {
                     process = it
                     processPid = null
+                    sessionVolume = downloads
                     starting = false
                 }
             }
@@ -215,7 +224,7 @@ object NodeBackend {
                 }
                 if (line.startsWith(READY)) {
                     val port = JSONObject(line.removePrefix(READY)).getInt("port")
-                    val b = Bridge(port, token)
+                    val b = Bridge(port, token, downloads.id, downloads.directory, storageToken)
                     synchronized(this) {
                         if (generation != run || process !== p) return@read
                         bridge = b

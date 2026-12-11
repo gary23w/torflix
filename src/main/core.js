@@ -38,14 +38,16 @@ import { JsonStore } from './store.js';
  * @param {object} opts
  * @param {string} opts.dataDir settings, library, resume data and lookup caches
  * @param {string} opts.defaultDownloadDir used when none is chosen in Settings
+ * @param {string} [opts.resumeDir] a separate resume directory for the active Android volume
  * @param {(name: string, payload: any) => void} opts.send delivers an event to the window
  * @param {string} opts.version Torflix's version, for the User-Agent metadata sources see
  * @param {string} opts.platform 'desktop' or 'android-tv', the same
  * @param {object} [opts.share] for sharing to TVs (share.js): `deviceName`, `iconPath`, `onMulticast`
  * @param {boolean} [opts.storeEdition] a store's package (Microsoft Store, Google Play): the
  *   settings in STORE_LOCKS stay fixed, and the bridge waits to be switched on
+ * @param {string} [opts.resumeDir] resume data for the selected download volume
  */
-export async function createCore({ dataDir, defaultDownloadDir, send, version = '0', platform = null, share: shareOpts = {}, storeEdition = false }) {
+export async function createCore({ dataDir, defaultDownloadDir, send, version = '0', platform = null, share: shareOpts = {}, storeEdition = false, resumeDir = path.join(dataDir, 'resume') }) {
   // On a computer Torflix keeps sharing what was watched (until the ratio in Settings):
   // Torflix in a browser tab can get a film only from a computer that still has it. It is
   // switched on once, with a notice where it was off (settings.js). The TV and the Pi, which
@@ -64,12 +66,14 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
     smallBridge: onTv,
     locks: storeEdition ? STORE_LOCKS : {},
   });
+  // Android's native volume picker establishes the app-specific destination.
+  if (onTv) settings.activeDownloadDir = defaultDownloadDir;
   const downloadDir = settings.activeDownloadDir;
   await fsp.mkdir(downloadDir, { recursive: true }).catch(() => {});
 
   const library = new Library(dataDir);
   // Saved metadata and piece maps: adding a torrent again needs no peer and no rehash.
-  const resume = new ResumeStore(path.join(dataDir, 'resume'));
+  const resume = new ResumeStore(resumeDir);
   resume.prune().catch(() => {});
   // On a computer the engine also meets peers over WebRTC, through WebSocket trackers: that is
   // how Torflix in a browser tab (src/web), which can reach no ordinary peer, gets what this

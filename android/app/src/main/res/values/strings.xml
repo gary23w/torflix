@@ -30,6 +30,8 @@
     <string name="update_conflict">The new version is signed with a different key than the Torflix on this TV, so it cannot replace it.</string>
     <string name="update_incompatible">The new version does not run on this TV.</string>
     <string name="update_storage">This TV does not have enough free space for the new version.</string>
+    <string name="storage_internal">Device storage</string>
+    <string name="storage_app">Private app storage</string>
     <string name="update_install_failed">The new version could not be installed. Torflix will try again the next time it starts.</string>
     <string name="update_done">Torflix is updated to version %1$s.</string>
     <string name="update_whats_new">What’s new in Torflix %1$s</string>
