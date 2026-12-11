@@ -243,7 +243,8 @@ export class SearchService {
     this.settings = settings;
     this.userAgent = torflixUserAgent(version, platform);
     // The web app's metadata proxy serves its two existing indexes.
-    this.sources = platform === 'web' ? sources.filter(({ option }) => !option) : sources;
+    this.browser = platform === 'web';
+    this.sources = this.browser ? sources.filter(({ option }) => !option) : sources;
     this.fetchImpl = fetchImpl;
     this.current = null;
     /** @type {Map<string, {at:number, search:Search}>} */
@@ -395,7 +396,7 @@ export class SearchService {
     );
     if (search.done) return;
     const answered = search.indexers.some((i) => i.error === null);
-    search.finish((answered && errors.length === 0) || search.found.size > 0 ? null : errors[0] ?? 'No index answered.');
+    search.finish(answered || search.found.size > 0 ? null : errors[0] ?? 'No index answered.');
   }
 }
 
