@@ -648,20 +648,22 @@ export class Engine extends EventEmitter {
   /** Stops every torrent (quit). Waits for the client, since exiting while it lives crashes. */
   async destroy() {
     this.stopping = true;
-    if (!this.client || this.client.destroyed) return;
+    if (!this.client) return true;
+    if (this.client.destroyed) return false;
     const t0 = Date.now();
     const count = this.client.torrents.length;
     // The piece maps first, so next time nothing on disk is hashed again.
-    await this.resume?.flush(this.client.torrents);
-    await new Promise((resolve) => {
-      const timer = setTimeout(resolve, 10_000);
-      this.client.destroy(() => {
+    const saved = await this.resume?.flush(this.client.torrents);
+    const closed = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), 10_000);
+      this.client.destroy((err) => {
         clearTimeout(timer);
-        resolve();
+        resolve(!err);
       });
     });
     if (this.debug) console.log(`[engine] destroyed ${count} torrents in ${Date.now() - t0} ms`);
     this.client = null;
+    return closed && saved !== false;
   }
 }
 

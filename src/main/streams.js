@@ -290,7 +290,7 @@ export class Streams {
     const seekedDuringPlayback = seek && s.hasWatched === true;
     if (watchedSecs > 0) s.hasWatched = true;
     s.revision += 1;
-    this.library.progress(s.infoHash, s.fileIndex, { positionSecs: s.positionSecs, durationSecs: s.durationSecs, ended: finishedNow, seek, revision: s.revision, watchedSecs, seekedDuringPlayback });
+    return this.library.progress(s.infoHash, s.fileIndex, { positionSecs: s.positionSecs, durationSecs: s.durationSecs, ended: finishedNow, seek, revision: s.revision, watchedSecs, seekedDuringPlayback });
   }
 
   /**

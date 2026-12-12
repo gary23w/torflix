@@ -179,6 +179,32 @@ test('resume data: metadata once, the piece map, forgetting, pruning', async () 
   }
 });
 
+test('an unclean Android restart rechecks pieces while a clean restart keeps the saved map', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-resume-retry-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const first = new ResumeStore(dir);
+  const infoHash = 'a'.repeat(40);
+  const torrent = { infoHash, torrentFile: Buffer.from('metadata'), pieces: [null], bitfield: { buffer: Buffer.from([0x80]) } };
+  await first.beginAndroidSession();
+  await first.saveMetadata(torrent);
+  await first.saveBitfield(torrent);
+
+  // The first child exited without finishing its session.
+  const stamped = path.join(dir, infoHash + '.verified');
+  fs.writeFileSync(stamped, Buffer.alloc(33, 1));
+  const restarted = new ResumeStore(dir);
+  await restarted.beginAndroidSession();
+  assert.equal(fs.existsSync(stamped), false);
+  assert.deepEqual(restarted.load(infoHash), { torrentFile: torrent.torrentFile, bitfield: null });
+  await restarted.saveBitfield(torrent);
+  await restarted.endAndroidSession();
+
+  const clean = new ResumeStore(dir);
+  await clean.beginAndroidSession();
+  assert.deepEqual(clean.load(infoHash), { torrentFile: torrent.torrentFile, bitfield: torrent.bitfield.buffer });
+  await clean.endAndroidSession();
+});
+
 /** Streams over a fake engine whose adds resolve when the test says so. */
 function fakeStreams({ path = 'Film.mkv' } = {}) {
   const pending = new Map();
