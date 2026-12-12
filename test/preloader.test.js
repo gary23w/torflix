@@ -25,7 +25,7 @@ function rig(library) {
       removed.push({ infoHash: entry.infoHash, destroyStore });
     },
   };
-  const settings = { settings: { playback: { warmUp: true }, search: { preloadTopResult: false } } };
+  const settings = { settings: { playback: { prebufferTitles: true }, search: { preloadTopResult: false } } };
   return { preloader: new Preloader({ engine, settings, library }), removed };
 }
 
@@ -47,4 +47,58 @@ test('leaving a title page keeps the data of a film played before, and deletes a
     { infoHash: WATCHED, destroyStore: false },
     { infoHash: NEW, destroyStore: true },
   ]);
+});
+
+test('switching a preview within a pack warms the chosen episode and leaves missing episodes unselected', async (t) => {
+  const { preloader } = rig(null);
+  t.after(() => preloader.destroy());
+  preloader.engine.files = () => [1, 2].map((n) => ({ index: n, path: `Season 1/Episode ${n}.mp4`, kind: 'video', length: LENGTH }));
+  const warm = (episode) => preloader.preload({ link: 'fixture', infoHash: NEW, reason: 'title', pick: { season: 1, episode } });
+  assert.equal((await warm(1)).fileIndex, 1);
+  assert.equal((await warm(2)).fileIndex, 2);
+  const missing = await warm(3);
+  assert.equal(missing.phase, 'failed');
+  assert.equal(missing.fileIndex, null);
+});
+
+test('a preview waits for its playback ranges even when other pieces are already downloaded', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { preloader } = rig(null);
+  t.after(() => preloader.destroy());
+  const pieceLength = 1024 * 1024;
+  const have = new Set(Array.from({ length: 25 }, (_, i) => i + 13));
+  const torrent = { pieceLength, pieces: { length: 80 }, bitfield: { get: (i) => have.has(i) } };
+  preloader.engine.file = () => ({ offset: 0, length: 80 * pieceLength, downloaded: have.size * pieceLength, _torrent: torrent });
+  await preloader.preload({ link: 'fixture', infoHash: NEW, reason: 'title', positionSecs: 50, durationSecs: 80 });
+  t.mock.timers.tick(1000);
+  assert.equal(preloader.status().phase, 'buffering');
+  assert.equal(preloader.status().bufferedBytes, 0);
+
+  for (let i = 0; i < 12; i++) have.add(i);
+  have.add(78).add(79);
+  t.mock.timers.tick(1000);
+  assert.equal(preloader.status().phase, 'buffering');
+  assert.equal(preloader.status().bufferedBytes, 14 * pieceLength);
+
+  // Seek coverage includes one byte in the final piece at the requested inclusive end.
+  for (let i = 48; i <= 58; i++) have.add(i);
+  t.mock.timers.tick(1000);
+  assert.equal(preloader.status().phase, 'ready');
+  assert.equal(preloader.status().progress, 1);
+});
+
+test('a short preview selects the missing end without counting its overlap with the start', async (t) => {
+  const { preloader } = rig(null);
+  t.after(() => preloader.destroy());
+  const selected = [];
+  const pieceLength = 1024 * 1024;
+  const torrent = {
+    ready: true, pieceLength, pieces: { length: 13 }, bitfield: { get: () => false },
+    _selections: { _items: selected, insert: (selection) => selected.push(selection), sort() {} },
+    critical() {},
+  };
+  preloader.engine.file = () => ({ offset: 0, length: 13 * pieceLength, _torrent: torrent });
+  const status = await preloader.preload({ link: 'fixture', infoHash: NEW, reason: 'title' });
+  assert.deepEqual(selected.map(({ from, to }) => [from, to]), [[0, 11], [12, 12]]);
+  assert.equal(status.targetBytes, 13 * pieceLength);
 });

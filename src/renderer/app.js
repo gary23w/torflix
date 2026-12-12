@@ -14,7 +14,7 @@ import { otherCopies, MAX_SWITCHES, NO_DATA_MS } from '../shared/copies.js';
 import { Rail } from './views/rail.js';
 import { BrowseView } from './views/browse.js';
 import { TitleView } from './views/title.js';
-import { parseRelease, titleKey } from '../shared/release.js';
+import { parseRelease, seriesKey, titleKey } from '../shared/release.js';
 import { SearchView } from './views/search.js';
 import { OpenView } from './views/open.js';
 import { LibraryView } from './views/library.js';
@@ -185,7 +185,8 @@ const titleSeeds = new Map();
 function openTitle(t, from) {
   titleSeeds.set(t.key, t);
   const origin = from === 'title' ? (nav.current.from ?? 'browse') : from;
-  nav.go({ view: 'title', key: t.key, kind: t.kind === 'tv' ? 'tv' : 'movie', title: t.title, year: t.year ?? null, qid: t.qid ?? null, from: origin });
+  nav.go({ view: 'title', key: t.key, kind: t.kind === 'tv' ? 'tv' : 'movie', title: t.title,
+    year: t.year ?? null, season: t.season ?? null, qid: t.qid ?? null, from: origin });
 }
 
 /** A search result read as a title, to open its page. */
@@ -193,9 +194,9 @@ function titleOfResult(r) {
   const parsed = parseRelease(r.title);
   if (!parsed || !titleKey(parsed.title)) return null;
   const kind = parsed.kind === 'tv' || /tv|series|episode/i.test(String(r.category ?? '')) ? 'tv' : 'movie';
-  const key = kind === 'tv' ? `tv:${titleKey(parsed.title)}` : `movie:${titleKey(parsed.title)}:${parsed.year ?? ''}`;
+  const key = kind === 'tv' ? seriesKey(parsed.title, parsed.year) : `movie:${titleKey(parsed.title)}:${parsed.year ?? ''}`;
   const torrent = { ...r, season: parsed.season, episode: parsed.episode };
-  return { key, kind, title: parsed.title, year: parsed.year, seeders: null, torrents: [torrent], best: torrent, meta: null };
+  return { key, kind, title: parsed.title, year: parsed.year, season: parsed.season, seeders: null, torrents: [torrent], best: torrent, meta: null };
 }
 
 const searchView = new SearchView(views.search, {
@@ -267,7 +268,6 @@ const player = new Player(stage, {
   onEnded: () => onEnded(),
   onNext: () => playNext(),
   onPrev: () => playPrevious(),
-  onToggleQueue: () => {},
   onTop: (bar) => {
     if (!settings().community?.service) return;
     bar.append(h('button.btn.secondary.small.discussion-toggle', { type: 'button', title: 'Reviews and comments from Torflix Social', onclick: () => toggleDiscussion() }, 'Discussion'));
@@ -516,7 +516,7 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
       await saveQueue(Q.setCurrent(queue, item.id));
       queuePanel.renderList();
       replace(stage, player.el);
-      if (native) player.resumeNative();
+      if (native) player.resumeNative(seq);
       return;
     }
     // The file is known now: remember it so the item always plays the same file.
@@ -536,7 +536,7 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
     showPlayerDiscussion();
     // The video first; the queue is saved meanwhile.
     replace(stage, player.el);
-    player.load(info);
+    player.load(info, seq);
     saveQueue(patched);
     queuePanel.renderList();
     updateRail();

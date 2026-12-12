@@ -7,10 +7,12 @@
 // opening a folder or a link, and the version come in as `platform`.
 
 import { Buffer } from 'node:buffer';
-import { fileKind, isImage } from '../shared/files.js';
+import { fileKind, isImage, MAX_TORRENT_LINK_LENGTH } from '../shared/files.js';
+import { episodeDetails } from '../shared/episodes.js';
+import { hasSeasonYear, tvmazeIdOf } from '../shared/meta/tvmaze.js';
 import { EngineError } from './engine.js';
+import { checkFolder } from './settings.js';
 
-const MAX_LINK = 16 * 1024;
 const MAX_TORRENT_FILE = 10 * 1024 * 1024;
 const MAX_IMAGE_PREVIEW = 5 * 1024 * 1024;
 const MAX_TEXT_PREVIEW = 64 * 1024;
@@ -53,14 +55,14 @@ export async function invokeCommand(commands, name, args) {
  * @param {(url: string) => Promise<void>} platform.openExternal opens an http(s) link
  */
 export function createCommands(ctx, platform) {
-  const { engine, streams, search, preloader, prefetch, library, downloads, settings, cache, downloadDir, browse, titles, metadata } = ctx;
+  const { engine, streams, search, preloader, prefetch, library, downloads, settings, cache, downloadDir, browse, titles, metadata, offline } = ctx;
   const commands = {};
   const handle = (name, fn) => {
     commands[name] = fn;
   };
 
   const requireLink = (link) => {
-    if (typeof link !== 'string' || link.length === 0 || link.length > MAX_LINK) throw fail('invalidLink', 'Enter a magnet link or a link to a .torrent file.');
+    if (typeof link !== 'string' || link.length === 0 || link.length > MAX_TORRENT_LINK_LENGTH) throw fail('invalidLink', 'Enter a magnet link or a link to a .torrent file.');
     return link.trim();
   };
   const requireBytes = (bytes, max, what) => {
@@ -79,7 +81,13 @@ export function createCommands(ctx, platform) {
     const title = typeof req?.title === 'string' ? req.title.trim().slice(0, 300) : '';
     if (!key || !title) throw fail('invalid', 'Bad title.');
     const year = Number.isInteger(req.year) && req.year >= 1870 && req.year <= 2100 ? req.year : null;
-    return { key, kind: req.kind === 'tv' ? 'tv' : 'movie', title, year };
+    const kind = req.kind === 'tv' ? 'tv' : 'movie';
+    const tvmazeId = kind === 'tv' ? tvmazeIdOf(req) : null;
+    const season = kind === 'tv' && hasSeasonYear({ year, season: req.season }) ? req.season : null;
+    const resumeFile = typeof req.resumeFile === 'string' && /^[a-f0-9]{40}:\d{1,8}$/.test(req.resumeFile) ? req.resumeFile : null;
+    const resumeEpisode = kind === 'tv' ? optionalPick(req.resumeEpisode) : null;
+    return { key, kind, title, year, ...(resumeFile && { resumeFile }), ...(resumeEpisode && { resumeEpisode }),
+      ...(tvmazeId ? { tvmazeId } : {}), ...(season ? { season } : {}) };
   };
   /** An episode to pick in a season pack: `{ season, episode }`, or null. */
   const optionalPick = (pick) => (pick && isInt(pick.season) && isInt(pick.episode) && pick.season < 200 && pick.episode < 5000 ? { season: pick.season, episode: pick.episode } : null);
@@ -144,7 +152,12 @@ export function createCommands(ctx, platform) {
     const preloading = preloader.status()?.infoHash ?? null;
     if (preloading && infoHash && preloading !== infoHash) preloader.cancel().catch(() => {});
     if (infoHash) preloader.claim(infoHash);
-    const info = await streams.start({ source, bytes, fileIndex, infoHash, pick, positionSecs });
+    const offlineOnly = req.offlineOnly === true;
+    if (offlineOnly && !offline?.items.some((item) => item.infoHash === infoHash && item.fileIndex === fileIndex && !offline.isExpired(item))) {
+      throw fail('notDownloaded', 'This file is no longer in Downloads.');
+    }
+    const episode = episodeDetails(req.episode);
+    const info = await streams.start({ source, bytes, fileIndex, infoHash, pick, episode, positionSecs, offlineOnly });
     if (preloader.status()?.infoHash && preloader.status().infoHash !== info.infoHash) preloader.cancel().catch(() => {});
     preloader.claim(info.infoHash);
     return info;
@@ -157,17 +170,23 @@ export function createCommands(ctx, platform) {
     if (!isInt(id)) throw fail('invalid', 'Bad stream id.');
     return streams.stats(id);
   });
-  handle('reportPlayback', (id, report) => {
+  handle('reportPlayback', async (id, report) => {
     if (!isInt(id) || !report || typeof report !== 'object') return false;
-    streams.report(id, {
+    const saved = await streams.report(id, {
       positionSecs: Number(report.positionSecs),
       durationSecs: Number(report.durationSecs),
       ended: report.ended === true,
+      paused: report.paused,
+      playing: report.playing,
+      sampledAtMs: report.sampledAtMs,
+      playbackRate: report.playbackRate,
+      hasAudioTracks: report.hasAudioTracks,
+      volume: report.volume,
       seek: report.seek === true,
       firstFrameMs: typeof report.firstFrameMs === 'number' ? report.firstFrameMs : undefined,
       lastSeekMs: typeof report.lastSeekMs === 'number' ? report.lastSeekMs : undefined,
     });
-    return true;
+    return saved !== false;
   });
   handle('streamSubtitles', (id) => {
     if (!isInt(id)) throw fail('invalid', 'Bad stream id.');
@@ -176,6 +195,10 @@ export function createCommands(ctx, platform) {
   handle('loadSubtitles', (id, fileIndex) => {
     if (!isInt(id) || !isInt(fileIndex)) throw fail('invalid', 'Bad request.');
     return streams.loadSubtitles(id, fileIndex);
+  });
+  handle('loadSubtitleTrack', (id, trackIndex) => {
+    if (!isInt(id) || !isInt(trackIndex)) throw fail('invalid', 'Bad request.');
+    return streams.loadSubtitleTrack(id, trackIndex);
   });
   handle('parseSubtitles', (bytes, name) => {
     const b = requireBytes(bytes, 5 * 1024 * 1024, 'subtitle file');
@@ -199,7 +222,7 @@ export function createCommands(ctx, platform) {
     if (!Array.isArray(list)) throw fail('invalid', 'Bad request.');
     const clean = list
       .slice(0, 20)
-      .filter((r) => r && typeof r.key === 'string' && r.key.length <= 4096 && typeof r.link === 'string' && r.link.length <= MAX_LINK)
+      .filter((r) => r && typeof r.key === 'string' && r.key.length <= 4096 && typeof r.link === 'string' && r.link.length <= MAX_TORRENT_LINK_LENGTH)
       .map((r) => ({ key: r.key, link: r.link, infoHash: isHash(r.infoHash) ? r.infoHash.toLowerCase() : null }));
     // Off by default: it joins the swarms of the results on screen.
     if (!settings.settings.search.prefetchResults) return prefetch.snapshot(clean.map((r) => r.key));
@@ -223,7 +246,7 @@ export function createCommands(ctx, platform) {
     if (!isInt(season) || !isInt(episode) || season >= 200 || episode >= 5000) throw fail('invalid', 'Bad episode.');
     return titles.episode(requireTitle(req), season, episode);
   });
-  // Getting a title page's copy ready to play: on by default (Settings → Playback).
+  // Optional title preview, enabled in Playback settings.
   handle('warmUpTitle', (req) => {
     if (!req || typeof req !== 'object') return null;
     const owner = requireTitle(req.title).key;
@@ -266,19 +289,53 @@ export function createCommands(ctx, platform) {
 
   // ----- library and queue -----
   handle('libraryItems', () => library.list());
-  handle('libraryRemove', (infoHash, fileIndex) => {
+  handle('libraryRemove', async (infoHash, fileIndex) => {
     if (!isHash(infoHash) || !isInt(fileIndex)) throw fail('invalid', 'Bad request.');
-    library.remove(infoHash.toLowerCase(), fileIndex);
+    await library.remove(infoHash.toLowerCase(), fileIndex);
     return true;
   });
-  handle('libraryClear', () => {
-    library.clear();
+  handle('libraryClear', async () => {
+    await library.clear();
     return true;
   });
   handle('loadQueue', () => library.loadQueue());
   handle('saveQueue', (q) => library.saveQueue(q));
-  handle('queueDownloads', () => downloads.current());
+  handle('queueDownloads', (options) => {
+    const snapshot = downloads.current();
+    return options?.includeItems === false ? { link: snapshot.link } : snapshot;
+  });
   handle('queueReadiness', (ids) => downloads.readiness(Array.isArray(ids) ? ids.filter((i) => typeof i === 'string') : []));
+
+  if (offline) {
+    handle('downloadOffline', async (req) => {
+      if (!req || typeof req !== 'object') throw fail('invalid', 'Bad download request.');
+      const retention = settings.settings.storage.offlineRetention;
+      if (req.seasonRequest) {
+        const { series: raw, season, episodes } = req.seasonRequest;
+        const series = requireTitle(raw);
+        if (series.kind !== 'tv' || !optionalPick({ season, episode: 0 }) ||
+            !Array.isArray(episodes) || !episodes.length || episodes.length > 5000 ||
+            episodes.some((ep) => !optionalPick({ season, episode: ep?.number })) ||
+            new Set(episodes.map((ep) => ep.number)).size !== episodes.length) throw fail('invalid', 'Invalid season download.');
+        const { torrents } = await titles.findCopies(series, { season }).catch(() => titles.page(series));
+        const copies = torrents.filter((t) => t.episode === null && (t.season === season || t.season === null) && t.link)
+          .sort((a, b) => Number(b.season === season) - Number(a.season === season))
+          .slice(0, 3).map((t) => ({ source: t.link, infoHash: t.infoHash ?? null }));
+        return offline.addSeason({ series: series.title, seriesKey: series.key, year: series.year, tvmazeId: series.tvmazeId, season, copies, retention,
+          episodes: episodes.map((ep) => ({ number: ep.number, name: typeof ep.name === 'string' ? ep.name.slice(0, 1024) : '' })),
+          resolveEpisode: (number) => titles.episodeDownloadCopies(series, season, number) });
+      }
+      const source = requireLink(req.source);
+      const infoHash = isHash(req.infoHash) ? req.infoHash.toLowerCase() : null;
+      const fileIndex = isInt(req.fileIndex) ? req.fileIndex : null;
+      const pick = fileIndex === null ? optionalPick(req.pick) : null;
+      const title = typeof req.title === 'string' ? req.title.trim().slice(0, 1024) : '';
+      const episode = episodeDetails(req.episode);
+      return offline.add({ source, infoHash, fileIndex, pick, title, episode, individualEpisode: Boolean(episode && !pick), retention });
+    });
+    handle('offlineItems', () => downloads.offlineItems());
+    handle('removeOffline', (id) => offline.remove(id));
+  }
 
   // ----- settings and storage -----
   handle('getSettings', () => settings.view());
@@ -286,11 +343,15 @@ export function createCommands(ctx, platform) {
     if (!patch || typeof patch !== 'object') throw fail('invalid', 'Bad settings.');
     return settings.update(patch);
   });
-  handle('chooseDownloadDir', () => platform.chooseFolder({ title: 'Choose the download folder', create: true }));
+  handle('chooseDownloadDir', async () => {
+    const folder = await platform.chooseFolder({ title: 'Choose the download folder', create: true });
+    if (folder) await ctx.verifyDownloadFolder(folder);
+    return folder;
+  });
   handle('cacheUsage', () => cache.usage());
   handle('shareStatus', () => ctx.share.status());
   handle('clearCache', () => cache.clear());
-  handle('openDownloadDir', () => platform.openPath(downloadDir));
+  handle('openDownloadDir', (which) => platform.openPath(which === 'cache' ? cache.downloadDir : downloadDir));
   handle('openLink', async (url) => {
     if (typeof url !== 'string' || !/^https?:\/\/[^\s]+$/i.test(url) || url.length > 4096) throw fail('invalid', 'Only http(s) links can be opened.');
     await platform.openExternal(url);

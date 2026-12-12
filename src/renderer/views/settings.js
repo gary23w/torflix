@@ -152,11 +152,11 @@ export class SettingsView {
           toggle('playback.resumePosition', 'Resume where you left off', 'Reopening an unfinished video offers to continue from its last position.', s.playback.resumePosition, (v) => this.update({ playback: { resumePosition: v } })),
           toggle('playback.subtitlesByDefault', 'Subtitles on by default', 'Turn on subtitles in your language when a video has them.', s.playback.subtitlesByDefault, (v) => this.update({ playback: { subtitlesByDefault: v } })),
           toggle(
-            'playback.warmUp',
-            'Get ready to play when a title opens',
-            'A title page joins its first choice’s swarm and fetches its first few MB, so Play starts in about a second. Nothing is uploaded until it plays, and it is deleted if it does not.',
-            s.playback.warmUp,
-            (v) => this.update({ playback: { warmUp: v } }),
+            'playback.prebufferTitles',
+            'Buffer a preview when opening a title',
+            'Fetch the start of the first available copy when its title opens.',
+            s.playback.prebufferTitles,
+            (v) => this.update({ playback: { prebufferTitles: v } }),
           ),
           toggle('playback.switchDeadCopies', 'Switch to another copy when one sends nothing', 'If a torrent sends no data within 20 seconds of Play, the next copy of the same film or episode plays instead. A toast offers to go back.', s.playback.switchDeadCopies, (v) => this.update({ playback: { switchDeadCopies: v } })),
         ),
@@ -218,7 +218,6 @@ export class SettingsView {
           'Bandwidth and seeding',
           number('bandwidth.downloadLimitKib', 'Download limit', 'For every torrent together; 0 means unlimited.', s.bandwidth.downloadLimitKib, { min: 0, max: 1048576, unit: 'KiB/s', onchange: (v) => this.update({ bandwidth: { downloadLimitKib: v } }) }),
           number('bandwidth.uploadLimitKib', 'Upload limit', 'For every torrent together; 0 means unlimited.', s.bandwidth.uploadLimitKib, { min: 0, max: 1048576, unit: 'KiB/s', onchange: (v) => this.update({ bandwidth: { uploadLimitKib: v } }) }),
-          toggle('bandwidth.backgroundDownloads', 'Download the whole video', 'Off: only what the player needs next downloads. On: the rest of the video playing downloads too, so skipping ahead is instant, using your connection meanwhile.', s.bandwidth.backgroundDownloads, (v) => this.update({ bandwidth: { backgroundDownloads: v } })),
           number('bandwidth.peerLimit', 'Peers', 'Most connected peers at once.', s.bandwidth.peerLimit, { min: 5, max: 500, onchange: (v) => this.update({ bandwidth: { peerLimit: v } }) }),
           toggle('bandwidth.seedAfterWatching', 'Keep sharing after watching', 'Off: a torrent stops uploading as soon as nothing is playing it. On: keep uploading to other peers after watching, until the targets below.', s.bandwidth.seedAfterWatching, (v) => this.update({ bandwidth: { seedAfterWatching: v } })),
           number('bandwidth.seedRatioTarget', 'Stop at ratio', 'Uploaded ÷ downloaded; 0 keeps sharing while Torflix runs.', s.bandwidth.seedRatioTarget, { min: 0, max: 100, step: 0.5, onchange: (v) => this.update({ bandwidth: { seedRatioTarget: v } }) }),
@@ -226,7 +225,14 @@ export class SettingsView {
         ),
         section(
           'Search',
-          h('p.help', { style: { margin: '0 0 0.5rem', color: 'var(--text-muted)', fontSize: '0.85rem' } }, 'Searches go from this device straight to the torrent indexes Knaben (api.knaben.org) and The Pirate Bay (apibay.org), which see your search terms and IP address. Pasting a magnet link needs nothing but the swarm.'),
+          h('p.help', { style: { margin: '0 0 0.5rem', color: 'var(--text-muted)', fontSize: '0.85rem' } }, this.api.platform === 'web'
+            ? 'The metadata service passes search terms to Knaben and The Pirate Bay.'
+            : 'Searches go from this device straight to Knaben (api.knaben.org), The Pirate Bay (apibay.org) and any other enabled indexes, which see your search terms and IP address. Pasting a magnet link needs nothing but the swarm.'),
+          this.api.platform !== 'web' ? [
+            toggle('search.theRarBg', 'Search The RarBg', 'Include results from therarbg.com.', s.search.theRarBg, (v) => this.update({ search: { theRarBg: v } })),
+            toggle('search.kickassTorrents', 'Search KickassTorrents', 'Include results from kickasstorrents.xyz.', s.search.kickassTorrents, (v) => this.update({ search: { kickassTorrents: v } })),
+            toggle('search.knaben1337x', 'Search 1337x via Knaben', 'Include magnet links from the 1337x feed on rss.knaben.org.', s.search.knaben1337x, (v) => this.update({ search: { knaben1337x: v } })),
+          ] : null,
           toggle('search.hideAdult', 'Hide adult categories', this.view.lockedFields?.includes('search.hideAdult') ? 'Adult categories stay hidden in this edition.' : null, s.search.hideAdult, (v) => this.update({ search: { hideAdult: v } })),
           toggle('search.preloadTopResult', 'Preload the best pick', 'Fetch the start of the best search result, and of the title opened on Browse, so Play starts at once. Uses your connection for videos you may not watch; never uploaded, deleted if unused.', s.search.preloadTopResult, (v) => this.update({ search: { preloadTopResult: v } })),
           toggle('search.prefetchResults', 'Fetch details and pictures from results', 'Joins the swarms of the results on screen for their file lists and a picture from inside each torrent. Posters from TVmaze and Wikipedia show either way.', s.search.prefetchResults, (v) => this.update({ search: { prefetchResults: v } })),

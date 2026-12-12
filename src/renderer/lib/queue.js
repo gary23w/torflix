@@ -168,3 +168,7 @@ export function optimize(queue, readiness, keepCourseOrder) {
   if (items.every((it, i) => it.id === queue.items[i]?.id)) return null;
   return { ...queue, items };
 }
+
+export function torrentSpec(tor) {
+  return { source: tor.link, infoHash: tor.infoHash ?? null, fileIndex: null, title: tor.title, torrentName: tor.title, sizeBytes: tor.sizeBytes ?? null };
+}
