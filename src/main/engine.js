@@ -386,7 +386,7 @@ export class Engine extends EventEmitter {
       return null;
     }
     this.storage?.checkFiles(parsed.files ?? []);
-    const imported = await this.storage?.importFlatCache(hash, storage, parsed, saved.bitfield);
+    const imported = await this.storage?.importFlatCache(hash, storage, parsed);
     if (imported) this.cacheRevision++;
     const unchanged = !imported && saved.fingerprint &&
       saved.fingerprint === await this.storage?.fingerprint(storage, parsed.files ?? []);

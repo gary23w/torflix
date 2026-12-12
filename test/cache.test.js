@@ -144,11 +144,15 @@ test('the first cache scan moves legacy downloads into the size limit and Clear 
   const resume = new ResumeStore(path.join(dataDir, 'resume'));
   const old = Buffer.alloc(MiB, 42);
   const hashes = new Set();
-  for (const [name, actual] of [['Film.mkv', old], ['Different contents.mkv', Buffer.alloc(MiB, 84)]]) {
+  const changed = Buffer.from(old);
+  changed[MiB / 2] = 0;
+  for (const [name, actual] of [['Film.mkv', old], ['Different contents.mkv', Buffer.alloc(MiB, 84)],
+    ['Edited.mkv', changed], ['Partial.mkv', old.subarray(0, MiB / 4)]]) {
     const source = path.join(selected, name);
     fs.writeFileSync(source, actual);
     const torrentFile = Buffer.from(toTorrentFile({
-      info: { name, length: old.length, 'piece length': MiB, private: 1, pieces: createHash('sha1').update(old).digest() },
+      info: { name, length: old.length, 'piece length': MiB / 4, private: 1,
+        pieces: Buffer.concat(Array(4).fill(createHash('sha1').update(old.subarray(0, MiB / 4)).digest())) },
     }));
     const { infoHash } = await parseTorrent(torrentFile);
     hashes.add(infoHash);
@@ -166,6 +170,8 @@ test('the first cache scan moves legacy downloads into the size limit and Clear 
   assert.equal(usage.bytes, diskBytes(fs.statSync(path.join(engine.storagePath(hash), 'Film.mkv'))));
   assert.equal(fs.existsSync(path.join(selected, 'Film.mkv')), false);
   assert.equal((await cache.clear()).removedDownloads, 1);
+  assert.deepEqual(fs.readFileSync(path.join(selected, 'Edited.mkv')), changed);
+  assert.deepEqual(fs.readFileSync(path.join(selected, 'Partial.mkv')), old.subarray(0, MiB / 4));
   assert.deepEqual(fs.readFileSync(path.join(selected, 'Different contents.mkv')), Buffer.alloc(MiB, 84));
 });
 
@@ -200,4 +206,28 @@ test('shared startup registers the cache, records legacy hashes and clears only 
   assert.equal((await reopened.cache.clear()).removedDownloads, 1);
   assert.equal(fs.existsSync(film), false);
   assert.equal(fs.readFileSync(personal, 'utf8'), 'personal');
+});
+
+test('an interrupted cache registration can be retried without overwriting a concurrent winner', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-registration-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const data = path.join(root, 'profile');
+  const registry = path.join(data, 'cache-roots');
+  const write = fs.promises.writeFile;
+  const fail = t.mock.method(fs.promises, 'writeFile', async (file, value, options) => {
+    if (path.dirname(file) !== registry) return write(file, value, options);
+    await write(file, value.slice(0, 6), options);
+    throw Object.assign(new Error('Disk full'), { code: 'ENOSPC' });
+  });
+  await assert.rejects(managedCacheDir(data, root), { code: 'ENOSPC' });
+  fail.mock.restore();
+  assert.deepEqual(fs.readdirSync(registry), []);
+  const [a, b] = await Promise.all([managedCacheDir(data, root), managedCacheDir(data, root)]);
+  assert.equal(a, b);
+  const [record] = fs.readdirSync(registry);
+  fs.writeFileSync(path.join(registry, record), 'broken');
+  await assert.rejects(managedCacheDir(data, root), /Invalid Torflix/);
+  const replacement = await managedCacheDir(data, root, { replaceMissing: true });
+  assert.notEqual(replacement, a);
+  assert.equal(await managedCacheDir(data, root), replacement);
 });

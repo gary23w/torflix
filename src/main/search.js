@@ -33,13 +33,6 @@ function delay(ms, signal) {
 /** A search that failed as a whole: its message is already what the window shows. */
 export class SearchError extends Error {}
 
-/**
- * Whether a finished search is kept for the next ten minutes: one that found something, or
- * one every index answered. Nothing found while an index failed is not "nothing there": the
- * next ask goes to the indexes again.
- */
-const keepable = (search) => search.found.size > 0 || (search.error === null && search.indexers.every((i) => i.error === null));
-
 let nextSearchId = 1;
 
 const numOrNull = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
@@ -391,7 +384,7 @@ export class SearchService {
     );
     if (search.done) return;
     const answered = search.indexers.some((i) => i.error === null);
-    search.finish((answered && errors.length === 0) || search.found.size > 0 ? null : errors[0] ?? 'No index answered.');
+    search.finish(answered || search.found.size > 0 ? null : errors[0] ?? 'No index answered.');
   }
 }
 
