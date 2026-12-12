@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { SearchView } from '../src/renderer/views/search.js';
 import { SearchService } from '../src/main/search.js';
 import { defaultSettings, problems } from '../src/main/settings.js';
 import { releaseAudioLanguages } from '../src/shared/languages.js';
@@ -48,6 +49,9 @@ test('Search applies the current preferred language to fresh and cached results'
   const french = await search();
   assert.deepEqual(french.results.map(({ key }) => key), ['d', 'a', 'c'].map((letter) => letter.repeat(40)));
   assert.equal(french.excludedAudioLanguage, 1);
+  const current = (response) => SearchView.prototype.hasCurrentSettings.call({ settings: () => settings.settings }, { response });
+  assert.equal(current(english), false);
+  assert.equal(current(french), true, 'the renderer accepts the cached result without a new search');
   assert.equal(calls, 2, 'the cached listings are filtered again using the new setting');
 
   const all = await service.quick('Film', { categories: [2000] });

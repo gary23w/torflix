@@ -557,6 +557,7 @@ export class TitleView {
       e.seasonDownload.setAttribute('aria-disabled', String(pending !== null));
       e.seasonDownload.setAttribute('aria-busy', String(pending !== null));
     }
+    this.#fillCopies();
     if (all) return;
     if (e.episodes.dataset.season !== String(p.season)) {
       e.episodes.dataset.season = String(p.season);
@@ -564,7 +565,6 @@ export class TitleView {
       replace(e.episodes, list.map((ep) => this.#episodeRow(ep)));
     }
     for (const ep of list) this.#fillEpisodeRow(ep);
-    this.#fillCopies();
   }
 
   #episodeRow(ep) {
