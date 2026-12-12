@@ -30,7 +30,7 @@ test('the player report waits for its watch checkpoint to replace the library fi
   const infoHash = 'a'.repeat(40);
   library.opened({ infoHash, fileIndex: 0, title: 'Fixture', source: 'magnet:?xt=urn:btih:' + infoHash });
   await library.progress(infoHash, 0, { positionSecs: 40, durationSecs: 120 });
-  const streams = new Streams({ library });
+  const streams = new Streams({ library, server: { status: () => null } });
   streams.streams.set(1, { infoHash, fileIndex: 0, revision: 1 });
   const commands = createCommands({ library, streams }, {});
   const { waiting, release } = pauseReplacement(t, path.join(dir, 'library.json'));
@@ -38,7 +38,7 @@ test('the player report waits for its watch checkpoint to replace the library fi
   const report = invokeCommand(commands, 'reportPlayback', [1, { positionSecs: 95, durationSecs: 120 }])
     .then((value) => { replied = true; return value; });
   try {
-    await waiting;
+    await Promise.race([waiting, report.then(() => assert.fail('report returned before replacing the file'))]);
     assert.equal(replied, false);
     assert.equal(new Library(dir).resumePosition(infoHash, 0), 40);
   } finally {
@@ -60,7 +60,7 @@ test('the queue command waits for the new queue file before replying', async (t)
   let replied = false;
   const save = invokeCommand(commands, 'saveQueue', [queue]).then((value) => { replied = true; return value; });
   try {
-    await waiting;
+    await Promise.race([waiting, report.then(() => assert.fail('report returned before replacing the file'))]);
     assert.equal(replied, false);
     assert.deepEqual(new Library(dir).loadQueue(), emptyQueue());
   } finally {
