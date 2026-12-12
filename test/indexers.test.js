@@ -4,6 +4,8 @@
 // requests sent to them, and search when one or all of them fail. Answers below have the
 // shapes the two APIs return (fields cut to what is read).
 
+import { indexFetch } from '../src/web/index-fetch.js';
+import { encodeRequest, handleIndex } from '../src/shared/meta/indexes.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SOURCES, fromKickassSearch, fromKnaben, fromKnaben1337xFeed, fromRarbg, fromTpb, knabenCategories, knabenFilter, tpbCategories, tpbFilter, wanted } from '../src/main/indexers.js';
@@ -615,4 +617,35 @@ test('the preferred language filters before ranking and merges language tags fro
   assert.deepEqual((await titles.findCopies(film)).torrents.map((copy) => copy.key), ['c'.repeat(40), 'b'.repeat(40)]);
   settings.settings.search.audioLanguage = '';
   assert.equal((await search()).results[0].key, 'a'.repeat(40));
+});
+
+test('web Browse reaches the same video charts and year pages through the metadata service', async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const { status, body } = await handleIndex(new URL(url).pathname, {
+      fetchImpl: async (address) => {
+        calls.push(address);
+        return Response.json(address.includes('knaben') ? { hits: [knabenHit()] } : [tpbRow()]);
+      },
+    });
+    return Response.json(body, { status });
+  });
+  const search = new SearchService({ settings: { settings: defaultSettings() }, platform: 'web',
+    sources: SOURCES.map((s) => ({ ...s, gapMs: 0 })), fetchImpl: indexFetch(() => 'https://metadata.invalid') });
+  const opts = { categories: [2000], category: 3001000, year: '', genre: '', page: 0 };
+  const batch = await search.catalogue(opts);
+  assert.equal(batch.results.length, 2);
+  assert.ok(calls.includes('https://apibay.org/precompiled/data_top100_207.json'));
+  assert.ok(calls.includes('https://api.knaben.org/v2/browse?c=3001000&o=seeders&d=desc&f=0&s=24'));
+  await search.catalogue({ ...opts, page: 1, year: '1995' });
+  assert.ok(calls.includes('https://api.knaben.org/v2/search?q=1995&c=3001000&o=seeders&d=desc&f=24&s=24'));
+  assert.ok(calls.includes('https://apibay.org/q.php?q=1995&cat=207'));
+});
+
+test('web charts reject non-video categories, invalid years and unbounded offsets before fetching', async () => {
+  const req = { categories: '3000000', year: '', offset: 0 };
+  for (const change of [{ categories: '3000000,9000000' }, { year: 'foo' }, { offset: -24 }, { offset: 240024 }, { offset: 1 }]) {
+    assert.equal((await handleIndex('/v1/index/knaben-chart/' + encodeRequest({ ...req, ...change }), {})).status, 400);
+  }
+  assert.equal((await handleIndex('/v1/index/tpb-chart/' + encodeRequest({ category: '501' }), {})).status, 400);
 });

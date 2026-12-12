@@ -170,9 +170,9 @@ export function createCommands(ctx, platform) {
     if (!isInt(id)) throw fail('invalid', 'Bad stream id.');
     return streams.stats(id);
   });
-  handle('reportPlayback', (id, report) => {
+  handle('reportPlayback', async (id, report) => {
     if (!isInt(id) || !report || typeof report !== 'object') return false;
-    streams.report(id, {
+    const saved = await streams.report(id, {
       positionSecs: Number(report.positionSecs),
       durationSecs: Number(report.durationSecs),
       ended: report.ended === true,
@@ -186,7 +186,7 @@ export function createCommands(ctx, platform) {
       firstFrameMs: typeof report.firstFrameMs === 'number' ? report.firstFrameMs : undefined,
       lastSeekMs: typeof report.lastSeekMs === 'number' ? report.lastSeekMs : undefined,
     });
-    return true;
+    return saved !== false;
   });
   handle('streamSubtitles', (id) => {
     if (!isInt(id)) throw fail('invalid', 'Bad stream id.');

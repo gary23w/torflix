@@ -317,3 +317,16 @@ test('an empty metadata response preserves the synopsis on the original card', a
   await settle();
   assert.equal(view.page.els.overview.textContent, 'Saved synopsis');
 });
+
+test('a late season response updates available copies while Whole series is selected', async () => {
+  const pending = Promise.withResolvers();
+  const { view } = titleFixture({ titleCopies: async (_req, { season } = {}) => season ? pending.promise : { torrents: [] } });
+  await view.show(title);
+  await settle();
+  view.page.els.tabs.children[0].events.click();
+  pending.resolve({ torrents: [{ key: 'pack', title: 'Fixture S01', season: 1, episode: null,
+    link: 'fixture:pack', quality: { kind: 'video' } }] });
+  await settle();
+  assert.equal(view.page.els.copies.children.length, 1);
+  assert.equal(view.page.els.copiesNote.textContent, '');
+});

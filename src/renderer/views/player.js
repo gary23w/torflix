@@ -623,6 +623,7 @@ export class Player {
     this.report();
     this.positionReady = false;
     this.pendingStart = null;
+    this.pauseOnStart = false;
     this.pendingStats = null;
     this.audioSync?.stop();
     this.audioSync = null;
@@ -662,7 +663,7 @@ export class Player {
   hide() {
     this.closeMediaMenu?.();
     this.viewHidden = true;
-    this.wasPlayingBeforeHide = this.active && !this.video.ended && (!this.video.paused || this.pendingStart != null);
+    this.wasPlayingBeforeHide = this.active && !this.video.ended && (!this.video.paused || (this.pendingStart != null && !this.pauseOnStart));
     if (this.active) this.video.pause();
     this.countdown.cancel();
     this.hideUpNext();
@@ -689,10 +690,11 @@ export class Player {
     }
     if (command === 'play' || command === 'playPause') {
       if (this.viewHidden) return false;
-      if (!this.resume.hidden) this.resumeFrom(this.pendingResume);
-      else if (this.video.paused || this.video.ended) await this.video.play();
-      else if (command === 'playPause') this.video.pause();
+      // Acknowledge the command when accepted. play() can wait for the swarm
+      // beyond the remote's deadline. Playback reports carry the actual state.
+      if (command === 'playPause' || !this.resume.hidden || this.video.paused || this.video.ended) this.togglePlay();
     } else if (command === 'pause') {
+      if (this.pendingStart != null) this.pauseOnStart = true;
       this.wasPlayingBeforeHide = false;
       this.video.pause();
     } else if (command === 'setVolume') {
@@ -712,7 +714,7 @@ export class Player {
       else if (command === 'rewind10' || command === 'forward10') this.skip(command === 'rewind10' ? -10 : 10);
       else return false;
     }
-    this.report();
+    this.report({ pauseChange: command === 'pause' });
     return true;
   }
 
@@ -722,13 +724,17 @@ export class Player {
       this.wasPlayingBeforeHide = true;
       return;
     }
+    if (this.countdown.running) this.cancelUpNext();
+    this.pauseOnStart = false;
     if (!this.resume.hidden) return this.resumeFrom(this.pendingResume);
+    if (this.pendingStart != null) return;
     if (this.video.paused || this.video.ended) this.video.play().catch(() => {});
     else this.video.pause();
   }
 
   skip(secs) {
     if (!this.active || !this.duration) return;
+    if (this.countdown.running) this.cancelUpNext();
     this.video.currentTime = Math.min(this.duration, Math.max(0, this.video.currentTime + secs));
     this.showControls();
   }
@@ -739,6 +745,7 @@ export class Player {
     this.seek.played.style.width = `${fraction * 100}%`;
     this.seek.knob.style.left = `${fraction * 100}%`;
     if (commit) {
+      if (this.countdown.running) this.cancelUpNext();
       this.video.currentTime = t;
       this.showControls();
     }
@@ -1091,6 +1098,7 @@ export class Player {
     this.pendingStart = null;
     if (this.video.currentTime !== secs) this.video.currentTime = secs;
     this.positionReady = true;
+    if (this.pauseOnStart) return;
     if (this.viewHidden) this.wasPlayingBeforeHide = true;
     else this.video.play().catch(() => {});
   }
