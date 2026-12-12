@@ -89,6 +89,7 @@ kotlin {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation("androidx.media3:media3-exoplayer:1.11.1")
     implementation("androidx.media3:media3-ui:1.11.1")
     // The annotations Media3's FFmpeg extension classes are written with; needed to compile them only.

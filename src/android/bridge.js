@@ -43,8 +43,13 @@ export function adaptIndex(html) {
   return shimmed;
 }
 
+export function matchesToken(value, token) {
+  return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value) && /^[0-9a-f]{32}$/.test(token) &&
+    crypto.timingSafeEqual(Buffer.from(value), Buffer.from(token));
+}
+
 /** Whether a Cookie header carries the bridge's token (32 hex characters). */
 export function hasToken(cookie, token) {
   const m = /(?:^|;\s*)tp=([0-9a-f]{32})(?:;|$)/.exec(cookie ?? '');
-  return Boolean(m) && token.length === 32 && crypto.timingSafeEqual(Buffer.from(m[1]), Buffer.from(token));
+  return matchesToken(m?.[1], token);
 }
