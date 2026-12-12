@@ -35,8 +35,10 @@
     "bittorrent-protocol": "^5.0.9",
     "bittorrent-tracker": "^11.2.3",
     "parse-torrent": "^11.0.24",
+    "parse5": "8.1.1",
     "webtorrent": "^3.0.21",
-    "ws": "^8.23.1"
+    "ws": "^8.23.1",
+    "xml2js": "0.6.2"
   },
   "devDependencies": {
     "electron": "^45.0.0",
