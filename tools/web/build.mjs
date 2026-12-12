@@ -33,6 +33,7 @@ const main = (name) => path.join(ROOT, 'src', 'main', name);
 /** The desktop's modules that are replaced whole, by the file that imports them. */
 const REPLACED = new Map([
   [main('store.js'), shim('store.js')],
+  [main('torrent-storage.js'), shim('torrent-storage.js')],
   [main('swarm.js'), shim('swarm.js')],
 ]);
 
@@ -55,12 +56,13 @@ await build({
     'node:buffer': 'buffer',
     'node:events': shim('events.js'),
     events: shim('events.js'),
+    timers: shim('node.js'),
   },
   plugins: [
     {
       name: 'torflix-web',
       setup(b) {
-        b.onResolve({ filter: /^\.\.?\/(store|swarm)\.js$/ }, (args) => {
+        b.onResolve({ filter: /^\.\.?\/(store|swarm|torrent-storage)\.js$/ }, (args) => {
           const to = REPLACED.get(path.resolve(args.resolveDir, args.path));
           return to ? { path: to } : null;
         });

@@ -5,9 +5,10 @@
 // and the page scrolls as a TV app's does (see `reveal`); OK presses the focused control as
 // Enter does, and the remote's Back key (sent by the app as a `tv-back` event) closes what is
 // open, then goes back a page, then leaves the app. Open menus hold focus while they are open.
-// Nothing here runs on the desktop.
+// A paired phone can use the same focus movement on the desktop.
 
 import { toast } from './toast.js';
+import { prefersReducedMotion } from './dom.js';
 
 const DIRECTIONS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
 /** A second Back on the first page within this long leaves the app. */
@@ -22,7 +23,8 @@ const NOT_ALIGNED_PENALTY = 60;
 /** Groups focus comes back into where it left them: rows of cards, sets of buttons. */
 const GROUPS = '.poster-row, .hero-actions, .title-actions, .season-tabs';
 
-export const isTv = (api) => api?.platform === 'android-tv';
+/** Tablets, phones and TVs use the same Android bridge. */
+export const isAndroid = (api) => api?.platform === 'android-tv';
 
 /** How far two controls may overlap and still be one beyond the other (a focused card grows). */
 const OVERLAP_SLACK = 0.25;
@@ -75,9 +77,9 @@ export function pickNext(from, candidates, dir) {
  * Starts remote control. `nav` is the app's history; `exit` leaves the app (Back on the first
  * page). Returns `ensureFocus()`, for the app to call once its first page is shown.
  */
-export function startTv({ api, nav, exit }) {
-  document.documentElement.classList.add('tv');
-  document.body.classList.add('tv');
+export function startTv({ api, nav, exit, tvLayout = true }) {
+  const directional = tvLayout;
+  if (directional) document.documentElement.classList.add('tv');
   /** The last control focused anywhere, to find its stand-in when a redraw replaces it. */
   let last = null;
   /** When Back was last pressed on the first page (a second press soon after leaves). */
@@ -87,9 +89,12 @@ export function startTv({ api, nav, exit }) {
   /** The control last focused in each row of cards or set of buttons (see `entryPoint`). */
   const groupMemory = new WeakMap();
 
-  window.addEventListener(
+  if (directional) document.addEventListener('wheel', scrollCardRow, { passive: false });
+
+  if (directional) window.addEventListener(
     'keydown',
     (e) => {
+      if (e.target instanceof HTMLElement && e.target.closest('dialog.choice-dialog[open]')) return;
       // OK or an arrow just after a redraw took the control away: focus comes back, and OK
       // presses the control the viewer was on.
       if ((e.key === 'Enter' || DIRECTIONS[e.key]) && lost()) {
@@ -138,7 +143,7 @@ export function startTv({ api, nav, exit }) {
   // search rows as results stream in), and a redraw that replaces the focused control leaves
   // the remote on nothing. Older WebViews announce that with a focusout; newer ones are caught
   // at the next key press.
-  document.addEventListener('focusout', (e) => {
+  if (directional) document.addEventListener('focusout', (e) => {
     if (!e.relatedTarget) setTimeout(recover, 0);
   });
 
@@ -158,12 +163,26 @@ export function startTv({ api, nav, exit }) {
   );
 
   api.on('tv-back', () => back());
-  nav.on('change', () => setTimeout(ensureFocus, 0));
+  nav.on('change', () => {
+    backAtRoot = 0;
+    if (directional) setTimeout(ensureFocus, 0);
+  });
 
   function move(dir) {
     const scope = overlay() ?? document.body;
     const current = document.activeElement;
+    if (scope.tagName === 'DIALOG') {
+      const target = scope.contains(current) ? current : scope;
+      const key = 'Arrow' + dir[0].toUpperCase() + dir.slice(1);
+      target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      return;
+    }
     if (!(current instanceof HTMLElement) || current === document.body || !scope.contains(current) || !shown(current)) return ensureFocus();
+    if ((dir === 'up' || dir === 'down') && current.matches('.files-preview')) {
+      const before = current.scrollTop;
+      current.scrollTop += (dir === 'down' ? 1 : -1) * current.clientHeight * 0.6;
+      if (current.scrollTop !== before) return;
+    }
     // Up and down stay on the page or in the rail; only left and right cross between them.
     const rail = document.getElementById('rail');
     const inRail = rail?.contains(current);
@@ -210,7 +229,12 @@ export function startTv({ api, nav, exit }) {
     return focusables(group)[0] ?? next;
   }
 
-  function back() {
+  function back(allowExit = true) {
+    const choice = document.querySelector('dialog.choice-dialog[open]');
+    if (choice) {
+      choice.dispatchEvent(new Event('cancel', { cancelable: true }));
+      return;
+    }
     const open = openState();
     if (open) {
       // Menus and the Up next card close on Escape.
@@ -226,6 +250,7 @@ export function startTv({ api, nav, exit }) {
     const active = document.activeElement;
     if (active instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) active.blur();
     if (nav.canBack) return nav.back();
+    if (!allowExit) return;
     // Leaving stops the engine and whatever it was streaming: one Back too many must not do it.
     if (Date.now() - backAtRoot < LEAVE_WINDOW_MS) return exit();
     backAtRoot = Date.now();
@@ -248,7 +273,7 @@ export function startTv({ api, nav, exit }) {
     if (last.el.isConnected) {
       if (!shown(last.el) || last.el.matches('input, textarea, select')) return false;
       focus(last.el);
-      return true;
+      return document.activeElement === last.el;
     }
     const scope = overlay() ?? document.querySelector('.view.active') ?? document.body;
     const near = (el) => {
@@ -260,7 +285,7 @@ export function startTv({ api, nav, exit }) {
       .sort((a, b) => near(a) - near(b))[0];
     if (!standIn) return false;
     focus(standIn);
-    return true;
+    return document.activeElement === standIn;
   }
 
   /**
@@ -305,6 +330,7 @@ export function startTv({ api, nav, exit }) {
   return { ensureFocus };
 }
 
+/** A vertical mouse wheel moves a horizontal shelf until it reaches the end. */
 function focus(el) {
   el.focus({ preventScroll: true });
   reveal(el);
@@ -330,7 +356,8 @@ function reveal(el) {
   const row = el.closest('.poster-row');
   if (row) {
     const pad = parseFloat(getComputedStyle(row).paddingLeft) || 0;
-    glide(row, 'scrollLeft', row.scrollLeft + (el.getBoundingClientRect().left - row.getBoundingClientRect().left) - pad);
+    // The row is the cards' offset parent. Their layout position is stable while focus scales them.
+    glide(row, 'scrollLeft', el.offsetLeft - pad);
     const section = row.closest('.browse-row, .title-section') ?? row;
     // The first row stays under the hero, as it opened.
     const top = topWithin(section, view);
@@ -345,9 +372,40 @@ function topWithin(el, scroller) {
   return el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
 }
 
+/** Use a vertical mouse wheel to browse the row under the pointer. At either end the page scrolls normally. */
+function scrollCardRow(event) {
+  if (event.defaultPrevented || !event.cancelable || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  const view = target.closest('.view');
+  stopGlide(view);
+  const row = target.closest('.poster-row, .season-tabs');
+  if (!row) return;
+  stopGlide(row);
+  if (event.deltaX || !event.deltaY) return;
+  const across = event.deltaY < 0 ? row.scrollLeft > 0 : row.scrollLeft < row.scrollWidth - row.clientWidth - 0.5;
+  const scroller = across ? row : view;
+  if (!scroller) return;
+  // Some WebViews keep wheel gestures over a horizontal row even when it has reached its end.
+  const axis = across ? 'scrollLeft' : 'scrollTop';
+  let unit = 1;
+  if (event.deltaMode === WheelEvent.DOM_DELTA_LINE) unit = parseFloat(getComputedStyle(scroller).fontSize);
+  if (event.deltaMode === WheelEvent.DOM_DELTA_PAGE) unit = across ? scroller.clientWidth : scroller.clientHeight;
+  const before = scroller[axis];
+  scroller[axis] += event.deltaY * unit;
+  if (scroller[axis] !== before) event.preventDefault();
+}
+
 /** How long a scroll takes: quick, so the page keeps up with a held arrow key. */
 const GLIDE_MS = 140;
 const glides = new WeakMap();
+
+function stopGlide(el) {
+  const running = glides.get(el);
+  if (!running) return;
+  cancelAnimationFrame(running.frame);
+  glides.delete(el);
+}
 
 /**
  * Scrolls `el` (`scrollTop` or `scrollLeft`) to `target` in a short, eased glide. A new glide
@@ -358,15 +416,22 @@ function glide(el, prop, target) {
   const to = Math.round(Math.max(0, Math.min(target, max)));
   const from = el[prop];
   const running = glides.get(el);
-  if (running) cancelAnimationFrame(running[prop] ?? 0);
-  if (Math.abs(to - from) <= 1) return;
+  if (running?.to === to && !prefersReducedMotion()) return;
+  stopGlide(el);
+  if (prefersReducedMotion() || Math.abs(to - from) <= 1) {
+    if (from !== to) el[prop] = to;
+    return;
+  }
   const start = performance.now();
+  const animation = { to, frame: 0 };
   const step = (now) => {
-    const t = Math.min(1, (now - start) / GLIDE_MS);
+    const t = prefersReducedMotion() ? 1 : Math.min(1, Math.max(0, (now - start) / GLIDE_MS));
     el[prop] = from + (to - from) * (1 - (1 - t) ** 3);
-    if (t < 1) glides.set(el, { ...glides.get(el), [prop]: requestAnimationFrame(step) });
+    if (t < 1) animation.frame = requestAnimationFrame(step);
+    else glides.delete(el);
   };
-  glides.set(el, { ...running, [prop]: requestAnimationFrame(step) });
+  animation.frame = requestAnimationFrame(step);
+  glides.set(el, animation);
 }
 
 /** What makes a redrawn control the same one: its kind, its label, and its rail key if any. */
@@ -377,6 +442,8 @@ function signature(el) {
 
 /** An open menu or the Up next card: focus stays inside while it is open. */
 function overlay() {
+  const choice = document.querySelector('dialog.choice-dialog[open]');
+  if (choice) return choice;
   const popup = document.querySelector('.menu .popup');
   if (popup) return popup.closest('.menu');
   const upNext = document.querySelector('.view.active .upnext:not([hidden])');
@@ -395,7 +462,7 @@ function focusables(scope) {
 }
 
 function shown(el) {
-  if (el.getClientRects().length === 0 || el.closest('[hidden], [inert]')) return false;
+  if (el.matches(':disabled') || el.getClientRects().length === 0 || el.closest('[hidden], [inert]')) return false;
   return getComputedStyle(el).visibility !== 'hidden';
 }
 

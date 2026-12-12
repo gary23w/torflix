@@ -13,9 +13,16 @@
 //   knaben        api.knaben.org: one JSON API over many trackers' listings (The Pirate Bay,
 //                 1337x, Nyaa and more), refreshed continuously.
 //   thepiratebay  apibay.org: The Pirate Bay's own JSON API, for its live seeder counts.
+//   therarbg      therarbg.com: the optional, documented public JSON search API.
+//   kickass       kickasstorrents.xyz: the public search form and JSON catalogue.
+//   knaben1337x   Knaben's RSS search and v2 catalogue, both scoped to 1337x.
 //
-// Both are asked gently: search.js keeps finished searches for ten minutes and spaces the
-// requests to one host.
+// search.js keeps finished searches for ten minutes and spaces requests to one host.
+
+import { parse } from 'parse5';
+import { parseStringPromise } from 'xml2js';
+import { magnetHash } from '../shared/files.js';
+export { magnetHash };
 
 export const SOURCE_TIMEOUT_MS = 12_000;
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
@@ -40,17 +47,36 @@ export function wanted(resultCategories, asked) {
   return resultCategories.some((r) => asked.some((a) => a === r || (a % 1000 === 0 && Math.floor(r / 1000) === a / 1000)));
 }
 
-/** GETs or POSTs JSON with the source's timeout, Torflix's User-Agent and a size limit. */
-async function fetchJson(url, { method = 'GET', body, userAgent, signal, fetchImpl = globalThis.fetch }) {
+/** Reads a source with the same request timeout and response-size limit on each platform. */
+async function fetchText(url, { method = 'GET', body, userAgent, signal, fetchImpl = globalThis.fetch, accept, redirect, maxBytes = MAX_RESPONSE_BYTES }) {
   const res = await fetchImpl(url, {
     method,
-    headers: { Accept: 'application/json', 'User-Agent': userAgent, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    headers: { Accept: accept, 'User-Agent': userAgent, ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
+    ...(redirect ? { redirect } : {}),
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(SOURCE_TIMEOUT_MS)]) : AbortSignal.timeout(SOURCE_TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`${new URL(url).host} answered ${res.status}`);
-  const text = await res.text();
-  if (text.length > MAX_RESPONSE_BYTES) throw new Error(`${new URL(url).host} sent too much`);
+  const tooLarge = () => new Error(`${new URL(url).host} sent too much`);
+  if (Number(res.headers?.get('content-length')) > maxBytes) throw tooLarge();
+  if (!res.body) {
+    const text = await res.text();
+    if (Buffer.byteLength(text) > maxBytes) throw tooLarge();
+    return text;
+  }
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = '';
+  for await (const chunk of res.body) {
+    bytes += chunk.byteLength;
+    if (bytes > maxBytes) throw tooLarge();
+    text += decoder.decode(chunk, { stream: true });
+  }
+  return text + decoder.decode();
+}
+
+async function fetchJson(url, options) {
+  const text = await fetchText(url, { ...options, accept: 'application/json' });
   try {
     return JSON.parse(text);
   } catch {
@@ -128,6 +154,7 @@ export function fromKnaben(hit) {
 
 async function knaben({ query, categories, limit, hideAdult, userAgent, signal, fetchImpl }) {
   const filter = knabenFilter(categories);
+  const size = Math.min(Math.max(limit, 1), 300);
   const body = {
     search_type: '100%',
     search_field: 'title',
@@ -135,14 +162,13 @@ async function knaben({ query, categories, limit, hideAdult, userAgent, signal, 
     order_by: 'seeders',
     order_direction: 'desc',
     from: 0,
-    size: Math.min(Math.max(limit, 1), 300),
+    size,
     hide_unsafe: true,
     hide_xxx: hideAdult,
     ...(filter.length > 0 ? { categories: filter } : {}),
   };
   const answer = await fetchJson('https://api.knaben.org/v1', { method: 'POST', body, userAgent, signal, fetchImpl });
-  const hits = Array.isArray(answer?.hits) ? answer.hits : [];
-  return hits.map(fromKnaben).filter((r) => r && wanted(r.categories, categories));
+  return (Array.isArray(answer?.hits) ? answer.hits : []).map(fromKnaben).filter((r) => r && wanted(r.categories, categories));
 }
 
 // ----- The Pirate Bay -----
@@ -216,8 +242,226 @@ async function thepiratebay({ query, categories, limit, userAgent, signal, fetch
     .slice(0, limit);
 }
 
+// ----- Optional named-category indexes -----
+
+const RARBG_ORIGIN = 'https://therarbg.com';
+const KICKASS_ORIGIN = 'https://kickasstorrents.xyz';
+const CATEGORY_IDS = { movies: 2000, tv: 5000, anime: 5070, music: 3000, games: 4000, apps: 4000, books: 7000, xxx: 6000, other: 8000 };
+const SIZE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+const NON_ADULT = Object.keys(CATEGORY_IDS).filter((category) => CATEGORY_IDS[category] !== 6000);
+
+function indexCategories(name) {
+  const category = str(name, 100)?.toLowerCase();
+  return Object.hasOwn(CATEGORY_IDS, category) ? [CATEGORY_IDS[category]] : [];
+}
+
+function searchCategories(asked, hideAdult) {
+  return (hideAdult ? NON_ADULT : Object.keys(CATEGORY_IDS)).filter((category) => wanted([CATEGORY_IDS[category]], asked));
+}
+
+function selectedResult(result, categories, hideAdult) {
+  return result && (!hideAdult || (result.categories.length > 0 && !result.categories.includes(6000))) && wanted(result.categories, categories);
+}
+
+function isoTimestamp(seconds) {
+  const n = num(seconds);
+  return n && n <= 8.64e12 ? new Date(n * 1000).toISOString() : null;
+}
+
+function indexDetails(origin, link) {
+  if (typeof link !== 'string') return null;
+  let url;
+  try {
+    url = new URL(link, origin);
+  } catch {
+    return null;
+  }
+  return url.origin === origin && !url.username && !url.password && /^\/post-detail\//.test(url.pathname) ? url.href : null;
+}
+
+/** The RarBg documents its search and torrent schemas at https://therarbg.com/developers/. */
+export function fromRarbg(row, origin = RARBG_ORIGIN) {
+  const title = str(row?.name, 1024);
+  const hash = typeof row?.infoHash === 'string' && HASH.test(row.infoHash) && !/^0+$/.test(row.infoHash) ? row.infoHash.toLowerCase() : null;
+  if (!title || !hash) return null;
+  return {
+    title,
+    size: num(row.size),
+    seeders: num(row.seeders),
+    peers: num(row.leechers),
+    infohash: hash,
+    magnet: magnetHash(row.magnet) === hash ? row.magnet : null,
+    download: null,
+    details: indexDetails(origin, row.url),
+    tracker: origin === KICKASS_ORIGIN ? 'KickassTorrents' : 'The RarBg',
+    categories: indexCategories(row.category),
+    published: isoTimestamp(row.added),
+  };
+}
+
+async function namedIndexPage({ query, categories, limit, hideAdult, userAgent, signal, fetchImpl, page = 0, genre = '', year = '', resolution = '', sort = '' }, origin) {
+  const selected = searchCategories(categories, hideAdult);
+  if (selected.length === 0) return { results: [], hasMore: false };
+  const url = new URL('/api/v1/search/', origin);
+  if (query) url.searchParams.set('q', query);
+  if (page) url.searchParams.set('page', String(page + 1));
+  if (genre) url.searchParams.set('genre', genre);
+  if (resolution) url.searchParams.set('resolution', resolution);
+  if (sort) url.searchParams.set('sort', sort);
+  if (year) {
+    url.searchParams.set('year_min', year);
+    url.searchParams.set('year_max', year);
+  }
+  url.searchParams.set('limit', String(Math.min(Math.max(limit, 1), 50)));
+  url.searchParams.set('clean', '1');
+  if (categories.length || hideAdult) url.searchParams.set('category', selected.join(','));
+  const answer = await fetchJson(url.href, { userAgent, signal, fetchImpl, redirect: 'error' });
+  if (!Array.isArray(answer?.results)) throw new Error(url.host + ' returned an unexpected search response.');
+  const results = answer.results.map((row) => fromRarbg(row, origin)).filter((row) => selectedResult(row, categories, hideAdult)).slice(0, limit);
+  return { results, hasMore: Number(answer.pages) > page + 1 };
+}
+
+const rarbg = async (opts) => (await namedIndexPage(opts, RARBG_ORIGIN)).results;
+
+// Both indexes publish SD, HD and UHD for films and TV, plus Anime and TV Documentary.
+const attr = (node, name) => node?.attrs?.find((a) => a.name === name)?.value;
+const hasClass = (node, name) => attr(node, 'class')?.split(/\s+/).includes(name) ?? false;
+
+function* descendants(root) {
+  const stack = [root];
+  while (stack.length) {
+    const node = stack.pop();
+    yield node;
+    for (let i = (node.childNodes?.length ?? 0) - 1; i >= 0; i--) stack.push(node.childNodes[i]);
+  }
+}
+
+function nodeText(root) {
+  if (!root) return '';
+  return Array.from(descendants(root), (node) => node.nodeName === '#text' ? node.value : '').join('').trim();
+}
+
+// Knaben documents this form as the source of category IDs for its API. Follow only
+// its video-category checkboxes. The provider pages are parsed as data.
+function displayedBytes(text) {
+  const parts = /^(\d+(?:\.\d+)?)\s*(B|[KMGTP]i?B)$/i.exec(text?.trim());
+  if (!parts) return null;
+  const order = SIZE_UNITS.indexOf(parts[2].toUpperCase().replace('I', ''));
+  return num(Math.round(Number(parts[1]) * 1024 ** order));
+}
+
+function kickassRow(row) {
+  const cells = row.childNodes.filter((node) => node.tagName === 'td');
+  if (cells.length !== 6) return null;
+  const links = [...descendants(cells[0])].filter((node) => node.tagName === 'a');
+  const name = links.find((node) => hasClass(node, 'cellMainLink'));
+  const magnet = attr(links.find((node) => hasClass(node, 'imagnet')), 'href');
+  const listing = links.find((node) => /^\/get-posts\/category:[a-z]+\/$/i.test(attr(node, 'href') ?? ''));
+  const category = attr(listing, 'href')?.split(':')[1].slice(0, -1);
+  const hash = magnetHash(magnet);
+  const title = str(nodeText(name), 1024);
+  if (!hash || !title) return null;
+  return {
+    title,
+    size: displayedBytes(nodeText(cells[1])),
+    seeders: num(nodeText(cells[4])),
+    peers: num(nodeText(cells[5])),
+    infohash: hash,
+    magnet,
+    download: null,
+    details: indexDetails(KICKASS_ORIGIN, attr(name, 'href')),
+    tracker: 'KickassTorrents',
+    categories: indexCategories(category),
+    // The HTML table only gives a relative age, which is not a reliable publication time.
+    published: null,
+  };
+}
+
+/** Reads just the public search table. A different page is a failed source, not zero matches. */
+export function fromKickassSearch(html) {
+  const root = parse(html);
+  for (const node of descendants(root)) {
+    if (node.tagName === 'table' && hasClass(node, 'katTable6')) {
+      const rows = [...descendants(node)].filter((row) => row.tagName === 'tr' && hasClass(row, 'katRow'));
+      const parsed = rows.map(kickassRow).filter(Boolean);
+      if (parsed.length) return parsed;
+      break;
+    }
+    if (attr(node, 'data-i18n') === 'list.nothing') return [];
+  }
+  throw new Error('KickassTorrents returned an unexpected search page.');
+}
+
+async function kickass({ query, categories, limit, hideAdult, userAgent, signal, fetchImpl }) {
+  const selected = searchCategories(categories, hideAdult);
+  if (selected.length === 0) return [];
+  const url = new URL('/get-posts/', KICKASS_ORIGIN);
+  url.searchParams.set('keywords', query.slice(0, 150));
+  if (categories.length && selected.length === 1) {
+    const category = selected[0];
+    url.searchParams.set('category', category === 'tv' || category === 'xxx' ? category.toUpperCase() : category[0].toUpperCase() + category.slice(1));
+  }
+  const html = await fetchText(url.href, { userAgent, signal, fetchImpl, accept: 'text/html', redirect: 'error', maxBytes: 2 * 1024 * 1024 });
+  return fromKickassSearch(html).filter((result) => selectedResult(result, categories, hideAdult)).slice(0, limit);
+}
+
+// ----- 1337x via Knaben's public, source-filtered RSS -----
+
+const KNABEN_RSS_TOP = { audio: 3000, tv: 5000, movies: 2000, pc: 4000, xxx: 6000, anime: 5070, console: 1000, mobile: 4000, books: 7000, other: 8000 };
+
+function knabenRssCategories(value) {
+  const [top, subtype] = str(value, 100)?.toLowerCase().split(/\s*\/\s*/) ?? [];
+  if (top === 'audio' && /^audio[ -]?books?$/.test(subtype)) return [3000, 3030];
+  return Object.hasOwn(KNABEN_RSS_TOP, top) ? [KNABEN_RSS_TOP[top]] : [];
+}
+
+/** Knaben's filtered RSS supplies publisher, magnet, category, size and date, but no peer counts. */
+export async function fromKnaben1337xFeed(xml) {
+  if (/<!DOCTYPE\b/i.test(xml)) throw new Error('Knaben returned an unexpected 1337x feed.');
+  const result = await parseStringPromise(xml, { explicitArray: false });
+  const channel = result?.rss?.channel;
+  if (!channel || typeof channel !== 'object' || Array.isArray(channel)) throw new Error('Knaben returned an unexpected 1337x feed.');
+  const rows = Array.isArray(channel.item) ? channel.item : channel.item ? [channel.item] : [];
+  return rows.flatMap((row) => {
+    if (str(row?.author, 100)?.toLowerCase() !== '1337x') return [];
+    const title = str(row.title, 1024);
+    const magnet = str(row.link, 8192);
+    const hash = magnetHash(magnet);
+    if (!title || !hash) return [];
+    const description = typeof row.description === 'string' ? row.description : '';
+    const size = /(?:^|\n)\s*Size:\s*([^<\r\n]+)/i.exec(description)?.[1];
+    const date = Date.parse(str(row.pubDate, 64) ?? '');
+    return [{
+      title,
+      size: displayedBytes(size),
+      seeders: null,
+      peers: null,
+      infohash: hash,
+      magnet,
+      download: null,
+      details: null,
+      tracker: '1337x via Knaben',
+      categories: knabenRssCategories(row.category),
+      published: Number.isFinite(date) ? new Date(date).toISOString() : null,
+    }];
+  });
+}
+
+async function knaben1337x({ query, categories, limit, hideAdult, userAgent, signal, fetchImpl }) {
+  if (/^\.{1,2}$/.test(query)) return []; // The search occupies a URL path segment.
+  const categoryPath = knabenFilter(categories).join('|');
+  const filters = hideAdult ? '1337x|hidexxx' : '1337x';
+  const count = Math.min(Math.max(limit, 1), 150);
+  const url = `https://rss.knaben.org/${encodeURIComponent(query.toWellFormed())}/${categoryPath}/${count}/${filters}`;
+  const xml = await fetchText(url, { userAgent, signal, fetchImpl, accept: 'application/rss+xml, application/xml, text/xml', redirect: 'error', maxBytes: 2 * 1024 * 1024 });
+  return (await fromKnaben1337xFeed(xml)).filter((row) => selectedResult(row, categories, hideAdult)).slice(0, limit);
+}
+
 /** The sources a search asks, each `{ id, name, host, search(opts) → results }`. */
 export const SOURCES = [
-  { id: 'knaben', name: 'Knaben', host: 'api.knaben.org', search: knaben },
-  { id: 'thepiratebay', name: 'The Pirate Bay', host: 'apibay.org', search: thepiratebay },
+  { id: 'knaben', name: 'Knaben', host: 'api.knaben.org', option: 'knaben', search: knaben },
+  { id: 'thepiratebay', name: 'The Pirate Bay', host: 'apibay.org', option: 'thePirateBay', search: thepiratebay },
+  { id: 'therarbg', name: 'The RarBg', host: 'therarbg.com', option: 'theRarBg', gapMs: 2100, search: rarbg },
+  { id: 'kickass', name: 'KickassTorrents', host: 'kickasstorrents.xyz', option: 'kickassTorrents', gapMs: 1200, search: kickass },
+  { id: 'knaben1337x', name: '1337x via Knaben', host: 'rss.knaben.org', option: 'knaben1337x', gapMs: 1200, search: knaben1337x },
 ];

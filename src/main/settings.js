@@ -6,6 +6,8 @@
 
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
+import { audioLanguageName } from '../shared/languages.js';
+import { INDEX_PROVIDERS, indexEnabled } from '../shared/index-providers.js';
 import { JsonStore } from './store.js';
 
 export const SCHEMA_VERSION = 4;
@@ -32,21 +34,18 @@ export function defaultSettings() {
       keepCourseOrder: true,
       subtitlesByDefault: false,
       switchDeadCopies: true,
-      // A title page gets its copy ready to play as it opens (see preloader.js).
-      warmUp: true,
+      prebufferTitles: false,
     },
     storage: {
       downloadDir: null,
       cacheLimitGb: null,
       cleanupAfterDays: null,
+      offlineRetention: 'temporary',
+      cleanWatchedOnLowSpace: false,
     },
     bandwidth: {
       downloadLimitKib: 0,
       uploadLimitKib: 0,
-      // Off unless turned on: only the video being watched downloads. On a computer, sharing
-      // after watching is switched on once (the constructor, `sharingSwitchedOn` records it),
-      // and is its owner's to turn off after that; on a TV or a Pi it stays as it is.
-      backgroundDownloads: false,
       seedAfterWatching: false,
       sharingSwitchedOn: false,
       seedRatioTarget: 2,
@@ -56,6 +55,8 @@ export function defaultSettings() {
     },
     search: {
       hideAdult: true,
+      audioLanguage: '',
+      ...Object.fromEntries(INDEX_PROVIDERS.map(({ key }) => [key, indexEnabled(undefined, key)])),
       preloadTopResult: false,
       prefetchResults: false,
       resultsPerSearch: 100,
@@ -113,7 +114,7 @@ const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const isInt = (v) => Number.isInteger(v);
 const inRange = (v, [lo, hi]) => isNum(v) && v >= lo && v <= hi;
 
-function checkFolder(dir) {
+export function checkFolder(dir) {
   if (typeof dir !== 'string' || dir.length === 0 || dir.length > MAX_TEXT || /[\p{Cc}]/u.test(dir)) {
     return 'Enter a folder path.';
   }
@@ -131,7 +132,7 @@ export function problems(s) {
   const errors = [];
   const push = (field, message) => errors.push({ field, message });
   if (!inRange(s.playback.defaultSpeed, SPEED_RANGE)) push('playback.defaultSpeed', 'Choose a speed between 0.5× and 3×.');
-  for (const key of ['autoplayNext', 'resumePosition', 'optimizeQueue', 'keepCourseOrder', 'subtitlesByDefault', 'switchDeadCopies', 'warmUp']) {
+  for (const key of ['autoplayNext', 'resumePosition', 'optimizeQueue', 'keepCourseOrder', 'subtitlesByDefault', 'switchDeadCopies', 'prebufferTitles']) {
     if (!isBool(s.playback[key])) push(`playback.${key}`, 'On or off.');
   }
   if (s.storage.downloadDir !== null) {
@@ -148,7 +149,6 @@ export function problems(s) {
     if (!(isInt(s.bandwidth[key]) && s.bandwidth[key] >= 0 && s.bandwidth[key] <= MAX_RATE_KIB)) push(`bandwidth.${key}`, 'The largest limit is 1 GiB/s.');
   }
   if (!isBool(s.bandwidth.seedAfterWatching)) push('bandwidth.seedAfterWatching', 'On or off.');
-  if (!isBool(s.bandwidth.backgroundDownloads)) push('bandwidth.backgroundDownloads', 'On or off.');
   if (!inRange(s.bandwidth.seedRatioTarget, SEED_RATIO_RANGE)) push('bandwidth.seedRatioTarget', 'Choose a ratio between 0 and 100 (0 keeps seeding).');
   if (!(isInt(s.bandwidth.seedTimeLimitMinutes) && inRange(s.bandwidth.seedTimeLimitMinutes, SEED_TIME_RANGE_MINUTES))) {
     push('bandwidth.seedTimeLimitMinutes', 'Choose up to 525600 minutes (one year), or 0 for no time limit.');
@@ -157,10 +157,19 @@ export function problems(s) {
   if (!(isInt(s.bandwidth.maxDownloads) && s.bandwidth.maxDownloads >= 0 && s.bandwidth.maxDownloads <= MAX_DOWNLOADS)) {
     push('bandwidth.maxDownloads', 'Choose up to 100 downloads, or 0 for no limit.');
   }
-  if (!isBool(s.search.hideAdult)) push('search.hideAdult', 'On or off.');
+  for (const key of ['hideAdult', ...INDEX_PROVIDERS.map((provider) => provider.key)]) {
+    if (!isBool(s.search[key])) push(`search.${key}`, 'On or off.');
+  }
+  if (s.search.audioLanguage !== '' && (typeof s.search.audioLanguage !== 'string' || !audioLanguageName(s.search.audioLanguage))) {
+    push('search.audioLanguage', 'Choose an audio language or Any language.');
+  }
   if (!isBool(s.search.preloadTopResult)) push('search.preloadTopResult', 'On or off.');
   if (!isBool(s.search.prefetchResults)) push('search.prefetchResults', 'On or off.');
   if (!(isInt(s.search.resultsPerSearch) && inRange(s.search.resultsPerSearch, RESULTS_RANGE))) push('search.resultsPerSearch', 'Choose between 10 and 500 results.');
+  if (!['temporary', 'permanent'].includes(s.storage.offlineRetention)) {
+    push('storage.offlineRetention', 'Choose Temporary or Permanent.');
+  }
+  if (!isBool(s.storage.cleanWatchedOnLowSpace)) push('storage.cleanWatchedOnLowSpace', 'On or off.');
   const ip = s.network.incomingPeers;
   if (!isBool(ip.enabled)) push('network.incomingPeers.enabled', 'On or off.');
   if (!isBool(ip.upnp)) push('network.incomingPeers.upnp', 'On or off.');
@@ -261,10 +270,11 @@ export class SettingsStore extends EventEmitter {
    * @param {boolean} [opts.usedBefore] Torflix ran here before, though it saved no settings
    * @param {boolean} [opts.bridge] on a computer or a TV: the bridge is switched on, once, and says so
    * @param {boolean} [opts.smallBridge] on a TV: the bridge's allowances start small
+   * @param {boolean} [opts.managedVolume] use the Android volume selected for this run
    * @param {Record<string, {value: any, reason: string}>} [opts.locks] settings this edition
    *   fixes (STORE_LOCKS): they hold `value` whatever the file says, and a change is refused
    */
-  constructor(dataDir, defaultDownloadDir, { shareAfterWatching = false, usedBefore = false, bridge = false, smallBridge = false, locks = {} } = {}) {
+  constructor(dataDir, defaultDownloadDir, { shareAfterWatching = false, usedBefore = false, bridge = false, smallBridge = false, managedVolume = false, locks = {} } = {}) {
     super();
     this.store = new JsonStore(path.join(dataDir, 'settings.json'), defaultSettings);
     this.defaultDownloadDir = defaultDownloadDir;
@@ -274,6 +284,7 @@ export class SettingsStore extends EventEmitter {
     this.settings = normalize(loaded);
     this.loadProblems = [...this.store.problems, ...sanitize(this.settings)];
     for (const [field, { value }] of Object.entries(this.locks)) setField(this.settings, field, value);
+    let migrated = false;
     if (shareAfterWatching && !this.settings.bandwidth.sharingSwitchedOn) {
       const b = this.settings.bandwidth;
       if (existed && !b.seedAfterWatching) {
@@ -281,28 +292,37 @@ export class SettingsStore extends EventEmitter {
       }
       b.seedAfterWatching = true;
       b.sharingSwitchedOn = true;
-      this.store.save(this.settings);
+      migrated = true;
     }
     if (smallBridge && !this.settings.bridge.sized) {
       Object.assign(this.settings.bridge, SMALL_BRIDGE, { sized: true });
-      this.store.save(this.settings);
+      migrated = true;
     }
     if (bridge && !this.settings.bridge.switchedOn) {
       // Said on a first run too: this fetches what other people chose.
       this.loadProblems.push(`This Torflix is now a bridge: for members of Torflix Social watching in a browser, who cannot reach ordinary peers, it fetches the torrent they ask for and passes it on, up to ${this.settings.bridge.dailyGb} GB a day. Your connection downloads and uploads what they chose. To stop that, or change the allowance, see Settings → Bridge.`);
       this.settings.bridge.enabled = true;
       this.settings.bridge.switchedOn = true;
-      this.store.save(this.settings);
+      migrated = true;
+    }
+    // A delayed migration write could replace a later, synchronous Settings edit.
+    if (migrated && !this.loadProblems.some((problem) => problem.endsWith('was reset')) && !this.store.problems.length) {
+      try {
+        this.store.saveSync(this.settings);
+      } catch {
+        this.loadProblems.push('Torflix could not save the updated settings.');
+      }
     }
     this.restartRequired = new Set();
+    this.revision = 0;
     // The folder used this run; a change applies after a restart.
-    this.activeDownloadDir = this.settings.storage.downloadDir ?? defaultDownloadDir;
-    if (this.store.problems.length > 0 || this.loadProblems.some((p) => p.endsWith('was reset'))) this.store.save(this.settings);
+    this.activeDownloadDir = managedVolume ? defaultDownloadDir : this.settings.storage.downloadDir ?? defaultDownloadDir;
   }
 
   /** The settings and what the Settings page needs to explain them. */
   view() {
     return {
+      revision: this.revision,
       settings: structuredClone(this.settings),
       warnings: [...this.loadProblems, ...this.warnings()],
       restartRequired: [...this.restartRequired],
@@ -339,10 +359,11 @@ export class SettingsStore extends EventEmitter {
       throw err;
     }
     const previous = this.settings;
+    this.store.saveSync(next);
     this.settings = next;
+    this.revision++;
     for (const field of changed) if (RESTART_REQUIRED.has(field)) this.restartRequired.add(field);
     this.loadProblems = [];
-    this.store.save(this.settings);
     if (changed.length > 0) this.emit('change', this.settings, previous, changed);
     return this.view();
   }
