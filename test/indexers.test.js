@@ -146,6 +146,23 @@ test('every index failing is one readable error, and nothing is cached', async (
   assert.ok(f.calls.length > calls, 'a failure is asked again, not served from the cache');
 });
 
+test('nothing found while an index failed is not kept: the next ask goes to the indexes again', async () => {
+  const f = fakeFetch({ 'api.knaben.org': new TypeError('fetch failed'), 'apibay.org': [] });
+  const svc = new SearchService({ settings, fetchImpl: f.impl });
+  const first = await svc.quick('Some Show S08E03', { categories: [5000] });
+  assert.equal(first.results.length, 0, 'the index that answered had nothing');
+  const calls = f.calls.length;
+  await svc.quick('Some Show S08E03', { categories: [5000] });
+  assert.ok(f.calls.length > calls, 'asked again, not served from the cache');
+  // Every index answered and found nothing: that answer is kept.
+  const g = fakeFetch({ 'api.knaben.org': { hits: [] }, 'apibay.org': [] });
+  const kept = new SearchService({ settings, fetchImpl: g.impl });
+  await kept.quick('nothing at all');
+  const before = g.calls.length;
+  await kept.quick('nothing at all');
+  assert.equal(g.calls.length, before, 'a complete answer comes from the cache');
+});
+
 test('a finished search is kept, and a cancelled one stops asking', async () => {
   const f = fakeFetch({ 'api.knaben.org': { hits: [knabenHit()] }, 'apibay.org': 'hang' });
   const svc = new SearchService({ settings, fetchImpl: f.impl });

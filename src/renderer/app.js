@@ -27,6 +27,7 @@ import { Player } from './views/player.js';
 import { UpdateNotice } from './views/updates.js';
 import { BridgePrompt } from './views/bridge-prompt.js';
 import { PrototypeNotice } from './views/prototype-notice.js';
+import { APP_URL, appLink } from '../shared/app-link.js';
 import { isTv, startTv } from './lib/tv.js';
 
 const api = window.tp;
@@ -546,7 +547,8 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
     if (native) player.cancelNative(seq);
     state.playing = null;
     queuePanel.renderList();
-    showIdleStage(err.message);
+    // In a browser tab, what a tab could not start may play in the app, which reaches the whole swarm.
+    showIdleStage(err.message, api.platform === 'web' ? item : null);
     onError(err);
   } finally {
     clearTimeout(detailsTimer);
@@ -654,7 +656,11 @@ function stopPlayback() {
   updateRail();
 }
 
-function showIdleStage(message = null) {
+/**
+ * The stage with nothing on it, and why. `offerApp`: a play a browser tab could not start,
+ * offered to Torflix on this computer (src/shared/app-link.js), with where to get it.
+ */
+function showIdleStage(message = null, offerApp = null) {
   stage.classList.add('idle');
   replace(
     stage,
@@ -663,7 +669,13 @@ function showIdleStage(message = null) {
       null,
       h('h2', null, 'Nothing playing'),
       h('p', null, message ?? 'Pick something on Browse, or search for a film, show, album, or lecture.'),
-      h('button.btn.primary', { type: 'button', onclick: () => navigate('search') }, 'Search'),
+      h(
+        'div.placeholder-actions',
+        null,
+        offerApp ? h('a.btn.primary', { href: appLink({ source: offerApp.source, infoHash: offerApp.infoHash }), title: 'Opens this torrent in Torflix on this computer' }, 'Play in the Torflix app') : null,
+        offerApp ? h('a.btn.secondary', { href: APP_URL, target: '_blank', rel: 'noopener' }, 'Get the app') : null,
+        h(offerApp ? 'button.btn.secondary' : 'button.btn.primary', { type: 'button', onclick: () => navigate('search') }, 'Search'),
+      ),
     ),
   );
 }

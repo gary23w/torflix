@@ -1,7 +1,7 @@
 {
   "name": "torflix",
   "productName": "Torflix",
-  "version": "0.35.0",
+  "version": "0.36.0",
   "description": "Torflix for Android TV and the desktop: browse what performs best on the swarm and stream it. Built on the design of TorrentPlayer.",
   "homepage": "https://github.com/gary23w/torflix",
   "author": {
@@ -49,6 +49,14 @@
     "appId": "io.torflix.app",
     "productName": "Torflix",
     "npmRebuild": false,
+    "protocols": [
+      {
+        "name": "Torflix",
+        "schemes": [
+          "torflix"
+        ]
+      }
+    ],
     "files": [
       "src/**/*",
       "!src/android/**/*",
