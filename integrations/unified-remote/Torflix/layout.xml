@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layout xml:lang="en-GB">
+  <row><button text="Back" ontap="back"/><button text="Up" ontap="up"/><button text="Browse" ontap="browse"/></row>
+  <row><button text="Left" ontap="left"/><button text="OK" ontap="select"/><button text="Right" ontap="right"/></row>
+  <row><label text=""/><button text="Down" ontap="down"/><label text=""/></row>
+  <row><button text="−10 s" ontap="rewind10"/><button text="Play / pause" ontap="playPause"/><button text="+10 s" ontap="forward10"/></row>
+  <row><button text="Volume −" ontap="volumeDown"/><button text="Volume +" ontap="volumeUp"/></row>
+  <row><button text="Audio tracks" ontap="audioTracks"/><button text="Subtitles" ontap="subtitles"/></row>
+</layout>

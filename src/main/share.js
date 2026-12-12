@@ -220,7 +220,7 @@ const isLoopback = (remote) => /^127\./.test(plainAddress(remote)) || remote ===
  * The networks to share on. Android 11 and later refuse the interface list to apps, so then
  * the address the system would send to the SSDP group from stands in, as a /16.
  */
-async function currentNetworks() {
+export async function currentNetworks() {
   try {
     const list = lanNetworks(os.networkInterfaces());
     if (list.length > 0) return list;
