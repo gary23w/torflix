@@ -21,6 +21,25 @@ export class SettingsView {
     /** Sharing to TVs: its name, addresses and any problem (shareStatus). */
     this.share = null;
     this.fieldErrors = new Map();
+    this.search = h('input#settings-search', {
+      type: 'search',
+      placeholder: 'Find a setting',
+      autocomplete: 'off',
+      oninput: () => this.#findSettings(),
+    });
+    this.matches = h('p.settings-matches', { role: 'status', hidden: true });
+    this.notices = h('div');
+    this.sections = h('div.settings-sections');
+    replace(this.root, h('section.page.settings-page', { 'aria-labelledby': 'settings-heading' },
+      h('header.settings-head', null,
+        h('h2#settings-heading', { tabindex: '-1' }, 'Settings'),
+        h('label.sr-only', { for: 'settings-search' }, 'Search settings'),
+        this.search,
+      ),
+      this.notices,
+      this.matches,
+      this.sections,
+    ));
     this.render();
   }
 
@@ -81,8 +100,33 @@ export class SettingsView {
     return parts;
   }
 
+  #findSettings() {
+    if (!this.view) return;
+    const terms = this.search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    const searching = terms.length > 0;
+    const tv = document.documentElement.classList.contains('tv');
+    let count = 0;
+    for (const section of this.sections.children) {
+      const rows = [...section.querySelectorAll('.field')];
+      const title = section.querySelector('h3').textContent;
+      const matches = (text) => terms.every((word) => text.toLowerCase().includes(word));
+      let visible = 0;
+      for (const row of rows) {
+        const shown = !(tv && row.classList.contains('desktop-only')) && matches(title + ' ' + row.textContent);
+        row.hidden = searching && !shown;
+        row.classList.toggle('settings-match', searching && shown);
+        if (shown) visible++;
+      }
+      if (!rows.length && matches(section.textContent)) visible = 1;
+      section.hidden = searching && visible === 0;
+      count += visible;
+    }
+    this.matches.hidden = !searching;
+    this.matches.textContent = count ? `${count} ${count === 1 ? 'match' : 'matches'}` : 'No settings match';
+  }
+
   render() {
-    if (!this.view) return replace(this.root, h('section.page', null, h('h2', null, 'Settings'), h('p.empty', null, 'Loading…')));
+    if (!this.view) return replace(this.sections, h('p.empty', null, 'Loading…'));
     const s = this.view.settings;
     const onComputer = this.api.platform === 'desktop' || this.api.platform === undefined || this.api.platform === null;
     const onTv = this.api.platform === 'android-tv';
@@ -138,14 +182,10 @@ export class SettingsView {
     const restart = this.view.restartRequired.length > 0 ? h('div.notice', null, 'Some changes apply after Torflix restarts: ', this.view.restartRequired.join(', ')) : null;
     const usage = this.usage;
 
+    replace(this.notices, warnings, restart);
     replace(
-      this.root,
-      h(
-        'section.page.settings-page',
-        { 'aria-labelledby': 'settings-heading' },
-        h('h2#settings-heading', { tabindex: '-1' }, 'Settings'),
-        warnings,
-        restart,
+      this.sections,
+      [
         section(
           'Playback',
           select('playback.defaultSpeed', 'Default speed', 'Speed new videos start at.', s.playback.defaultSpeed, [['0.75', '0.75×'], ['1', '1×'], ['1.25', '1.25×'], ['1.5', '1.5×'], ['1.75', '1.75×'], ['2', '2×'], ['2.5', '2.5×'], ['3', '3×']], (v) => this.update({ playback: { defaultSpeed: Number(v) } })),
@@ -388,8 +428,9 @@ export class SettingsView {
             ),
           ),
         ),
-      ),
+      ],
     );
+    this.#findSettings();
   }
 }
 
