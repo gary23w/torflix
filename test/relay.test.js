@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { Relay, leavePeersTheirs } from '../src/web/relay.js';
+import { Relay, leavePeersTheirs, relayShare, seedAddress } from '../src/web/relay.js';
 import { Reach, onlyPlayable } from '../src/web/reach.js';
 import { createRelay } from '../relay/relay.js';
 
@@ -13,13 +13,27 @@ test('the relay is asked whether it answers at most once a minute', async () => 
   let asked = 0;
   let at = 0;
   const social = { account: { address: 'Member', token: 's' }, signIn: async () => {} };
-  const relay = new Relay({ address: 'https://relay.test/v1/relay', reach: null, social, now: () => at, fetchImpl: async (url) => (asked++, assert.equal(url, 'https://relay.test/v1/relay/health'), answer(200, { ok: true })) });
+  const tickets = [];
+  const relay = new Relay({
+    address: 'https://relay.test/v1/relay',
+    reach: null,
+    social,
+    now: () => at,
+    fetchImpl: async (url) => {
+      // Whether this member may use it: their ticket, asked for once and kept for hours.
+      if (url.endsWith('/ticket')) return (tickets.push(url), answer(200, { ticket: 't', expires: at + 12 * 3600_000 }));
+      asked++;
+      assert.equal(url, 'https://relay.test/v1/relay/health');
+      return answer(200, { ok: true });
+    },
+  });
   assert.equal(await relay.available(), true);
   assert.equal(await relay.available(), true);
   assert.equal(asked, 1);
   at = 61_000;
   await relay.available();
   assert.equal(asked, 2);
+  assert.equal(tickets.length, 1, 'the ticket is kept');
   assert.equal(await new Relay({ address: '', reach: null }).available(), false);
   // Nobody without an account.
   assert.equal(await new Relay({ address: 'https://x', reach: null, social: { account: null }, fetchImpl: async () => answer(200, { ok: true }) }).available(), false);
@@ -48,12 +62,31 @@ test('a torrent nobody in reach has gets the relay as a source once its details 
   engine.emit('added', entry);
   torrent.emit('ready');
   await new Promise((r) => setTimeout(r, 5));
-  assert.deepEqual(seeds, [`https://relay.test/v1/relay/TICKET/${A}/`]);
+  // No files known of this stand-in: asked as a torrent of one file, by a name after the slash.
+  assert.deepEqual(seeds, [`https://relay.test/v1/relay/TICKET/${A}/file`]);
   // Signed in first, then one ticket, kept for the next torrent.
   assert.deepEqual(calls, [['https://relay.test/v1/relay/ticket', 'Bearer session']]);
   assert.equal(await relay.ticket(), 'TICKET');
   assert.equal(calls.length, 1);
   assert.equal(entry.relayed, true);
+});
+
+test('the relay is asked for a torrent of one file at an address that does not end in a slash', () => {
+  // The relay's host does not pass on an address ending in a slash, and the engine asks a
+  // torrent of one file at the very address it was given.
+  assert.equal(seedAddress('https://relay.test/v1/relay', 'T', A, { files: [{}] }), `https://relay.test/v1/relay/T/${A}/file`);
+  // Several files: the engine adds each file's path after the slash itself.
+  assert.equal(seedAddress('https://relay.test/v1/relay', 'T', A, { files: [{}, {}] }), `https://relay.test/v1/relay/T/${A}/`);
+});
+
+test('a bridge that delivers takes over from the relay, and one that stalls gets it back', () => {
+  // No bridge: the relay has the pieces no peer in reach has.
+  assert.equal(relayShare({ bridged: false, delivered: true, helping: false }), 'rest');
+  // A bridge said yes and nothing of it has arrived: the relay is still the start.
+  assert.equal(relayShare({ bridged: true, delivered: false, helping: false }), 'rest');
+  assert.equal(relayShare({ bridged: true, delivered: true, helping: false }), 'none');
+  // It delivered once and now trickles: a video would stop, so the relay sends every piece.
+  assert.equal(relayShare({ bridged: true, delivered: true, helping: true }), 'all');
 });
 
 /** A torrent client that has one torrent of two files, every piece held. */
