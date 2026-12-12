@@ -686,7 +686,7 @@ test('a permanent download follows the managed cache through an alias, never a r
   const managed = await managedCacheDir(root, selected);
   const infoHash = 'a'.repeat(40);
   const item = { id: 'saved', source: 'source', infoHash, fileIndex: 0, torrentName: 'Film', title: 'Film',
-    sizeBytes: 4, filePath: 'Film.mkv', storageRoot: selected, retention: 'permanent' };
+    sizeBytes: 4, filePath: 'Film.mkv', storageRoot: path.toNamespacedPath(selected), retention: 'permanent' };
   const file = path.join(root, 'offline.json');
   await writeFile(file, JSON.stringify({ items: [item] }));
   const engine = new Engine({ downloadDir: await managedCacheDir(root, alias), legacyDir: alias });
