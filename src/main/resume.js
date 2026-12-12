@@ -10,6 +10,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 const HASH_RE = /^[0-9a-f]{40}$/;
+const BITFIELD_RE = /^[0-9a-f]{40}\.bitfield$/;
 /** How often a downloading torrent's piece map is saved. */
 const SAVE_EVERY_MS = 15_000;
 /** Resume pairs kept; the least recently used go first. */
@@ -21,10 +22,42 @@ export class ResumeStore {
     /** Pending piece-map saves, by info hash. */
     this.timers = new Map();
     this.ready = fsp.mkdir(dir, { recursive: true }).catch(() => {});
+    this.androidSession = null;
+    this.ignoreSavedBitfields = false;
   }
 
   #path(infoHash, ext) {
     return path.join(this.dir, `${infoHash}.${ext}`);
+  }
+
+  /** A stopped Android child may have written pieces after its last saved map. */
+  async beginAndroidSession() {
+    const marker = path.join(this.dir, '.android-engine-open');
+    try {
+      await this.ready;
+      try {
+        await fsp.writeFile(marker, '', { flag: 'wx' });
+      } catch (err) {
+        if (err.code !== 'EEXIST') throw err;
+        const names = await fsp.readdir(this.dir);
+        // Keep metadata, so a torrent can verify its files again without finding a peer.
+        await Promise.all(names.filter((name) => BITFIELD_RE.test(name))
+          .map((name) => fsp.rm(path.join(this.dir, name), { force: true })));
+      }
+      this.androidSession = marker;
+    } catch (err) {
+      // Playback can continue if the resume store is unwritable, with a disk check on add.
+      this.ignoreSavedBitfields = true;
+      console.warn(`[resume] could not prepare Android resume data: ${err.message}`);
+    }
+  }
+
+  async endAndroidSession() {
+    if (this.androidSession) {
+      await fsp.rm(this.androidSession, { force: true }).catch((err) => {
+        console.warn(`[resume] could not close Android resume session: ${err.message}`);
+      });
+    }
   }
 
   /**
@@ -42,7 +75,7 @@ export class ResumeStore {
       }
     };
     const torrentFile = read('torrent');
-    const bitfield = torrentFile ? read('bitfield') : null;
+    const bitfield = torrentFile && !this.ignoreSavedBitfields ? read('bitfield') : null;
     if (torrentFile) {
       // Touch it, so pruning keeps what is used.
       const now = new Date();
@@ -99,7 +132,9 @@ export class ResumeStore {
 
   /** Saves the piece maps of these torrents now (before quitting or removing). */
   async flush(torrents) {
-    await Promise.all(torrents.filter((t) => t && !t.destroyed && t.ready).map((t) => this.saveBitfield(t).catch(() => {})));
+    const saved = await Promise.all(torrents.filter((t) => t && !t.destroyed && t.ready)
+      .map((t) => this.saveBitfield(t).then(() => true, () => false)));
+    return saved.every(Boolean);
   }
 
   /** Forgets a torrent whose data was deleted. */

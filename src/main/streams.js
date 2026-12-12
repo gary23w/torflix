@@ -263,7 +263,7 @@ export class Streams {
     }
     if (Number.isFinite(lastSeekMs)) s.lastSeekMs = lastSeekMs;
     s.revision += 1;
-    this.library.progress(s.infoHash, s.fileIndex, { positionSecs: s.positionSecs, durationSecs: s.durationSecs, ended, revision: s.revision });
+    return this.library.progress(s.infoHash, s.fileIndex, { positionSecs: s.positionSecs, durationSecs: s.durationSecs, ended, revision: s.revision });
   }
 
   /**
