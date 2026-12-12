@@ -70,7 +70,7 @@ async function legacyFile(root, file) {
   return { relative, source, stat, file };
 }
 
-/** Read only the piece that can establish a legacy file's ownership. */
+/** Check a whole piece, including any part in a neighbouring file. */
 async function matchesPiece(torrent, files, fileIndex, piece) {
   const start = piece * torrent.pieceLength;
   const end = Math.min(start + torrent.pieceLength, torrent.length);
@@ -104,26 +104,23 @@ async function matchesPiece(torrent, files, fileIndex, piece) {
   return consumed === size && digest.digest('hex') === torrent.pieces[piece];
 }
 
-async function legacyMatches(torrent, files, bitfield) {
+// The selected folder can also contain personal files. A name, size or single
+// matching piece is not proof that we can move the file into disposable storage.
+async function legacyMatches(torrent, files) {
   const checked = new Map();
   const matched = [];
   for (const [index, entry] of files.entries()) {
-    if (!entry) continue;
+    if (!entry || entry.stat.size !== entry.file.length) continue;
     const { offset, length } = entry.file;
     const first = Math.floor(offset / torrent.pieceLength);
     const last = Math.floor((offset + length - 1) / torrent.pieceLength);
-    // A sparse file can have pieces far from its start. The old map is a hint
-    // about what to read, so the piece still has to match the metainfo.
-    let sample = first;
-    if (bitfield) {
-      for (let piece = first; piece <= last; piece++) {
-        if (bitfield[piece >> 3] & (0x80 >> (piece & 7))) { sample = piece; break; }
-      }
-    }
-    for (const piece of new Set([sample, first, last])) {
+    if (!Number.isSafeInteger(first) || first < 0 || last < first || last >= torrent.pieces.length) continue;
+    let piece = first;
+    for (; piece <= last; piece++) {
       if (!checked.has(piece)) checked.set(piece, await matchesPiece(torrent, files, index, piece));
-      if (checked.get(piece)) { matched.push(entry); break; }
+      if (!checked.get(piece)) break;
     }
+    if (piece > last) matched.push(entry);
   }
   return matched;
 }
@@ -239,7 +236,7 @@ export class TorrentStorage {
     return roots;
   }
 
-  async importFlatCache(hash, storage, torrent, bitfield) {
+  async importFlatCache(hash, storage, torrent) {
     const roots = await this.flatCacheRoots(hash, true);
     if (!roots.length) return false;
     const canonicalCache = await fs.promises.realpath(this.downloadDir);
@@ -250,7 +247,7 @@ export class TorrentStorage {
       const canonicalRoot = await fs.promises.realpath(root);
       const files = [];
       for (const file of torrent.files) files.push(await legacyFile(canonicalRoot, file));
-      for (const { relative, source, stat, file } of await legacyMatches(torrent, files, bitfield)) {
+      for (const { relative, source, stat, file } of await legacyMatches(torrent, files)) {
         await this.prepare(storage);
         if (path.relative(await fs.promises.realpath(storage), canonicalStorage)) {
           throw new EngineError('storage', 'Invalid torrent import directory.');

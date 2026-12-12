@@ -210,7 +210,7 @@ export class Library extends EventEmitter {
     } else it.watchCheckpoint = previousCheckpoint;
     if (!ended && !watchedSecs && !seekedDuringPlayback && it.positionSecs === oldPosition && it.durationSecs === oldDuration && it.completed === wasComplete) return;
     it.updatedAtSecs = Math.floor(now / 1000);
-    this.#save();
+    return this.#save();
   }
 
   remove(infoHash, fileIndex) {
@@ -247,8 +247,9 @@ export class Library extends EventEmitter {
 
   #save() {
     this.revision += 1;
-    this.libraryStore.save({ version: 1, items: this.items });
+    const saved = this.libraryStore.save({ version: 1, items: this.items });
     this.emit('library-changed');
+    return saved;
   }
 
   flush() {

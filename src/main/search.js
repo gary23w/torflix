@@ -154,7 +154,7 @@ class Search extends EventEmitter {
   }
 
   /** The response as the UI sees it: ranked, with reasons and a best pick. */
-  response(audioLanguage = '') {
+  response(audioLanguage = '', providerScope = this.providerScope) {
     let excludedAudioLanguage = 0;
     const results = [...this.found.values()].flatMap((c) => {
       const quality = parseQuality(c.title, c.category, c.sizeBytes, kindOfCategoryIds(c.categoryIds), { audioConverts: this.audioConverts, browser: this.browser });
@@ -190,12 +190,12 @@ class Search extends EventEmitter {
     const ranked = rank(results, this.query).slice(0, this.limit);
     for (const r of ranked) delete r.watchScore;
     return { results: ranked, indexers: [...this.indexers], excludedAdult: this.excludedAdult,
-      audioLanguage, indexScope: this.providerScope, excludedAudioLanguage };
+      audioLanguage, indexScope: providerScope, excludedAudioLanguage };
   }
 
-  progress(audioLanguage = this.audioLanguage) {
+  progress(audioLanguage = this.audioLanguage, providerScope = this.providerScope) {
     return {
-      response: this.response(audioLanguage),
+      response: this.response(audioLanguage, providerScope),
       completed: this.completed,
       total: Math.max(this.total, this.completed),
       done: this.done,
@@ -314,7 +314,8 @@ export class SearchService {
     if (hit) {
       const search = hit.search;
       // Cache the merged listings, then apply the preference of this new search.
-      queueMicrotask(() => this.sink?.(id, { ...search.progress(audioLanguage), cached: true }));
+      const scope = this.providerScope;
+      queueMicrotask(() => this.sink?.(id, { ...search.progress(audioLanguage, scope), cached: true }));
       return id;
     }
     const search = new Search({ id, query: text, categories: cats, hideAdult: s.hideAdult, limit, providerScope: this.providerScope, audioConverts: this.audioConverts, browser: this.browser });
