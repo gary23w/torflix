@@ -112,6 +112,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   const library = new Library(dataDir);
   // Saved metadata and volume-bound piece maps let unchanged downloads reopen directly.
   const resume = new ResumeStore(path.join(dataDir, 'resume'));
+  if (onTv) await resume.beginAndroidSession();
   // On a computer the engine also meets peers over WebRTC, through WebSocket trackers: that is
   // how Torflix in a browser tab (src/web), which can reach no ordinary peer, gets what this
   // one has. The TV and Raspberry Pi bundles have no WebRTC (tools/android/webrtc-stub.js).
@@ -220,13 +221,14 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
         await preloader.destroy();
         await share.close();
         await server.close();
-        await engine.destroy();
+        const resumeSaved = await engine.destroy();
         await releaseNative();
         await settings.flush();
         await library.flush();
         await offline.flush();
         await metadata.flush();
         await browse.flush();
+        if (platform === 'android-tv' && resumeSaved) await resume.endAndroidSession();
       })(),
       new Promise((r) => setTimeout(r, 15_000)),
     ]);

@@ -3,6 +3,7 @@
 // The download cache: how much space it uses, what can be cleared safely (finished, unqueued
 // downloads nothing has open), and the automatic limits (size cap, expiry of old downloads).
 
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -23,19 +24,38 @@ async function cacheStat(file) {
   });
 }
 
+function cacheRecord(dataDir, canonical) {
+  const key = createHash('sha256').update(process.platform === 'win32' ? canonical.toLowerCase() : canonical).digest('hex');
+  return path.join(dataDir, 'cache-roots', key);
+}
+
+// Path-only offline entries predate volume binding. Never give those jobs to
+// a replacement mounted at the same path, even after another restart.
+export function originalCache(dataDir, cacheDir) {
+  const canonical = path.dirname(cacheDir);
+  try {
+    const id = fs.readFileSync(cacheRecord(dataDir, canonical) + '.original', 'utf8');
+    return CACHE_ID.test(id) ? cachePath(canonical, id) : null;
+  } catch (error) {
+    if (error.code === 'ENOENT') return cacheDir;
+    throw error;
+  }
+}
+
 // The selected folder may contain personal files. Only a directory created by this
 // installation and identified in its private profile belongs to the cache.
 export async function managedCacheDir(dataDir, root, { inspect = false, replaceMissing = false } = {}) {
   const canonical = await fsp.realpath(root);
-  const key = createHash('sha256').update(process.platform === 'win32' ? canonical.toLowerCase() : canonical).digest('hex');
-  const registry = path.join(dataDir, 'cache-roots');
-  const record = path.join(registry, key);
+  const record = cacheRecord(dataDir, canonical);
+  const registry = path.dirname(record);
   const previous = await fsp.readFile(record, 'utf8').catch((error) => {
     if (error.code === 'ENOENT') return null;
     throw error;
   });
-  if (previous !== null) {
-    if (!CACHE_ID.test(previous)) throw new Error('Invalid Torflix cache location.');
+  if (previous !== null && !CACHE_ID.test(previous) && (inspect || !replaceMissing)) {
+    throw new Error('Invalid Torflix cache location.');
+  }
+  if (previous !== null && CACHE_ID.test(previous)) {
     const owned = cachePath(canonical, previous);
     const marker = volumeMarker(canonical, previous);
     const folder = await cacheStat(owned);
@@ -67,12 +87,17 @@ export async function managedCacheDir(dataDir, root, { inspect = false, replaceM
   await fsp.mkdir(owned);
   try {
     await fsp.writeFile(marker, id, { flag: 'wx' });
+    await fsp.writeFile(temporary, id, { flag: 'wx' });
     if (previous === null) {
-      await fsp.writeFile(record, id, { flag: 'wx' });
+      // Publish a complete record without replacing a concurrent registration.
+      await fsp.link(temporary, record);
+      await fsp.unlink(temporary).catch(() => {});
     } else {
       // An explicitly chosen replacement gets a separate cache identity. Keep
       // the previous record if the replacement cannot be saved.
-      await fsp.writeFile(temporary, id, { flag: 'wx' });
+      await fsp.link(record, record + '.original').catch((error) => {
+        if (error.code !== 'EEXIST') throw error;
+      });
       await fsp.rename(temporary, record);
     }
   } catch (error) {
@@ -295,6 +320,9 @@ export class Cache {
   /** Torrent storage protected by the offline catalogue or playback queue. */
   #protectedHashes(expiringHash = null) {
     const hashes = new Set(this.offline?.items.filter((item) => !this.offline.isCachedTemporary(item)).map((item) => item.infoHash));
+    for (const item of this.offline?.otherRoots ?? []) {
+      if (!item.cacheRoot) hashes.add(item.infoHash);
+    }
     for (const item of this.library.queue.items) {
       const hash = item.infoHash ?? magnetHash(item.source, MAX_TORRENT_LINK_LENGTH);
       // Resume needs the file identity and position, not its old streaming buffer.
