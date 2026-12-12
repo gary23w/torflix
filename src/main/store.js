@@ -40,6 +40,18 @@ export class JsonStore {
     }
   }
 
+  // A confirmed history removal must reach disk before success is reported.
+  saveSync(value) {
+    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    const tmp = this.file + '.' + process.pid + '.sync.tmp';
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8');
+      fs.renameSync(tmp, this.file);
+    } finally {
+      fs.rmSync(tmp, { force: true });
+    }
+  }
+
   /** Writes the value; writes are serialized and atomic. */
   save(value) {
     const text = JSON.stringify(value, null, 2);
