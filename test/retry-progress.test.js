@@ -60,7 +60,7 @@ test('the queue command waits for the new queue file before replying', async (t)
   let replied = false;
   const save = invokeCommand(commands, 'saveQueue', [queue]).then((value) => { replied = true; return value; });
   try {
-    await Promise.race([waiting, report.then(() => assert.fail('report returned before replacing the file'))]);
+    await Promise.race([waiting, save.then(() => assert.fail('queue returned before replacing the file'))]);
     assert.equal(replied, false);
     assert.deepEqual(new Library(dir).loadQueue(), emptyQueue());
   } finally {
