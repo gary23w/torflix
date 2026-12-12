@@ -70,3 +70,21 @@ test('the queue command waits for the new queue file before replying', async (t)
   assert.equal(result.ok, true);
   assert.deepEqual(new Library(dir).loadQueue(), result.value);
 });
+
+test('a rejected queue write never reaches the scheduler or the next session', async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'torflix-rejected-queue-'));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const library = new Library(dir);
+  const commands = createCommands({ library }, {});
+  const infoHash = 'b'.repeat(40);
+  const queue = { ...emptyQueue(), items: [{ id: 'fixture', source: 'magnet:?xt=urn:btih:' + infoHash,
+    infoHash, fileIndex: 0, title: 'Fixture', torrentName: null, sizeBytes: null }] };
+  let published = false;
+  library.on('queue-changed', () => { published = true; });
+  t.mock.method(fsp, 'rename', async () => { throw Object.assign(new Error('Disk full'), { code: 'ENOSPC' }); });
+  const result = await invokeCommand(commands, 'saveQueue', [queue]);
+  assert.equal(result.ok, false);
+  assert.equal(published, false);
+  assert.deepEqual(library.loadQueue(), emptyQueue());
+  assert.deepEqual(new Library(dir).loadQueue(), emptyQueue());
+});

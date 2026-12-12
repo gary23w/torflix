@@ -95,6 +95,11 @@ export function createCommands(ctx, platform) {
     engine: 'WebTorrent',
     downloadDir,
   }));
+  if (platform.updates) {
+    handle('checkForUpdates', (manual) => platform.updates.check(manual === true));
+    handle('installUpdate', (version) => platform.updates.install(version));
+    handle('cancelUpdate', (version) => platform.updates.cancel(version));
+  }
   handle('rendererReady', () => {
     ctx.onRendererReady?.();
     return true;
@@ -272,8 +277,8 @@ export function createCommands(ctx, platform) {
   });
   handle('loadQueue', () => library.loadQueue());
   handle('saveQueue', async (q) => {
-    const queue = library.saveQueue(q);
-    if (await library.queueStore.flush() === false) throw fail('queueSave', 'Could not save the queue.');
+    const queue = await library.saveQueue(q);
+    if (queue === false) throw fail('queueSave', 'Could not save the queue.');
     return queue;
   });
   handle('queueDownloads', () => downloads.current());
@@ -301,6 +306,18 @@ export function createCommands(ctx, platform) {
   handle('social', (action, args) => {
     if (typeof action !== 'string' || action.length > 32 || (args !== undefined && args !== null && typeof args !== 'object')) throw fail('badRequest', 'That is not a community request.');
     return ctx.social.call(action, args ?? {});
+  });
+
+  // The bridge (bridge.js): its state for Settings, and, on a TV, the asks the app's WebView
+  // brings from the bridge swarm (android/tv-bridge.js).
+  handle('bridge', async (action, arg) => {
+    const { bridge, quic } = ctx;
+    if (!bridge) throw fail('badRequest', 'This Torflix has no bridge.');
+    if (action === 'status') return { ...bridge.status(), remote: bridge.remote, trackers: bridge.trackers, pipes: bridge.pipes?.ports.size ?? 0, quic: quic?.status() ?? null };
+    if (!bridge.remote) throw fail('badRequest', 'That is not a bridge request.');
+    if (action === 'answer' && arg && typeof arg === 'object') return bridge.answer(arg);
+    if (action === 'fetch' && typeof arg === 'string' && arg.length <= 40) return bridge.fetchAccepted(arg);
+    throw fail('badRequest', 'That is not a bridge request.');
   });
 
   handle('previewFile', async (id, fileIndex) => {

@@ -86,10 +86,11 @@ export class Library extends EventEmitter {
     return structuredClone(this.queue);
   }
 
-  saveQueue(q) {
+  async saveQueue(q) {
     const clean = validateQueue(q);
+    // The scheduler acts on queue-changed immediately. Publish only accepted work.
+    if (await this.queueStore.save(clean) === false) return false;
     this.queue = clean;
-    this.queueStore.save(clean);
     this.emit('queue-changed', clean);
     return clean;
   }
