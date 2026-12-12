@@ -101,6 +101,7 @@ export class SettingsView {
   }
 
   #findSettings() {
+    if (!this.view) return;
     const terms = this.search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
     const searching = terms.length > 0;
     const tv = document.documentElement.classList.contains('tv');
