@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Library } from '../src/main/library.js';
 import { createCommands } from '../src/main/commands.js';
 import { identityOf, progressFor, Titles } from '../src/main/titles.js';
-import { localWatchSnapshot } from '../src/main/watch-history.js';
+import { localWatchSnapshot, MAX_WATCH_RECORDS } from '../src/main/watch-history.js';
 import { WatchSync } from '../src/main/watch-sync.js';
 import { titleActions } from '../src/renderer/lib/title-actions.js';
 import { continueWatching } from '../src/renderer/views/browse.js';
@@ -208,4 +208,63 @@ test('a partial rewatch on another copy keeps the episode watched in the portabl
   assert.equal(rows[0].completed, true);
   assert.equal(rows[0].replaying, true);
   assert.equal(rewatch.watchCheckpoint.completed, false);
+});
+
+test('clearing a full peer history twice keeps unchanged episodes cleared', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'torflix-full-history-'));
+  const rows = Array.from({ length: MAX_WATCH_RECORDS }, (_, i) => ({
+    ...pcEpisode, fileIndex: i, episode: { ...episode, episode: i + 1 },
+    watchCheckpoint: { at: 10000 - i, positionSecs: 20, durationSecs: 120 },
+  }));
+  const library = { revision: 0, list: () => rows };
+  const tv = new WatchSync({ dataDir: path.join(root, 'tv'), library, networks });
+  const client = () => new WatchSync({ dataDir: path.join(root, 'pc'), library: { list: () => [] }, networks });
+  let pc = client();
+  t.after(async () => {
+    await Promise.all([tv.close(), pc.close()]);
+    await rm(root, { recursive: true, force: true });
+  });
+  const { invite: { codes: [code] } } = await tv.makeInvite();
+  await pc.connect(code);
+  assert.equal(pc.remote.rows.length, MAX_WATCH_RECORDS);
+  for (let i = 1; i <= 2; i++) {
+    await pc.clearImportedHistory();
+    await pc.close();
+    library.revision++;
+    rows[1500].watchCheckpoint.positionSecs += 10;
+    pc = client();
+    const synced = once(pc, 'history', networkTimeout());
+    pc.start();
+    await synced;
+    assert.deepEqual(pc.remote.rows.map((row) => row.release.episode), [1501]);
+  }
+});
+
+test('disconnect reports failed history removal, revokes the link and retries cleanup on restart', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'torflix-disconnect-'));
+  const dataDir = path.join(root, 'pc');
+  const tv = new WatchSync({ dataDir: path.join(root, 'tv'), library: new Library(path.join(root, 'tv')), networks });
+  const client = () => new WatchSync({ dataDir, library: new Library(dataDir), networks });
+  let pc = client();
+  t.after(async () => {
+    await Promise.all([tv.close(), pc.close(), tv.library.flush()]);
+    await rm(root, { recursive: true, force: true });
+  });
+  played(tv.library, tvFilm, 210);
+  const { invite: { codes: [code] } } = await tv.makeInvite();
+  await pc.connect(code);
+  await pc.historyStore.flush();
+  assert.equal(pc.historyStore.loadSync().rows.length, 1);
+  t.mock.method(pc.historyStore, 'save', async (_, options) => {
+    if (options?.strict) throw new Error('Disk full');
+    return false;
+  });
+  await assert.rejects(pc.disconnect(), /could not remove/i);
+  assert.equal(pc.status().paired, false);
+  assert.match(pc.status().issue, /could not remove/i);
+  assert.deepEqual(pc.history(), []);
+  await pc.close();
+  pc = client();
+  assert.equal(pc.status().paired, false);
+  assert.deepEqual(JSON.parse(await readFile(path.join(dataDir, 'watch-sync-peer.json'), 'utf8')), {});
 });

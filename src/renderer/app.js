@@ -642,7 +642,17 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
       if (native) player.prepareNative(seq, item.title);
     }
     queue = Q.queueAfterOpening(queueAtPress, queue, state.queue, item.id);
-    const stillQueued = queue.items.some((row) => row.id === item.id);
+    // A season pack only identifies the file after opening. Keep an explicit
+    // playlist row in its original position instead of replacing it with a cursor.
+    const openingRow = queue.items.find((row) => row.id === item.id);
+    if (openingRow?.playbackOnly) {
+      const saved = queue.items.find((row) => !row.playbackOnly && row.infoHash === info.infoHash && row.fileIndex === info.fileIndex);
+      if (saved) {
+        queue = Q.removeItems(queue, [item.id]);
+        item = saved;
+      }
+    }
+    const stillQueued = Boolean(openingRow);
     copyRun.tried.add(info.infoHash.toLowerCase());
     // The same stream again (Play pressed twice, or a copy already playing): keep watching, no
     // reload; it is this item's now.
@@ -667,9 +677,9 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
       torrentName: info.torrentName,
       sizeBytes: info.length,
     });
-    // An episode of a pack that was queued already: one row for it, the one playing.
+    // An explicit queue item can also resolve to a file already in the queue.
     const twins = patched.items.filter((i) => i.id !== item.id && i.infoHash === info.infoHash && i.fileIndex === info.fileIndex).map((i) => i.id);
-    if (twins.length > 0) patched = Q.removeItems(patched, twins);
+    if (stillQueued && twins.length > 0) patched = Q.removeItems(patched, twins);
     // Playing is set before the queue redraws, so its row says Playing, not Last played.
     state.playing = { info, itemId: item.id, ended: false };
     // The discussion panel, if open, follows the video.
@@ -687,7 +697,7 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
     if (native && (!previous || opened)) player.cancelNative(seq);
     if (!previous || state.playing !== previous || opened) {
       state.playing = null;
-      queuePanel.renderList();
+      updateRail();
       // A browser tab can offer the app when it cannot reach a copy itself.
       showIdleStage(err.message, api.platform === 'web' ? item : null);
     }

@@ -13,6 +13,7 @@ import { localWatchSnapshot, MAX_WATCH_RECORDS, syncedWatchHistory, watchRecord 
 
 const ROUTE = '/torflix-watch-sync/v1';
 const POLL_MS = 8000;
+const CLEANUP_ERROR = 'Disconnected, but Torflix could not remove the saved peer history. Restart Torflix to retry.';
 const TIMEOUT_MS = 4500;
 const INVITE_MS = 5 * 60_000;
 const MAX_PACKET = 4 * 1024 * 1024;
@@ -105,6 +106,15 @@ export class WatchSync extends EventEmitter {
     this.revision = 0;
 
     const saved = this.historyStore.loadSync();
+    // Disconnect revokes the link first. Finish erasing a stranded snapshot
+    // if the previous run stopped or the disk was full between the two writes.
+    if (!this.link && Object.keys(saved).length) {
+      try {
+        this.historyStore.saveSync({});
+      } catch {
+        this.issue = CLEANUP_ERROR;
+      }
+    }
     if (this.link && saved.clientId === this.link.clientId) {
       if (Array.isArray(saved.discarded)) {
         this.discarded = new Set(saved.discarded.slice(-MAX_WATCH_RECORDS)
@@ -258,13 +268,18 @@ export class WatchSync extends EventEmitter {
       this.sent = null;
       this.lastSync = null;
       this.issue = null;
-      void this.historyStore.save({});
       clearTimeout(this.inviteTimer);
       this.controller?.abort();
       await this.listenPromise;
       await this.#stopServer();
+      try {
+        await this.historyStore.save({}, { strict: true });
+      } catch {
+        this.issue = CLEANUP_ERROR;
+      }
       this.emit('history');
       this.#statusChanged();
+      if (this.issue) throw new Error(this.issue);
       return this.status();
     } finally {
       this.busy = false;
@@ -288,7 +303,15 @@ export class WatchSync extends EventEmitter {
 
   #receive(remote) {
     if (!remote || remote.digest === this.remote?.digest) return;
-    this.remote = { digest: remote.digest, rows: remote.rows.filter((row) => !this.discarded.has(digestOf(row))) };
+    // Keep cleared rows still in the peer's snapshot at the end. When the
+    // next clear hits the cap, superseded checkpoints drop out first.
+    const rows = remote.rows.filter((row) => {
+      const id = digestOf(row);
+      if (!this.discarded.delete(id)) return true;
+      this.discarded.add(id);
+      return false;
+    });
+    this.remote = { digest: remote.digest, rows };
     this.historyStore.save({ clientId: this.link.clientId, ...this.remote, discarded: [...this.discarded] });
     this.emit('history');
   }

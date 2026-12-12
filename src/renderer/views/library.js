@@ -184,7 +184,7 @@ export class LibraryView {
     const pct = it.durationSecs ? Math.min(100, (it.positionSecs / it.durationSecs) * 100) : 0;
     const left = it.durationSecs ? Math.max(0, it.durationSecs - it.positionSecs) : null;
     const canResume = resumePosition(it) !== null;
-    const state = it.completed ? 'Watched' : canResume && left !== null ? `${formatTime(left)} left · stopped at ${formatTime(it.positionSecs)}` : it.positionSecs > 0 ? `Stopped at ${formatTime(it.positionSecs)}` : 'Opened';
+    const state = it.completed && !canResume ? 'Watched' : canResume && left !== null ? `${formatTime(left)} left · stopped at ${formatTime(it.positionSecs)}` : it.positionSecs > 0 ? `Stopped at ${formatTime(it.positionSecs)}` : 'Opened';
     const context = it.episode ? `${it.episode.series} · ${episodeLabel(it.episode.season, it.episode.episode)}` : it.torrentName;
     const details = [context !== it.title ? context : null, it.sizeBytes ? formatBytes(it.sizeBytes) : null];
     const lastActivity = watch?.lastPlayedAtSecs ?? watch?.updatedAtSecs;
@@ -192,7 +192,7 @@ export class LibraryView {
     if (Number.isFinite(date.getTime())) details.push(`${watch.lastPlayedAtSecs ? 'Last played' : 'Last activity'} ${historyDate.format(date)}`);
     const offlineLabel = canResume ? 'Continue offline' : 'Play offline';
     const historyLabel = canResume ? 'Continue' : it.completed ? 'Play again' : 'Play';
-    const bar = h('div.bar.watched', { style: { width: `${it.completed ? 100 : pct}%` } });
+    const bar = h('div.bar.watched', { style: { width: `${it.completed && !canResume ? 100 : pct}%` } });
     return h(
       'li.library-item',
       { dataset: { file: fileKey(it) } },

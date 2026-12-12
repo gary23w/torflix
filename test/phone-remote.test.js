@@ -377,3 +377,47 @@ test('legacy pairings survive migration and idle keys expire across restarts', a
   assert.equal((await call('/api/state', { key: idle })).status, 401);
   assert.equal((await call('/api/state', { key: active })).status, 200);
 });
+
+function webPlayer() {
+  return Object.assign(Object.create(Player.prototype), {
+    info: { streamId: 9 }, pendingStart: null, resume: { hidden: true },
+    countdown: { running: false }, cancelUpNext() { this.countdown.running = false; },
+    report() {}, renderControls() {}, showControls() {},
+    seek: { el: { setAttribute() {} }, played: { style: {} }, knob: { style: {} } },
+    video: { paused: true, currentTime: 0, duration: 120, readyState: 0,
+      pause() { this.paused = true; }, async play() { this.paused = false; } },
+  });
+}
+
+test('pausing before metadata keeps the resume position without starting playback', async () => {
+  const player = webPlayer();
+  player.resumeFrom(42);
+  assert.equal(await player.phoneCommand({ command: 'pause', streamId: 9 }), true);
+  player.video.readyState = 1;
+  player.onMeta();
+  assert.equal(player.video.currentTime, 42);
+  assert.equal(player.positionReady, true);
+  assert.equal(player.video.paused, true);
+  await player.phoneCommand({ command: 'play', streamId: 9 });
+  assert.equal(player.video.paused, false);
+});
+
+test('the remote acknowledges Play before buffering finishes', async () => {
+  const player = webPlayer();
+  let finish;
+  player.video.play = () => new Promise((resolve) => { finish = resolve; });
+  const accepted = player.phoneCommand({ command: 'play', streamId: 9 });
+  assert.equal(await Promise.race([accepted, new Promise((resolve) => setImmediate(resolve, false))]), true);
+  finish();
+});
+
+test('replaying or seeking from the phone cancels Up next', async () => {
+  for (const command of ['play', 'playPause', 'seek', 'rewind10']) {
+    const player = webPlayer();
+    player.duration = 120;
+    player.video.ended = true;
+    player.countdown.running = true;
+    assert.equal(await player.phoneCommand({ command, streamId: 9, seconds: 7 }), true);
+    assert.equal(player.countdown.running, false);
+  }
+});
