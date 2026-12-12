@@ -34,8 +34,10 @@ export async function managedCacheDir(dataDir, root, { inspect = false, replaceM
     if (error.code === 'ENOENT') return null;
     throw error;
   });
-  if (previous !== null) {
-    if (!CACHE_ID.test(previous)) throw new Error('Invalid Torflix cache location.');
+  if (previous !== null && !CACHE_ID.test(previous) && (inspect || !replaceMissing)) {
+    throw new Error('Invalid Torflix cache location.');
+  }
+  if (previous !== null && CACHE_ID.test(previous)) {
     const owned = cachePath(canonical, previous);
     const marker = volumeMarker(canonical, previous);
     const folder = await cacheStat(owned);
@@ -67,12 +69,14 @@ export async function managedCacheDir(dataDir, root, { inspect = false, replaceM
   await fsp.mkdir(owned);
   try {
     await fsp.writeFile(marker, id, { flag: 'wx' });
+    await fsp.writeFile(temporary, id, { flag: 'wx' });
     if (previous === null) {
-      await fsp.writeFile(record, id, { flag: 'wx' });
+      // Publish a complete record without replacing a concurrent registration.
+      await fsp.link(temporary, record);
+      await fsp.unlink(temporary).catch(() => {});
     } else {
       // An explicitly chosen replacement gets a separate cache identity. Keep
       // the previous record if the replacement cannot be saved.
-      await fsp.writeFile(temporary, id, { flag: 'wx' });
       await fsp.rename(temporary, record);
     }
   } catch (error) {
