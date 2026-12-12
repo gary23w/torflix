@@ -132,7 +132,9 @@ export class OfflineDownloads {
       if (!this.cacheRoot) return path.relative(folder, downloadDir) === '';
       if (!roots.has(folder)) {
         try {
-          roots.set(folder, path.relative(realpathSync(folder), path.dirname(this.cacheRoot)) === '');
+          // Match the native realpath used when registering the cache, including
+          // Windows short names and paths with a device namespace.
+          roots.set(folder, path.relative(realpathSync.native(folder), path.dirname(this.cacheRoot)) === '');
         } catch {
           roots.set(folder, false);
         }
