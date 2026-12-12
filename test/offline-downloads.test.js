@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import assert from 'node:assert/strict';
-import { access, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -97,7 +97,8 @@ test('an explicit download persists and serves verified bytes after restart with
   await mkdir(downloadDir);
   let rig;
   let free = RESERVE + 1;
-  const seeder = new WebTorrent({ tracker: false, dht: false, lsd: false, natUpnp: false, natPmp: false });
+  // The fixture connects over loopback TCP only. Windows can reserve the matching UDP port.
+  const seeder = new WebTorrent({ utp: false, tracker: false, dht: false, lsd: false, natUpnp: false, natPmp: false });
   const destroySeeder = () => new Promise((resolve) => seeder.destroyed ? resolve() : seeder.destroy(resolve));
   t.after(async () => {
     await rig?.stop();
@@ -113,7 +114,7 @@ test('an explicit download persists and serves verified bytes after restart with
     const library = new Library(dataDir);
     const resume = new ResumeStore(path.join(dataDir, 'resume'));
     const activeDir = legacy ? downloadDir : managed;
-    const engine = new Engine({ downloadDir: activeDir, legacyDir: legacy ? null : downloadDir, legacyHashes: new Set([seeded.infoHash]), settings, resume });
+    const engine = new Engine({ utp: false, downloadDir: activeDir, legacyDir: legacy ? null : downloadDir, legacyHashes: new Set([seeded.infoHash]), settings, resume });
     const server = new StreamServer();
     await Promise.all([engine.start(), server.listen()]);
     engine.client.tracker = false;
@@ -201,7 +202,7 @@ test('an explicit download persists and serves verified bytes after restart with
   const otherRoot = path.join(root, 'different-folder');
   const other = new OfflineDownloads({ dataDir, downloadDir: otherRoot, engine: {}, preloader: {} });
   assert.deepEqual(other.items, []);
-  const original = new OfflineDownloads({ dataDir, downloadDir, engine: {}, preloader: {} });
+  const original = new OfflineDownloads({ dataDir, downloadDir, engine: rig.engine, preloader: {} });
   assert.equal(original.items[0].id, temporary.item.id);
   const active = await rig.streams.start({ ...request, offlineOnly: true });
   const queued = { ...request, id: 'current', torrentName: null, sizeBytes: bytes.length };
@@ -673,4 +674,38 @@ test('a large season uses one pack lookup, batches readiness writes, and atomica
   assert.equal(offline.items.length, episodes.length);
   assert.equal(offline.items.some((item) => item.id === first.id), false);
   assert.equal((await commands.downloadOffline(request)).added, false);
+});
+
+test('a permanent download follows the managed cache through an alias, never a replacement drive', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'torflix-cache-binding-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const selected = path.join(root, 'drive');
+  const alias = path.join(root, 'alias');
+  await mkdir(selected);
+  await symlink(selected, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const managed = await managedCacheDir(root, selected);
+  const infoHash = 'a'.repeat(40);
+  const item = { id: 'saved', source: 'source', infoHash, fileIndex: 0, torrentName: 'Film', title: 'Film',
+    sizeBytes: 4, filePath: 'Film.mkv', storageRoot: selected, retention: 'permanent' };
+  const file = path.join(root, 'offline.json');
+  await writeFile(file, JSON.stringify({ items: [item] }));
+  const engine = new Engine({ downloadDir: await managedCacheDir(root, alias), legacyDir: alias });
+  engine.migrateLegacyStorage = async () => {};
+  const folder = engine.storagePath(infoHash);
+  await mkdir(folder, { recursive: true });
+  await writeFile(path.join(folder, 'Film.mkv'), 'film');
+  const offline = new OfflineDownloads({ dataDir: root, downloadDir: alias, engine });
+  assert.equal(offline.items[0].cacheRoot, managed);
+  const cache = new Cache({ managedDir: managed, engine, offline, settings: new SettingsStore(root, alias), library: new Library(root) });
+  assert.equal((await cache.usage()).reclaimableDownloads, 0);
+  assert.equal((await cache.clear()).removedDownloads, 0);
+  await rename(selected, path.join(root, 'disconnected'));
+  await mkdir(selected);
+  const replacement = await managedCacheDir(root, selected, { replaceMissing: true });
+  assert.notEqual(replacement, managed);
+  const reopen = () => new OfflineDownloads({ dataDir: root, downloadDir: selected, engine: { downloadDir: replacement } });
+  assert.equal(reopen().items.length, 0);
+  assert.equal(reopen().otherRoots.length, 1);
+  await writeFile(file, JSON.stringify({ items: [item] }));
+  assert.equal(reopen().items.length, 0, 'older catalogues also belong to the original drive');
 });
