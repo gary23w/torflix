@@ -67,10 +67,12 @@ test('Continue offline resumes a partial rewatch and Play again starts from the 
   });
   await view.refresh();
   view.list.querySelector('button').events.click();
+  assert.equal(view.list.querySelector('.bar').style.width, `${333 / 2400 * 100}%`);
   assert.deepEqual(calls[0], { positionSecs: 333, fromStart: false, offlineOnly: true });
   history = { ...history, replaying: false, positionSecs: 2400 };
   await view.refresh();
   view.list.querySelector('button').events.click();
+  assert.equal(view.list.querySelector('.bar').style.width, '100%');
   assert.deepEqual(calls[1], { positionSecs: null, fromStart: true, offlineOnly: true });
 });
 

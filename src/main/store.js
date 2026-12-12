@@ -74,9 +74,11 @@ export class JsonStore {
       } finally {
         await fsp.rm(tmp, { force: true }).catch(() => {});
       }
+      return true;
     });
     this.#chain = write.catch((err) => {
       console.error(`[store] could not save ${this.file}: ${err.message}`);
+      return false;
     });
     return strict ? write : this.#chain;
   }
