@@ -1,7 +1,7 @@
 {
   "name": "torflix",
   "productName": "Torflix",
-  "version": "0.31.1",
+  "version": "0.36.0",
   "description": "Torflix for Android TV and the desktop: browse what performs best on the swarm and stream it. Built on the design of TorrentPlayer.",
   "homepage": "https://github.com/gary23w/torflix",
   "author": {
@@ -31,9 +31,12 @@
     "android:release": "node tools/android/release.mjs"
   },
   "dependencies": {
+    "@silentbot1/nat-api": "^0.4.9",
     "bittorrent-protocol": "^5.0.9",
+    "bittorrent-tracker": "^11.2.3",
     "parse-torrent": "^11.0.24",
-    "webtorrent": "^3.0.21"
+    "webtorrent": "^3.0.21",
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "electron": "^45.0.0",
@@ -44,6 +47,14 @@
     "appId": "io.torflix.app",
     "productName": "Torflix",
     "npmRebuild": false,
+    "protocols": [
+      {
+        "name": "Torflix",
+        "schemes": [
+          "torflix"
+        ]
+      }
+    ],
     "files": [
       "src/**/*",
       "!src/android/**/*",
@@ -79,5 +90,9 @@
       "category": "Video",
       "icon": "assets/icon.png"
     }
+  },
+  "optionalDependencies": {
+    "@fails-components/webtransport": "^1.6.12",
+    "@fails-components/webtransport-transport-http3-quiche": "^1.6.12"
   }
 }

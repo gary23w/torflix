@@ -9,6 +9,9 @@
 // web app often knows early that waiting is pointless, and can say so instead of sitting on
 // "Fetching torrent details…" for the engine's full minute and a half.
 //
+// With a relay (relay.js) the wait goes on while it is asked, and this notice is for when it
+// has no answer either.
+//
 // `watchReach` collects those answers for every torrent whose details are still unknown and
 // asks `givesUp` once a second; when it says yes, the add fails with a message of its own and
 // whatever asked (Play, a title page's next copy) moves on.
@@ -20,7 +23,27 @@ const NOBODY_MS = 8000;
 const SILENCE_MS = 20_000;
 /** Peers on the trackers, none of whose offers were answered. */
 const UNANSWERED_MS = 35_000;
-const NOBODY = 'Nobody a browser can reach is sharing this copy right now. Torflix on a computer or a TV reaches far more of the swarm.';
+const NEEDS_ACCOUNT = 'Nobody a browser can reach is sharing this copy right now. Members of Torflix Social play it through the Torflix relay: create a free account under Social, then try again.';
+const NOBODY = 'Nobody is sharing this copy right now, or the Torflix relay could not reach them. Torflix on a computer or a TV reaches far more of the swarm.';
+const ELSEWHERE = 'and nobody a browser can reach is sharing this copy. Torflix on a computer or a TV plays it from the whole swarm.';
+
+/** When the relay's day ends (its allowances are counted per day in UTC), in the viewer's own time. */
+export function relayDayEnds(now = new Date()) {
+  const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+  return next.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+/**
+ * What a viewer is told when nothing in reach sends a torrent's details: why the relay did not
+ * either, when it said (src/web/relay.js `refused`), rather than that nobody is sharing it.
+ */
+export function nobodyMessage({ needsAccount = false, refused = null } = {}, now = new Date()) {
+  if (needsAccount) return NEEDS_ACCOUNT;
+  if (refused === 'relayAllowance') return `The Torflix relay has used up today's allowance for all members (it starts again at ${relayDayEnds(now)}), ${ELSEWHERE}`;
+  if (refused === 'memberAllowance') return `You have used up your Torflix relay allowance for today (it starts again at ${relayDayEnds(now)}), ${ELSEWHERE}`;
+  if (refused === 'banned') return `The Torflix relay does not serve this account, ${ELSEWHERE}`;
+  return NOBODY;
+}
 
 /**
  * Whether to stop waiting for a torrent's details.
@@ -54,6 +77,9 @@ export function watchReach(engine) {
     let hooked = null;
     const timer = setInterval(() => {
       if (entry.metadataKnown || entry.error || torrent.destroyed) return clearInterval(timer);
+      // The relay is being asked for the details (relay.js), or a bridge is finding the
+      // torrent (bridges.js): their answer decides.
+      if (entry.relayPending || entry.bridgePending) return;
       // The tracker client exists once the torrent's hash is known and discovery has started.
       const client = torrent.discovery?.tracker ?? null;
       if (client && client !== hooked) {
@@ -71,7 +97,7 @@ export function watchReach(engine) {
       };
       if (!givesUp(reach)) return;
       clearInterval(timer);
-      entry.timeoutMessage = NOBODY;
+      entry.timeoutMessage = nobodyMessage({ needsAccount: entry.relayNeedsAccount, refused: entry.relayRefused });
       entry.deadline(0);
     }, TICK_MS);
   });

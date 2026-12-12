@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    { "source": "/v1/relay/:path*", "destination": "/api/relay?path=:path*" },
+    { "source": "/", "destination": "/api/relay?path=health" }
+  ],
+  "functions": {
+    "api/relay.js": { "maxDuration": 60, "memory": 1024 }
+  }
+}
