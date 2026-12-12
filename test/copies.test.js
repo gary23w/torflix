@@ -2,6 +2,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { copyIdentity, sameTitle, otherCopies, sendsNothing, NO_DATA_MS, NO_DATA_BYTES } from '../src/shared/copies.js';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import * as Q from '../src/renderer/lib/queue.js';
+import { episodeFile, episodeOf } from '../src/shared/episodes.js';
+import { parseRelease } from '../src/shared/release.js';
 import { parseQuality } from '../src/shared/quality.js';
 
 const same = (a, b) => sameTitle(copyIdentity(a), copyIdentity(b));
@@ -76,4 +81,57 @@ test('a copy sends nothing: no frame and almost no bytes after the wait', () => 
   assert.equal(sendsNothing({ elapsedMs: NO_DATA_MS * 3, firstFrame: false, receivedBytes: NO_DATA_BYTES - 1 }), true);
   assert.equal(sendsNothing({ elapsedMs: NO_DATA_MS * 3, firstFrame: false, receivedBytes: NO_DATA_BYTES }), false); // slow, but sending
   assert.equal(sendsNothing({ elapsedMs: NO_DATA_MS * 3, firstFrame: true, receivedBytes: 0 }), false); // playing from disk
+});
+
+
+test('automatic pack switches and Undo retain the episode across different file indices', () => {
+  const app = readFileSync(new URL('../src/renderer/app.js', import.meta.url), 'utf8');
+  const undoHandler = app.slice(app.indexOf('function undoQueue('), app.indexOf('// ----- playback -----'));
+  const handler = undoHandler + app.slice(app.indexOf('function switchCopy('), app.indexOf('function seriesNext('));
+  const name = 'Fixture.Show.S01.1080p.WEB-DL';
+  const first = Q.makeItem({ source: 'first', title: name, torrentName: name, infoHash: 'a'.repeat(40) });
+  const other = { title: name, infoHash: 'b'.repeat(40), link: 'other', quality: parseQuality(name), seeders: 3 };
+  // A previously queued episode of the replacement pack must not override the selection.
+  const wrong = { ...Q.makeItem(Q.torrentSpec(other)), fileIndex: 7 };
+  const queue = { items: [first, wrong], current: first.id };
+  const state = { queue, torrents: [] };
+  const run = { tried: new Set(), switches: 0, start: { pick: { season: 1, episode: 1 }, positionSecs: 24 } };
+  const plays = [];
+  let undo;
+  const switchCopy = runInNewContext(handler + '\nswitchCopy', {
+    Q, parseRelease, episodeOf, otherCopies, NO_DATA_MS, MAX_SWITCHES: 3, state, copyRun: run,
+    settings: () => ({ playback: { switchDeadCopies: true } }),
+    browseView: { knownTorrents: () => [other] }, titleView: { knownTorrents: () => [] }, searchView: { knownResults: () => [] },
+    shortName: (name) => name, toast: (_, options) => { if (options?.onAction) undo = options.onAction; },
+    saveQueue: (value) => { state.queue = value; }, playItem: (item, _, options) => plays.push({ item, start: options.start }),
+  });
+  switchCopy(first, 'timeout');
+  const switched = state.queue;
+  state.queue = { ...switched, items: [...switched.items, Q.makeItem({ source: 'later', title: 'Later' })] };
+  undo();
+  assert.equal(state.queue.items.at(-1).source, 'later');
+  assert.equal(plays.length, 1);
+  state.queue = switched;
+  undo();
+  assert.deepEqual(plays.map((p) => p.item.source), ['other', 'first']);
+  for (const { item, start } of plays) {
+    assert.equal(item.fileIndex, null);
+    assert.equal(start.positionSecs, 24);
+    const files = [
+      { kind: 'video', path: 'S01E07.mkv', index: 7, length: 4000 },
+      { kind: 'video', path: 'S01E01.mkv', index: item === first ? 1 : 3, length: 500 },
+    ];
+    assert.equal(episodeFile(files, start.pick.season, start.pick.episode).index, item === first ? 1 : 3);
+  }
+
+  // A direct Files selection can recover the episode from a season folder.
+  first.fileIndex = 0;
+  state.torrents = [{ infoHash: first.infoHash, files: [{ index: 0, path: 'Season 1/03 - Example.mkv' }] }];
+  Object.assign(run, { start: null, tried: new Set(), keep: false, switches: 0 });
+  switchCopy(first, 'timeout');
+  assert.equal(plays.at(-1).start.pick.episode, 3);
+  state.torrents = [];
+  Object.assign(run, { start: null, tried: new Set(), keep: false, switches: 0 });
+  switchCopy(first, 'timeout');
+  assert.equal(plays.length, 3);
 });
