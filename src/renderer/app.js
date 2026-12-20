@@ -14,7 +14,7 @@ import { otherCopies, MAX_SWITCHES, NO_DATA_MS } from '../shared/copies.js';
 import { Rail } from './views/rail.js';
 import { BrowseView } from './views/browse.js';
 import { TitleView } from './views/title.js';
-import { parseRelease, titleKey } from '../shared/release.js';
+import { parseRelease, seriesKey, titleKey } from '../shared/release.js';
 import { SearchView } from './views/search.js';
 import { OpenView } from './views/open.js';
 import { LibraryView } from './views/library.js';
@@ -27,6 +27,7 @@ import { Player } from './views/player.js';
 import { UpdateNotice } from './views/updates.js';
 import { BridgePrompt } from './views/bridge-prompt.js';
 import { PrototypeNotice } from './views/prototype-notice.js';
+import { APP_URL, appLink } from '../shared/app-link.js';
 import { isTv, startTv } from './lib/tv.js';
 
 const api = window.tp;
@@ -186,7 +187,8 @@ const titleSeeds = new Map();
 function openTitle(t, from) {
   titleSeeds.set(t.key, t);
   const origin = from === 'title' ? (nav.current.from ?? 'browse') : from;
-  nav.go({ view: 'title', key: t.key, kind: t.kind === 'tv' ? 'tv' : 'movie', title: t.title, year: t.year ?? null, qid: t.qid ?? null, from: origin });
+  nav.go({ view: 'title', key: t.key, kind: t.kind === 'tv' ? 'tv' : 'movie', title: t.title,
+    year: t.year ?? null, season: t.season ?? null, qid: t.qid ?? null, from: origin });
 }
 
 /** A search result read as a title, to open its page. */
@@ -194,9 +196,9 @@ function titleOfResult(r) {
   const parsed = parseRelease(r.title);
   if (!parsed || !titleKey(parsed.title)) return null;
   const kind = parsed.kind === 'tv' || /tv|series|episode/i.test(String(r.category ?? '')) ? 'tv' : 'movie';
-  const key = kind === 'tv' ? `tv:${titleKey(parsed.title)}` : `movie:${titleKey(parsed.title)}:${parsed.year ?? ''}`;
+  const key = kind === 'tv' ? seriesKey(parsed.title, parsed.year) : `movie:${titleKey(parsed.title)}:${parsed.year ?? ''}`;
   const torrent = { ...r, season: parsed.season, episode: parsed.episode };
-  return { key, kind, title: parsed.title, year: parsed.year, seeders: null, torrents: [torrent], best: torrent, meta: null };
+  return { key, kind, title: parsed.title, year: parsed.year, season: parsed.season, seeders: null, torrents: [torrent], best: torrent, meta: null };
 }
 
 const searchView = new SearchView(views.search, {
@@ -548,7 +550,8 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
     if (native) player.cancelNative(seq);
     state.playing = null;
     queuePanel.renderList();
-    showIdleStage(err.message);
+    // In a browser tab, what a tab could not start may play in the app, which reaches the whole swarm.
+    showIdleStage(err.message, api.platform === 'web' ? item : null);
     onError(err);
   } finally {
     clearTimeout(detailsTimer);
@@ -656,7 +659,11 @@ function stopPlayback() {
   updateRail();
 }
 
-function showIdleStage(message = null) {
+/**
+ * The stage with nothing on it, and why. `offerApp`: a play a browser tab could not start,
+ * offered to Torflix on this computer (src/shared/app-link.js), with where to get it.
+ */
+function showIdleStage(message = null, offerApp = null) {
   stage.classList.add('idle');
   replace(
     stage,
@@ -665,7 +672,13 @@ function showIdleStage(message = null) {
       null,
       h('h2', null, 'Nothing playing'),
       h('p', null, message ?? 'Pick something on Browse, or search for a film, show, album, or lecture.'),
-      h('button.btn.primary', { type: 'button', onclick: () => navigate('search') }, 'Search'),
+      h(
+        'div.placeholder-actions',
+        null,
+        offerApp ? h('a.btn.primary', { href: appLink({ source: offerApp.source, infoHash: offerApp.infoHash }), title: 'Opens this torrent in Torflix on this computer' }, 'Play in the Torflix app') : null,
+        offerApp ? h('a.btn.secondary', { href: APP_URL, target: '_blank', rel: 'noopener' }, 'Get the app') : null,
+        h(offerApp ? 'button.btn.secondary' : 'button.btn.primary', { type: 'button', onclick: () => navigate('search') }, 'Search'),
+      ),
     ),
   );
 }

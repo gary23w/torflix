@@ -55,6 +55,16 @@ const URGENT_MIN_BYTES_PER_S = 200_000;
 /** How long the relay has to deliver something before peers get those pieces back. */
 const RELAY_PROVES_MS = 8000;
 
+/** Refusals of a ticket a viewer is told about (relay/relay.js says which). */
+const REFUSALS = new Set(['relayAllowance', 'memberAllowance', 'banned']);
+/** How long a refusal stands before a relay is asked again: an allowance raised meanwhile shows. */
+const RECHECK_MS = 30 * 60_000;
+/** When the relay's day ends (it counts allowances per day in UTC). */
+const nextUtcDay = (t) => {
+  const d = new Date(t);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
+};
+
 /** The pieces kept from each slow peer just now: wire -> Set of piece numbers. */
 const kept = new WeakMap();
 
@@ -233,6 +243,32 @@ export class Relay {
     this.fetch = fetchImpl;
     this.now = now;
     this.health = { at: -Infinity, ok: false };
+    /**
+     * Why the last relay asked for a ticket refused it, when it said: 'relayAllowance' (what
+     * all members may fetch today is used up), 'memberAllowance' (this member's), 'banned'.
+     * Null once a relay gives one. patience.js tells the viewer, instead of blaming the swarm.
+     */
+    this.refused = null;
+    /**
+     * A refusal that stands for a member: `{ address, code, recheckAt, resetsAt }`. Until
+     * `recheckAt` no relay is asked for a ticket (it would only say no again); after it, one
+     * is. `resetsAt` is when the day's allowances start again, null for a ban.
+     */
+    this.spent = null;
+  }
+
+  /** Records a refusal the viewer is told about (anything else is not one). */
+  #refuse(code) {
+    if (!REFUSALS.has(code)) return;
+    const now = this.now();
+    this.refused = code;
+    this.spent = { address: this.social?.account?.address ?? null, code, recheckAt: now + RECHECK_MS, resetsAt: code === 'banned' ? null : nextUtcDay(now) };
+  }
+
+  /** The refusal that stands for this member now, or null. */
+  spentNow() {
+    const s = this.spent;
+    return s && s.address === (this.social?.account?.address ?? null) && s.recheckAt > this.now() ? s : null;
   }
 
   /** The first relay, for a caller that has no torrent in mind. */
@@ -264,6 +300,12 @@ export class Relay {
   async ticket(address = this.address) {
     const account = this.social?.account ?? null;
     if (!address || !account) return null;
+    // Refused just now (the day's allowance, a ban): every relay would say the same.
+    const spent = this.spentNow();
+    if (spent) {
+      this.refused = spent.code;
+      return null;
+    }
     const pass = this.passes.get(address);
     if (pass && pass.address === account.address && pass.expires - this.now() > 10 * 60_000) return pass.ticket;
     this.passes.delete(address);
@@ -273,9 +315,14 @@ export class Relay {
         if (renew || !account.token) await this.social.signIn();
         const res = await this.fetch(`${address}/ticket`, { method: 'POST', headers: { Authorization: `Bearer ${account.token}` }, signal: AbortSignal.timeout(10_000) });
         if (res.status === 401 && !renew) continue;
-        if (!res.ok) return null;
+        if (!res.ok) {
+          this.#refuse(await res.json().then((b) => b?.error, () => null));
+          return null;
+        }
         const { ticket, expires } = await res.json();
         this.passes.set(address, { ticket, expires, address: account.address });
+        this.refused = null;
+        this.spent = null;
         return ticket;
       }
     } catch {
@@ -284,9 +331,13 @@ export class Relay {
     return null;
   }
 
-  /** Whether a relay answers now and this member may use it; asked at most once a minute. */
+  /**
+   * Whether a relay answers now and this member may use it (their ticket: kept for hours once
+   * given, so mostly asked once a visit); asked at most once a minute.
+   */
   async available() {
     if (!this.address || !this.social?.account) return false;
+    if (this.spentNow()) return false;
     if (this.now() - this.health.at < HEALTH_KEEP_MS) return this.health.ok;
     let ok = false;
     // One that answers is enough: any relay serves any torrent.
@@ -297,7 +348,9 @@ export class Relay {
       } catch {
         // not answering
       }
-      if (ok) break;
+      if (ok) ok = Boolean(await this.ticket(address));
+      // A refusal is the same at every relay: they share one count.
+      if (ok || this.spentNow()) break;
       this.down.set(address, this.now() + RELAY_DOWN_MS);
     }
     this.health = { at: this.now(), ok };
@@ -306,6 +359,8 @@ export class Relay {
 
   /** A torrent's .torrent file from the relay, or null. */
   async details(infoHash) {
+    // Why this ask is refused, if it is (`refused`): said afresh each time.
+    this.refused = null;
     for (const address of this.order(infoHash)) {
       try {
         const ticket = await this.ticket(address);
@@ -315,6 +370,8 @@ export class Relay {
         }
         const res = await this.fetch(`${address}/${ticket}/${infoHash}.torrent`, { signal: AbortSignal.timeout(DETAILS_TIMEOUT_MS) });
         if (res.ok) return new Uint8Array(await res.arrayBuffer());
+        // A ticket given before the allowance ran out is refused here instead.
+        if (res.status === 429 || res.status === 403) this.#refuse(await res.json().then((b) => b?.error, () => null));
         // The relay looked and found nobody with the details: the next relay would not either.
         if (res.status < 500 && res.status !== 429) return null;
       } catch {
@@ -347,6 +404,8 @@ export class Relay {
           } catch {
             // not a torrent file after all: the wait for peers goes on
           } finally {
+            // A relay that refused this member (its allowance, a ban): the notice says so.
+            entry.relayRefused = entry.metadataKnown ? null : this.refused;
             entry.relayPending = false;
           }
         }, DETAILS_WAIT_MS);

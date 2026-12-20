@@ -8,8 +8,11 @@
 import { h, icon, ICONS, replace, clear } from '../lib/dom.js';
 import { BannerArt } from '../lib/banner-art.js';
 import { posterCard, fillCard, rankCard } from './poster-card.js';
-import { parseRelease, titleKey } from '../../shared/release.js';
+import { parseRelease, seriesKey, titleKey } from '../../shared/release.js';
+import { watchedRelease } from '../../shared/copies.js';
+import { editionMeta, titleSeriesId, tvmazeIdOf } from '../../shared/meta/tvmaze.js';
 import { formatTime } from '../../shared/format.js';
+import { APP_URL, appLink } from '../../shared/app-link.js';
 
 /** How long Browse is on screen before its hero's best torrent is preloaded. */
 const HERO_PRELOAD_DELAY_MS = 3000;
@@ -27,26 +30,34 @@ const CONTINUE_MARGIN_SECS = 10;
 export function continueWatching(items) {
   const out = [];
   const seen = new Set();
-  for (const it of items) {
+  const watched = items.map((item) => ({ item, release: watchedRelease(item) }))
+    .filter(({ release }) => release && titleKey(release.title));
+  const idsByEdition = new Map();
+  for (const { release } of watched) {
+    const id = tvmazeIdOf(release);
+    if (release.kind !== 'tv' || !id || !Number.isInteger(release.year)) continue;
+    const edition = seriesKey(release.title, release.year);
+    const previous = idsByEdition.get(edition);
+    idsByEdition.set(edition, previous === undefined || previous === id ? id : null);
+  }
+  for (const { item: it, release: p } of watched) {
     if (it.completed || !(it.positionSecs >= CONTINUE_MARGIN_SECS)) continue;
     if (it.durationSecs && it.positionSecs > it.durationSecs - CONTINUE_MARGIN_SECS) continue;
-    const file = parseRelease(it.title);
-    const torrent = parseRelease(it.torrentName);
-    const named = torrent?.kind === 'tv' || file?.kind !== 'tv' ? torrent ?? file : file;
-    const p = named && titleKey(named.title) ? named : null;
-    if (!p) continue;
-    const kind = p.kind === 'tv' || file?.kind === 'tv' ? 'tv' : 'movie';
-    const key = kind === 'tv' ? `tv:${titleKey(p.title)}` : `movie:${titleKey(p.title)}:${p.year ?? ''}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const season = file?.season ?? p.season;
-    const episode = file?.episode ?? p.episode;
+    const kind = p.kind === 'tv' ? 'tv' : 'movie';
+    const key = kind === 'tv' ? p.seriesKey ?? seriesKey(p.title, p.year) : `movie:${titleKey(p.title)}:${p.year ?? ''}`;
+    const tvmazeId = kind === 'tv' ? tvmazeIdOf(p) ?? idsByEdition.get(seriesKey(p.title, p.year)) ?? null : null;
+    const identity = tvmazeId ? `tvmaze:${tvmazeId}` : key;
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    const { season, episode } = p;
     const left = it.durationSecs ? it.durationSecs - it.positionSecs : null;
     out.push({
       key,
       kind,
       title: p.title,
-      year: kind === 'movie' ? p.year : null,
+      year: p.year,
+      season,
+      ...(tvmazeId ? { tvmazeId } : {}),
       seeders: null,
       meta: null,
       release: it.torrentName ?? it.title,
@@ -59,6 +70,22 @@ export function continueWatching(items) {
 }
 
 const SCROLL_STEP = 0.8;
+
+/**
+ * Why Browse shows only some titles in a browser tab (src/web/watchable.js: `refused` and
+ * `resetsAt`), and where the rest plays.
+ */
+export function limitedText({ refused = null, resetsAt = null } = {}) {
+  const at = resetsAt ? new Date(resetsAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : null;
+  const back = at ? ` It starts again at ${at}.` : '';
+  const why =
+    {
+      relayAllowance: `The Torflix relay has used up today's allowance for all members.${back}`,
+      memberAllowance: `You have used up your Torflix relay allowance for today.${back}`,
+      banned: 'The Torflix relay does not serve this account.',
+    }[refused] ?? 'The Torflix relay is not answering right now, and no Torflix bridge is online.';
+  return `${why} Until a relay or a bridge can fetch for you, this browser plays only what other viewers are sharing, so Browse shows just that. Torflix on your computer plays all of it now.`;
+}
 
 export class BrowseView {
   constructor(root, { api, onPlay, onOpenTitle, onSearch, fetchArtwork, onError, onPlayPost = () => {}, onCommunity = () => {} }) {
@@ -82,9 +109,10 @@ export class BrowseView {
     this.hero = h('section.hero');
     this.rowsEl = h('div.rows');
     this.status = h('p.browse-status', { 'aria-live': 'polite' });
+    this.limitedEl = h('div.browse-limited-wrap');
     this.continueEl = h('div.rows.continue-rows');
     this.watchingEl = h('div.rows.continue-rows');
-    replace(this.root, h('div.browse', null, this.hero, this.status, this.continueEl, this.watchingEl, this.rowsEl));
+    replace(this.root, h('div.browse', null, this.hero, this.status, this.limitedEl, this.continueEl, this.watchingEl, this.rowsEl));
   }
 
   /** The page is on screen: load it (once) and let the main process fill in information. */
@@ -225,9 +253,29 @@ export class BrowseView {
     }, HERO_PRELOAD_DELAY_MS);
   }
 
+  /** In a browser tab that can play only some titles: why, and the app that plays the rest. */
+  renderLimited(limited) {
+    if (!limited) return clear(this.limitedEl);
+    replace(
+      this.limitedEl,
+      h(
+        'section.browse-limited',
+        { 'aria-label': 'What this browser can play' },
+        h('p', null, limitedText(limited)),
+        h(
+          'div.browse-limited-actions',
+          null,
+          h('a.btn.primary.small', { href: appLink(), title: 'Opens Torflix on this computer' }, 'Open the Torflix app'),
+          h('a.btn.secondary.small', { href: APP_URL, target: '_blank', rel: 'noopener' }, 'Get the app'),
+        ),
+      ),
+    );
+  }
+
   renderAll() {
     const v = this.view;
     clear(this.status);
+    this.renderLimited(v.limited ?? null);
     this.cards.clear();
     if (v.disabled) {
       clear(this.hero);
@@ -238,7 +286,7 @@ export class BrowseView {
       // A way to ask again (the remote has no other): the main process also retries by itself.
       return replace(
         this.rowsEl,
-        h('p.empty', { style: { padding: '2rem 2rem 1rem' } }, v.error ? `Nothing to show: ${v.error}` : 'Nothing to show yet.'),
+        h('p.empty', { style: { padding: '2rem 2rem 1rem' } }, v.error ? `Nothing to show: ${v.error}` : v.limited ? 'Nothing on Browse can play in this browser right now.' : 'Nothing to show yet.'),
         h('div', { style: { padding: '0 2rem' } }, h('button.btn', { type: 'button', dataset: { key: 'browse-retry', autofocus: '' }, onclick: () => this.load({ refresh: true }) }, 'Try again')),
       );
     }

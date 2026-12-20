@@ -53,11 +53,13 @@ export class BannerArt {
   refresh() {
     if (!this.pixels) return clear(this.element);
     const info = this.info;
-    const backdrop = info?.backdrop;
+    // On memory-constrained devices avoid decoding a full 4K/8K background.
+    const limited = globalThis.navigator?.deviceMemory <= 2;
+    const backdrop = limited && info?.backdropWidth > LARGE_WIDTH ? null : info?.backdrop;
     const poster = info?.image ?? info?.poster;
     const width = info?.backdropWidth ?? 0;
     const imdbId = this.fetchArtwork() ? info?.imdbId ?? info?.ids?.imdb : null;
-    const responsive = backdropUrl(imdbId, this.pixels);
+    const responsive = backdropUrl(imdbId, limited ? Math.min(this.pixels, LARGE_WIDTH) : this.pixels);
     const smaller = this.pixels > LARGE_WIDTH ? backdropUrl(imdbId, LARGE_WIDTH) : null;
     // Use the provider's own wide image when it fits well, or when it supplies a 4K original.
     const preferBackdrop = (width >= this.pixels && width <= this.pixels * 1.5) || (width >= 3840 && this.pixels > LARGE_WIDTH);

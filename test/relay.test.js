@@ -13,13 +13,27 @@ test('the relay is asked whether it answers at most once a minute', async () => 
   let asked = 0;
   let at = 0;
   const social = { account: { address: 'Member', token: 's' }, signIn: async () => {} };
-  const relay = new Relay({ address: 'https://relay.test/v1/relay', reach: null, social, now: () => at, fetchImpl: async (url) => (asked++, assert.equal(url, 'https://relay.test/v1/relay/health'), answer(200, { ok: true })) });
+  const tickets = [];
+  const relay = new Relay({
+    address: 'https://relay.test/v1/relay',
+    reach: null,
+    social,
+    now: () => at,
+    fetchImpl: async (url) => {
+      // Whether this member may use it: their ticket, asked for once and kept for hours.
+      if (url.endsWith('/ticket')) return (tickets.push(url), answer(200, { ticket: 't', expires: at + 12 * 3600_000 }));
+      asked++;
+      assert.equal(url, 'https://relay.test/v1/relay/health');
+      return answer(200, { ok: true });
+    },
+  });
   assert.equal(await relay.available(), true);
   assert.equal(await relay.available(), true);
   assert.equal(asked, 1);
   at = 61_000;
   await relay.available();
   assert.equal(asked, 2);
+  assert.equal(tickets.length, 1, 'the ticket is kept');
   assert.equal(await new Relay({ address: '', reach: null }).available(), false);
   // Nobody without an account.
   assert.equal(await new Relay({ address: 'https://x', reach: null, social: { account: null }, fetchImpl: async () => answer(200, { ok: true }) }).available(), false);
