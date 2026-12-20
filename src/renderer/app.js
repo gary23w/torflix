@@ -815,8 +815,13 @@ function switchCopy(item, why, intended = state.queue, { undecodable = false, ma
     if (!restored) return;
     run.keep = true;
     run.undo = null;
-    run.start = originalStart;
-    return playItem(original, restored, { switching: true, start: originalStart });
+    // Undo changes the source. Keep any playback or seek since the switch.
+    const current = state.playing?.info;
+    const seconds = current?.infoHash?.toLowerCase() === hash ? positionOf(current) : null;
+    run.start = Number.isFinite(seconds) && seconds >= 0
+      ? { ...originalStart, positionSecs: seconds, fromStart: seconds === 0 }
+      : originalStart;
+    return playItem(original, restored, { switching: true, start: run.start });
   };
   run.undo = undo;
   if (!opened) saveQueue(queue);
