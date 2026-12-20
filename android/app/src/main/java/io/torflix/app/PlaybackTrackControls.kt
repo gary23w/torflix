@@ -42,6 +42,7 @@ internal class PlaybackTrackControls(
     private val activity: Activity,
     private val view: PlayerView,
     private val chooseFile: () -> Unit,
+    private val copyAction: (String) -> Unit,
 ) {
     private data class Choice(val label: String, val selected: Boolean = false, val action: () -> Unit)
 
@@ -90,14 +91,30 @@ internal class PlaybackTrackControls(
     private val audioButton = trackButton(R.string.player_audio_tracks, ::showAudio)
     private val subtitleButton = trackButton(R.string.player_subtitles, ::showSubtitles)
     private val pictureButton: Button = trackButton(R.string.player_picture_size, ::showPictureSize).apply { visibility = View.GONE }
-    val buttons = LinearLayout(activity).apply {
-        visibility = View.GONE
+    private val switchButton = trackButton(R.string.player_switch_copy) { copyAction("switchCopy") }
+    private val undoButton = trackButton(R.string.player_undo_copy) { copyAction("undoCopy") }
+    private var triedAudio = false
+
+    fun copyControls(video: Boolean, offline: Boolean, undo: Boolean) {
+        triedAudio = false
+        switchButton.visibility = if (video) View.VISIBLE else View.GONE
+        switchButton.setText(if (offline) R.string.player_stream_copy else R.string.player_switch_copy)
+        undoButton.visibility = if (undo) View.VISIBLE else View.GONE
+    }
+
+    private val row = LinearLayout(activity).apply {
         gravity = Gravity.CENTER
         val gap = (8 * resources.displayMetrics.density).toInt()
         addView(audioButton)
-        for (button in listOf(subtitleButton, pictureButton)) {
+        for (button in listOf(switchButton, undoButton, subtitleButton, pictureButton)) {
             addView(button, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = gap })
         }
+    }
+
+    val buttons = android.widget.HorizontalScrollView(activity).apply {
+        visibility = View.GONE
+        isFocusable = false
+        addView(row)
     }
 
     init {
@@ -150,13 +167,41 @@ internal class PlaybackTrackControls(
         return attachTo(item, defaultSource)
     }
 
+    /** A failed automatic track gets one retry, never a silent change of language. */
+    fun retryAudio(player: ExoPlayer, failed: Format): Boolean {
+        if (triedAudio || player.volume == 0f || failed.language.isNullOrBlank() || failed.language == "und") return false
+        val tracks = tracksOf(player.currentTracks, C.TRACK_TYPE_AUDIO)
+        if (tracks.any { it.isOverridden(player.trackSelectionParameters) }) return false
+        val next = tracks.firstOrNull {
+            !it.group.isTrackSelected(it.index) && it.format != failed && it.format.language == failed.language
+        } ?: return false
+        triedAudio = true
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setOverrideForType(next.override).build()
+        player.prepare()
+        return true
+    }
+
     fun showAudio() {
         if (baseItem == null) return
         val player = playback ?: return
         val tracks = tracksOf(player.currentTracks, C.TRACK_TYPE_AUDIO)
         val parameters = player.trackSelectionParameters
+        if (tracks.isEmpty()) {
+            val message = when {
+                player.currentTracks.groups.any { it.type == C.TRACK_TYPE_AUDIO } -> R.string.player_unsupported_audio
+                player.currentTracks.groups.isEmpty() -> R.string.player_loading_tracks
+                else -> R.string.player_missing_audio
+            }
+            if (switchButton.visibility == View.VISIBLE) {
+                showChoices(message, listOf(Choice(switchButton.text.toString()) { copyAction("switchCopy") }), audioButton)
+            } else Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
+            return
+        }
+        val current = tracks.firstOrNull { it.group.isTrackSelected(it.index) }
+        val automatic = label(R.string.player_track_automatic)
+        val name = current?.let { "$automatic · ${trackName(it, tracks)}" } ?: automatic
         val choices = listOf(
-            Choice(label(R.string.player_track_automatic), tracks.none { it.isOverridden(parameters) }) {
+            Choice(name, tracks.none { it.isOverridden(parameters) }) {
                 audioToRestore = null
                 player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                     .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
@@ -170,7 +215,10 @@ internal class PlaybackTrackControls(
                     .build()
             }
         }
-        showChoices(R.string.player_audio_tracks, choices, audioButton)
+        val recovery = if (switchButton.visibility == View.VISIBLE) {
+            listOf(Choice(label(R.string.player_no_sound) + " · " + switchButton.text) { copyAction("switchCopy") })
+        } else emptyList()
+        showChoices(R.string.player_audio_tracks, choices + recovery, audioButton)
     }
 
     fun showSubtitles() {

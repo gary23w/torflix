@@ -5,7 +5,7 @@
 
 import { Buffer } from 'node:buffer';
 import { extensionOf, fileName, fileKind, playTarget, sortFiles } from '../shared/files.js';
-import { episodeFile, episodeTag } from '../shared/episodes.js';
+import { episodeOf, episodeFile, episodeTag } from '../shared/episodes.js';
 import { describeSubtitle, parseSubtitles, decodeSubtitleBytes, cuesToSrt, MAX_SUBTITLE_BYTES } from '../shared/subtitles.js';
 import { addFocus, downloadedOf, isVerifiedFile, pieceMap, playbackBuffer, removeFocus, PIECE_MAP_CELLS } from './pieces.js';
 import { EngineError } from './engine.js';
@@ -74,12 +74,12 @@ export class Streams {
    * start (0: the start); unsaid, the saved position is used. Any other stream is closed first:
    * playing something else closes it.
    */
-  async start({ source, bytes = null, fileIndex = null, infoHash = null, pick = null, episode = null, positionSecs = undefined, offlineOnly = false, externalPlayer = false, signal }) {
+  async start({ source, bytes = null, fileIndex = null, infoHash = null, pick = null, episode = null, positionSecs = undefined, offlineOnly = false, externalPlayer = false, replacing = false, expectedEpisode = null, signal }) {
     signal?.throwIfAborted();
     const seq = ++this.startSeq;
     const t0 = Date.now();
     // Release the previous player's reads while the new torrent's metadata is found.
-    if (!offlineOnly && !externalPlayer) {
+    if (!offlineOnly && !externalPlayer && !replacing) {
       for (const [id, open] of [...this.streams]) if (!infoHash || open.infoHash !== infoHash) this.stop(id, 'replaced');
     }
     let entry = offlineOnly ? this.engine.byInfoHash(infoHash) : null;
@@ -95,6 +95,16 @@ export class Streams {
       target = episodeFile(files, pick.season, pick.episode);
       if (!target) throw new EngineError('noEpisode', `This copy has no ${episodeTag(pick.season, pick.episode)}.`);
     } else target = playTarget(files);
+    // The remote listing may describe a single episode but actually contain a pack.
+    // Never let its largest file silently replace the chosen episode.
+    if (replacing && expectedEpisode && !pick && fileIndex === null) {
+      const match = episodeFile(files, expectedEpisode.season, expectedEpisode.episode);
+      if (match) target = match;
+      else if (files.filter((f) => f.kind === 'video').length > 1 || episodeOf(target?.path)) {
+        throw new EngineError('noEpisode', 'This copy does not contain the selected episode.');
+      }
+    }
+    if (replacing && target?.kind !== 'video') throw new EngineError('noVideo', 'This copy has no video.');
     if (!target) throw new EngineError('noVideo', 'This torrent has no video or audio file to play.');
     if (target.kind !== 'video' && target.kind !== 'audio') throw new EngineError('notPlayable', 'That file is not a video or audio file.');
     const file = this.engine.file(entry, target.index);

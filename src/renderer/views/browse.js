@@ -6,6 +6,7 @@
 // as they arrive. A card opens the title's own page (title.js).
 
 import { h, icon, ICONS, replace, clear } from '../lib/dom.js';
+import { BannerArt } from '../lib/banner-art.js';
 import { posterCard, fillCard, rankCard } from './poster-card.js';
 import { parseRelease, seriesKey, titleKey } from '../../shared/release.js';
 import { watchedRelease } from '../../shared/copies.js';
@@ -88,7 +89,7 @@ export function limitedText({ refused = null, resetsAt = null } = {}) {
 }
 
 export class BrowseView {
-  constructor(root, { api, onPlay, onOpenTitle, onSearch, onError, onPlayPost = () => {}, onCommunity = () => {} }) {
+  constructor(root, { api, onPlay, onOpenTitle, onSearch, fetchArtwork, onError, onPlayPost = () => {}, onCommunity = () => {} }) {
     this.onPlayPost = onPlayPost;
     this.onCommunity = onCommunity;
     this.root = root;
@@ -97,6 +98,7 @@ export class BrowseView {
     this.onOpenTitle = onOpenTitle;
     this.onSearch = onSearch;
     this.onError = onError;
+    this.heroArt = new BannerArt('hero-back', fetchArtwork);
     this.view = null;
     this.loading = false;
     this.cards = new Map();
@@ -116,6 +118,7 @@ export class BrowseView {
 
   /** The page is on screen: load it (once) and let the main process fill in information. */
   show() {
+    this.heroArt.refresh();
     this.api.browseVisible(true).catch(() => {});
     if (!this.view && !this.loading) this.load();
     this.loadContinue();
@@ -195,6 +198,7 @@ export class BrowseView {
   }
 
   async load({ refresh = false } = {}) {
+    if (refresh) this.heroArt.retry();
     this.loading = true;
     if (!this.view || refresh) replace(this.status, h('span.pending', null, h('span.pulse'), 'Reading the swarm for the best-seeded films and series…'));
     try {
@@ -305,12 +309,10 @@ export class BrowseView {
   }
 
   renderHero(t) {
-    const image = t.meta?.backdrop ?? t.meta?.image ?? t.meta?.poster ?? null;
-    const back = h('div.hero-back');
-    if (image) back.style.backgroundImage = `url("${image.replace(/["\\]/g, '')}")`;
+    this.heroArt.set(t.meta);
     replace(
       this.hero,
-      back,
+      this.heroArt.element,
       h('div.hero-shade'),
       h(
         'div.hero-body',
