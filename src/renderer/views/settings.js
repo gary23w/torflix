@@ -102,7 +102,9 @@ export class SettingsView {
 
   #findSettings() {
     if (!this.view) return;
-    const terms = this.search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    const synonyms = { freezing: 'switch', buffering: 'switch', sound: 'audio' };
+    const terms = this.search.value.toLowerCase().trim().split(/\s+/).filter(Boolean)
+      .map((word) => Object.hasOwn(synonyms, word) ? synonyms[word] : word);
     const searching = terms.length > 0;
     const tv = document.documentElement.classList.contains('tv');
     let count = 0;
