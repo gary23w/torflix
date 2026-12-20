@@ -58,6 +58,8 @@ export function cardMeta(info) {
     poster: info.poster ?? null,
     image: info.image ?? null,
     backdrop: info.backdrop ?? null,
+    backdropWidth: info.backdropWidth ?? null,
+    imdbId: info.imdbId ?? info.ids?.imdb ?? null,
     rating: info.rating ?? null,
     genres: (info.genres ?? []).slice(0, 4),
     network: info.network ?? null,

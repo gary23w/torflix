@@ -361,7 +361,6 @@ class BrowseScreen(app: TvShell) : TvScreen(app) {
         val m = app.margin
         val item = shown()
         val meta = item.obj("meta")
-        val backdrop = pick(meta.str("backdrop"), meta.str("image"))
         // Where the focused title's lines start, where the rows start, and the cards' height.
         val infoTop: Float
         val rowsTop: Float
@@ -369,14 +368,14 @@ class BrowseScreen(app: TvShell) : TvScreen(app) {
         if (narrow) {
             // Held upright: the picture across the top, the title under it, the rows below.
             val bottom = app.w * 9 / 16
-            if (app.picture(c, backdrop, RectF(0f, 0f, app.w, bottom))) app.fadeBackdrop(c, 0f, bottom, side = false)
+            if (app.backdrop(c, meta, RectF(0f, 0f, app.w, bottom))) app.fadeBackdrop(c, 0f, bottom, side = false)
             app.fadeTop(c)
             infoTop = bottom - 24
             rowsTop = infoTop + 214
             cardH = 180f
         } else {
             // The focused title, large, with its picture behind the right side.
-            if (app.picture(c, backdrop, RectF(app.w - 860f, 0f, app.w, 400f))) app.fadeBackdrop(c, app.w - 860f, 400f)
+            if (app.backdrop(c, meta, RectF(app.w - 860f, 0f, app.w, 400f))) app.fadeBackdrop(c, app.w - 860f, 400f)
             infoTop = 104f
             rowsTop = (app.h - 330f).coerceIn(236f, 390f)
             cardH = min(POSTER_H, app.h - rowsTop - 60).coerceAtLeast(120f)
@@ -587,7 +586,7 @@ class TitleScreen(app: TvShell, private val item: JSONObject) : TvScreen(app) {
     override fun draw(c: Canvas) {
         val info = page.obj("info") ?: item.obj("meta")
         val full = app.full
-        if (app.picture(c, pick(info.str("backdrop"), info.str("image")), full)) app.rect(c, full, VEIL)
+        if (app.backdrop(c, info, full)) app.rect(c, full, VEIL)
         app.header(c, if (req.str("kind") == "tv") "Series" else "Film")
         if (app.narrow) drawUpright(c, info) else drawSideways(c, info)
     }
