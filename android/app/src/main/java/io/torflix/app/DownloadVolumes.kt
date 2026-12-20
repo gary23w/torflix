@@ -8,6 +8,7 @@ import android.os.Environment
 import android.os.StatFs
 import android.os.storage.StorageManager
 import android.os.storage.StorageVolume
+import android.system.Os
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -18,7 +19,7 @@ internal object DownloadVolumes {
     private const val PRIMARY = "primary"
     private const val PRIVATE = "private"
     private const val PREFERRED = "preferred"
-    data class Target(val id: String, val directory: File)
+    data class Target(val id: String, val directory: File, val fallback: Boolean = false)
 
     private data class Drive(
         val id: String, val label: String, val base: File, val writable: Boolean, val legacyId: String? = null,
@@ -47,6 +48,8 @@ internal object DownloadVolumes {
         val base = File(app.filesDir, "downloads")
         return Drive(PRIVATE, app.getString(R.string.storage_app), base, canUse(base, app.filesDir))
     }
+
+    fun privateFallback(app: Context): Target? = privateDrive(app).takeIf { it.writable }?.target
 
     private fun fallbackId(directory: File) = UUID.nameUUIDFromBytes(directory.absolutePath.toByteArray()).toString()
 
@@ -94,14 +97,15 @@ internal object DownloadVolumes {
     @Synchronized
     fun forLaunch(app: Context, current: Target?): Target {
         val available = drives(app, current?.takeIf { it.id == PRIMARY }?.directory)
-        val wanted = current?.id ?: preferences(app).getString(PREFERRED, PRIMARY)
+        val preferred = preferences(app).getString(PREFERRED, PRIMARY)
+        val wanted = current?.id ?: preferred
         val selected = available.firstOrNull { it.matches(wanted) }
         val candidates = (listOfNotNull(selected) + available.filter { it.id == PRIMARY || it.id == PRIVATE })
             .distinctBy { it.base }
         for (drive in candidates) {
             if (current?.id == drive.id && current.directory != drive.target.directory) continue
             val target = prepare(app, drive) ?: continue
-            return target
+            return target.copy(fallback = !drive.matches(preferred))
         }
         throw IOException("No writable Torflix download folder was available.")
     }
@@ -151,8 +155,10 @@ internal object DownloadVolumes {
             val canonical = runCatching { directory.canonicalFile }.getOrNull() ?: continue
             val expected = runCatching { File(drive.base.canonicalFile, "Torflix") }.getOrNull()
             if (canonical != expected || canonical == activePath || !directory.isDirectory) continue
+            val identity = runCatching { Os.stat(canonical.path) }.getOrNull() ?: continue
             rows.put(JSONObject().put("id", drive.id).put("directory", directory.path)
-                .put("canonical", canonical.path).put("writable", drive.writable))
+                .put("canonical", canonical.path).put("writable", drive.writable)
+                .put("device", identity.st_dev.toString()).put("inode", identity.st_ino.toString()))
         }
         return rows
     }

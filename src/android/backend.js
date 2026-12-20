@@ -16,7 +16,8 @@
 //
 // Environment: TORFLIX_TOKEN (32 hex characters), TORFLIX_DATA, TORFLIX_DOWNLOADS, and
 // TORFLIX_STATIC (the folder holding renderer/, shared/, android/ and assets/; by default the
-// source tree). When the bridge listens it prints `TORFLIX_READY {"port":P}`.
+// source tree). TORFLIX_PRIVATE_DOWNLOADS is the native app's fallback folder.
+// When the bridge listens it prints TORFLIX_READY with the port and effective volume.
 
 import '../main/threadpool.js';
 import './rejections.js';
@@ -54,7 +55,6 @@ if (!dataDir || !downloadDir) {
   process.exit(2);
 }
 const SERVED = servedDirs(process.env.TORFLIX_STATIC);
-const resumeDir = volumeResumeDir(dataDir, process.env.TORFLIX_VOLUME_ID, downloadDir);
 
 main().catch((err) => {
   console.error('[backend] start-up failed:', err?.stack ?? err);
@@ -82,13 +82,21 @@ async function main() {
     for (const res of clients) res.write(message);
   };
 
+  const privateDownloads = process.env.TORFLIX_PRIVATE_DOWNLOADS;
+  let volumeId = process.env.TORFLIX_VOLUME_ID ?? 'primary';
   const ctx = await createCore({
     dataDir,
     defaultDownloadDir: downloadDir,
-    resumeDir,
+    fallbackDownloadVolume: process.env.TORFLIX_DOWNLOADS_FALLBACK === '1',
+    resumeDirFor: (folder) => volumeResumeDir(dataDir, volumeId, folder),
     send,
     version: process.env.TORFLIX_VERSION ?? '0.0.0',
     platform: 'android-tv',
+    recoverFolder: async (folder, reason) => {
+      if (!privateDownloads || folder === privateDownloads) throw new Error(reason);
+      volumeId = 'private';
+      return privateDownloads;
+    },
     share: {
       // The box's name as its owner set it (NodeBackend), else its model.
       deviceName: process.env.TORFLIX_DEVICE_NAME || 'Android TV',
@@ -189,7 +197,7 @@ async function main() {
     ctx.rendererReady = true;
   };
   ctx.startBackground();
-  console.log(`TORFLIX_READY ${JSON.stringify({ port })}`);
+  console.log(`TORFLIX_READY ${JSON.stringify({ port, volumeId, downloadDirectory: ctx.downloadDir })}`);
 
   let stopping = null;
   const stop = (why) => {

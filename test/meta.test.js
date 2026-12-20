@@ -12,7 +12,13 @@ import { httpGet } from '../src/shared/meta/http.js';
 import { titleSlug, MetaError } from '../src/shared/meta/util.js';
 import { reviewScores, runtimeMinutes, statements } from '../src/shared/meta/wikidata.js';
 import { pickFilmPage, pagesOf, filmSearchUrl } from '../src/shared/meta/wikipedia.js';
-import { splitCountry } from '../src/shared/meta/tvmaze.js';
+import { splitCountry, pickShow, showInfo, showUrl } from '../src/shared/meta/tvmaze.js';
+import { Metadata } from '../src/main/metadata.js';
+import { cardMeta, groupResults } from '../src/main/browse.js';
+import { createCommands } from '../src/main/commands.js';
+import { Titles } from '../src/main/titles.js';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const recorded = JSON.parse(fs.readFileSync(new URL('./fixtures/meta-sources.json', import.meta.url), 'utf8'));
 const get = async (url) => {
@@ -67,11 +73,78 @@ test('a series comes from TVmaze by exact name, with seasons, cast and a backdro
   assert.equal(s.credits[0].name, 'TVmaze');
 });
 
+test('a TVmaze series carries its sharpest landscape original and IMDb ID to Browse', () => {
+  const image = (width, height, type = 'background', main = false) => ({
+    type, main, resolutions: { original: { url: 'https://static.tvmaze.com/' + width + '.jpg', width, height } },
+  });
+  const info = showInfo({ id: 194, name: 'Fixture', externals: { imdb: 'tt1234567' },
+    _embedded: { images: [image(600, 338, 'background', true), image(7680, 4320), image(8000, 4500), image(7600, 9000, 'poster')] },
+  });
+  const meta = cardMeta(info);
+  assert.equal(meta.backdrop, 'https://static.tvmaze.com/7680.jpg');
+  assert.equal(meta.backdropWidth, 7680);
+  assert.equal(meta.imdbId, 'tt1234567');
+});
+
 test('namesakes are told apart by the country a release names, or its year', async () => {
   assert.equal((await resolveShow(get, { title: 'the office us' })).year, 2005);
   assert.equal((await resolveShow(get, { title: 'the office', year: 2001 })).year, 2001);
   assert.deepEqual(splitCountry('The Office UK'), { title: 'The Office', country: 'GB' });
   assert.deepEqual(splitCountry('Fargo'), { title: 'Fargo', country: null });
+});
+
+test('a cached or more popular adjacent remake cannot supply an explicitly dated TV title', async (t) => {
+  const show = (id, year, weight) => ({ id, name: 'Fixture', premiered: year + '-01-01', weight });
+  const first = show(21, 2021, 98), next = show(22, 2022, 2);
+  const req = { kind: 'tv', title: 'Fixture', year: 2022 };
+  assert.equal(pickShow([{ show: first }, { show: next }], req).id, 22);
+  assert.equal(pickShow([{ show: first }], req), null);
+  const dataDir = fs.mkdtempSync(join(tmpdir(), 'torflix-meta-edition-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const metadata = new Metadata({ dataDir, settings: { settings: { browse: { fetchInfo: true, metaService: '' } } } });
+  metadata.entries['title:tv:fixture:2022'] = { at: Date.now(), ttl: 100000,
+    value: { source: 'tvmaze', sourceId: 21, kind: 'tv', year: 2021 } };
+  const calls = [];
+  metadata.direct = async (url) => { calls.push(url); assert.equal(url, showUrl(22)); return next; };
+  assert.equal(metadata.peek(req), null);
+  const exact = { ...req, tvmazeId: 22 };
+  assert.equal((await metadata.title(exact)).sourceId, 22);
+  assert.equal(metadata.peek(exact).sourceId, 22);
+  assert.deepEqual(calls, [showUrl(22)]);
+  await metadata.flush();
+});
+
+test('later-season release years reach title metadata from Browse and Search', async (t) => {
+  const show = { id: 28, name: 'Fixture', premiered: '2000-04-01', _embedded: {
+    seasons: [{ number: 26, premiereDate: '2025-04-01', endDate: '2025-08-01' }],
+  } };
+  const lookup = async (url) => url === showUrl(28) ? show : url.includes('api.tvmaze.com/search') ? [{ show }] : null;
+  const release = { kind: 'tv', title: 'Fixture', year: 2025, season: 26 };
+  assert.equal((await resolveTitle(lookup, release)).sourceId, 28);
+  assert.equal(await resolveTitle(lookup, { ...release, season: 2 }), null);
+  assert.equal(pickShow([{ show }, { show: { ...show, id: 29, premiered: '2010-01-01' } }], release), null);
+
+  const quality = { kind: 'video', playable: 'yes' };
+  const [card] = groupResults([
+    { title: 'Fixture 2025 S26E01 1080p', key: 'dated', seeders: 1, quality },
+    { title: 'Fixture S02E01 1080p', key: 'undated', seeders: 10, quality },
+  ], 'tv');
+  assert.equal(card.year, 2025);
+  assert.equal(card.season, 26);
+
+  const dataDir = fs.mkdtempSync(join(tmpdir(), 'torflix-meta-season-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const metadata = new Metadata({ dataDir, settings: { settings: { browse: { fetchInfo: true, metaService: '' } } } });
+  metadata.direct = lookup;
+  const browse = { titles: new Map() };
+  const titles = new Titles({ browse, metadata });
+  const commands = createCommands({ titles }, {});
+  const request = { key: card.key, kind: 'tv', title: card.title, year: card.year };
+  assert.equal((await commands.titleInfo({ ...request, season: card.season })).info.sourceId, 28);
+  assert.equal((await commands.titleInfo({ ...request, season: '26' })).info, null);
+  browse.titles.set(card.key, card);
+  assert.equal((await commands.titleInfo(request)).info.sourceId, 28);
+  await metadata.flush();
 });
 
 test('a release that does not say is looked up as a series first', async () => {

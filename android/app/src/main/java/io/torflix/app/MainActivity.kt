@@ -7,6 +7,9 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
@@ -54,8 +57,8 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
     companion object {
         private const val TAG = "TorflixPage"
         private const val START_TIMEOUT_MS = 45_000L
-        /** Poster images come from these two keyless sources, as on the desktop. */
-        private val IMAGE_HOSTS = Regex("""(^|\.)(tvmaze\.com|wikimedia\.org)$""")
+        /** The same artwork hosts as on the desktop. */
+        private val IMAGE_HOSTS = Regex("""(^|\.)(tvmaze\.com|wikimedia\.org)$|^images\.metahub\.space$""")
 
         private var current: WeakReference<MainActivity>? = null
 
@@ -66,6 +69,10 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
     }
 
     private val main = Handler(Looper.getMainLooper())
+    private val tvLayout by lazy {
+        val mode = resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
+        mode == Configuration.UI_MODE_TYPE_TELEVISION || packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    }
     private var updatePrompt: AlertDialog? = null
     private var promptState: Updater.State? = null
     private lateinit var web: WebView
@@ -85,6 +92,7 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (tvLayout) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         current = WeakReference(this)
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         web = WebView(this).apply {
@@ -144,6 +152,11 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
         // A start of the app, not the window coming back after its page's renderer stopped.
         if (savedInstanceState == null) Updater.check(this)
         if (intent?.action == Updater.ACTION_STATUS) Updater.onStatus(this, intent)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::web.isInitialized) web.invalidate()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -373,12 +386,20 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
     /** `window.tpNative`. Called on a WebView thread; everything runs on the main thread. */
     private inner class NativeBridge {
         @JavascriptInterface
+        fun usesTvLayout(): Boolean = tvLayout
+
+        @JavascriptInterface
         fun checkForUpdates() { runOnUiThread { Updater.check(this@MainActivity, manual = true) } }
 
         /** Play was pressed: the TV's player opens now and waits for the stream (`play`). */
         @JavascriptInterface
         fun prepare(spec: String) {
             main.post { preparePlayer(spec) }
+        }
+
+        @JavascriptInterface
+        fun copyNotice(message: String) {
+            main.post { Toast.makeText(this@MainActivity, message.take(180), Toast.LENGTH_LONG).show() }
         }
 
         @JavascriptInterface
@@ -454,6 +475,7 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
         }
         request.put("pending", true)
         request.put("pressedAt", SystemClock.elapsedRealtime())
+        PlayerActivity.expectPreparation(request.optInt("playId", -1))
         startPlayer(request)
     }
 

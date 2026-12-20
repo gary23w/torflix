@@ -180,6 +180,7 @@ object NodeBackend {
             val token = randomHex(16)
             val storageToken = randomHex(16)
             val downloads = DownloadVolumes.forLaunch(app, synchronized(this) { sessionVolume })
+            val fallback = DownloadVolumes.privateFallback(app)
             // Report the PID before Node starts. exec keeps it the same for the engine,
             // including on Android versions where java.lang.Process has no pid() method.
             val builder = ProcessBuilder(
@@ -192,6 +193,8 @@ object NodeBackend {
                 put("TORFLIX_DATA", File(app.filesDir, "data").path)
                 put("TORFLIX_DOWNLOADS", downloads.directory.path)
                 put("TORFLIX_VOLUME_ID", downloads.id)
+                if (downloads.fallback) put("TORFLIX_DOWNLOADS_FALLBACK", "1")
+                fallback?.let { put("TORFLIX_PRIVATE_DOWNLOADS", it.directory.path) }
                 put("TORFLIX_STATIC", root.path)
                 put("UV_THREADPOOL_SIZE", "16")
                 put("HOME", app.filesDir.path)
@@ -223,10 +226,15 @@ object NodeBackend {
                     }
                 }
                 if (line.startsWith(READY)) {
-                    val port = JSONObject(line.removePrefix(READY)).getInt("port")
-                    val b = Bridge(port, token, downloads.id, downloads.directory, storageToken)
+                    val ready = JSONObject(line.removePrefix(READY))
+                    val target = listOfNotNull(downloads, fallback).firstOrNull {
+                        it.id == ready.optString("volumeId", downloads.id) &&
+                            it.directory.path == ready.optString("downloadDirectory", downloads.directory.path)
+                    } ?: return@read
+                    val b = Bridge(ready.getInt("port"), token, target.id, target.directory, storageToken)
                     synchronized(this) {
                         if (generation != run || process !== p) return@read
+                        sessionVolume = target
                         bridge = b
                     }
                     main.post { if (bridge === b) listeners.forEach { it.onReady(b) } }

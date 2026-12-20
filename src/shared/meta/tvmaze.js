@@ -51,34 +51,75 @@ export function splitCountry(title) {
 
 const countryOf = (show) => show?.network?.country?.code ?? show?.webChannel?.country?.code ?? null;
 
+/** Stable series identity on a title, episode history row or TVmaze metadata. */
+export function tvmazeIdOf(value) {
+  if (!value) return null;
+  const key = value.key ?? value.seriesKey;
+  const id = /^tvmaze:\d+$/.test(key) ? Number(key.slice(7))
+    : value.tvmazeId ?? value.ids?.tvmaze ?? (value.source === 'tvmaze' ? value.sourceId : null);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+/** A later-season release can name the year that season aired. */
+export const hasSeasonYear = ({ year, season }) => Number.isInteger(year) && Number.isInteger(season) && season > 1 && season < 200;
+
+function matchesSeasonYear(want, info) {
+  return hasSeasonYear(want) && info.seasons?.some((season) => {
+    if (season.number !== want.season) return false;
+    const start = yearOf(season.premiereDate);
+    const end = yearOf(season.endDate) ?? start;
+    return start !== null && want.year >= start && want.year <= end;
+  });
+}
+
+/** Check old cache entries and metadata service responses against the edition already known. */
+export function editionMeta(want, info) {
+  if (!info || want?.kind !== 'tv') return info ?? null;
+  if (info.kind && info.kind !== 'tv') return null;
+  const id = tvmazeIdOf(want);
+  if (id) return tvmazeIdOf(info) === id ? info : null;
+  return Number.isInteger(want.year) && Number.isInteger(info.year) && want.year !== info.year && !matchesSeasonYear(want, info) ? null : info;
+}
+
+/** A seed may know a stable ID before its title page is opened. */
+export function titleSeriesId(title) {
+  return tvmazeIdOf(title) ?? tvmazeIdOf(editionMeta(title, title?.meta));
+}
+
 /**
  * The show asked for among search results, or null. Only exact names count; then the country
- * a release names, the year (within one of the premiere), and TVmaze's popularity weight
- * decide between namesakes ("The Office" is a 2005 US show, a 2001 UK one, and more).
+ * and premiere year distinguish namesakes before popularity breaks ties.
  */
 export function pickShow(results, want) {
   const { title, country } = splitCountry(want.title);
-  const candidates = (Array.isArray(results) ? results : [])
+  let candidates = (Array.isArray(results) ? results : [])
     .map((r) => r?.show)
     .filter((s) => s && Number.isInteger(s.id) && sameName(s.name, title));
-  if (candidates.length === 0) return null;
-  const score = (s) => {
-    let v = num(s.weight) ?? 0;
-    if (country && countryOf(s) === country) v += 1000;
-    const y = yearOf(s.premiered);
-    if (want.year && y) v += Math.abs(y - want.year) <= 1 ? 500 : -200;
-    return v;
-  };
-  return candidates.sort((a, b) => score(b) - score(a))[0];
+  if (country) {
+    const local = candidates.filter((s) => countryOf(s) === country);
+    candidates = local.length ? local : candidates.filter((s) => !countryOf(s));
+  }
+  if (Number.isInteger(want.year)) {
+    const dated = candidates.filter((s) => yearOf(s.premiered) === want.year);
+    if (!dated.length) {
+      if (candidates.length !== 1) return null;
+      const only = candidates[0];
+      const premiere = yearOf(only.premiered);
+      return !premiere || (hasSeasonYear(want) && premiere < want.year) ? only : null;
+    }
+    candidates = dated;
+  }
+  return candidates.sort((a, b) => (num(b.weight) ?? 0) - (num(a.weight) ?? 0))[0] ?? null;
 }
 
-/** The artwork of a given type, the main one first, preferring one no wider than `maxWidth`. */
-function pickImage(images, type, maxWidth) {
-  const list = (Array.isArray(images) ? images : []).filter((i) => i?.type === type && i.resolutions?.original?.url);
-  if (list.length === 0) return null;
-  list.sort((a, b) => Number(Boolean(b.main)) - Number(Boolean(a.main)));
-  const fits = list.find((i) => (i.resolutions.original.width ?? 0) <= maxWidth) ?? list[0];
-  return str(fits.resolutions.original.url, 500);
+/** The highest-resolution landscape background TVmaze lists, up to 8K. */
+function pickBackdrop(images) {
+  const list = (Array.isArray(images) ? images : []).filter((i) => {
+    const original = i?.resolutions?.original;
+    return i?.type === 'background' && original?.url && original.width <= 7680 && original.width > original.height;
+  });
+  list.sort((a, b) => b.resolutions.original.width - a.resolutions.original.width || Number(Boolean(b.main)) - Number(Boolean(a.main)));
+  return list[0]?.resolutions.original;
 }
 
 /** A show from `/shows/:id` with seasons, cast and images embedded, as title information. */
@@ -86,6 +127,7 @@ export function showInfo(raw) {
   const t = normalizeTvmaze(raw);
   if (!t) return null;
   const e = raw._embedded ?? {};
+  const backdrop = pickBackdrop(e.images);
   const seasons = (Array.isArray(e.seasons) ? e.seasons : [])
     .filter((s) => Number.isInteger(s?.number) && s.number > 0)
     .map((s) => ({
@@ -94,11 +136,12 @@ export function showInfo(raw) {
       episodeCount: num(s.episodeOrder),
       premiereDate: str(s.premiereDate, 10),
       endDate: str(s.endDate, 10),
-      poster: str(s.image?.medium, 500),
+      poster: str(s.image?.medium, 500) ?? str(s.image?.original, 500),
     }));
   return {
     ...t,
-    backdrop: pickImage(e.images, 'background', 2000),
+    backdrop: str(backdrop?.url, 500),
+    backdropWidth: num(backdrop?.width),
     premiered: str(raw.premiered, 10),
     ended: str(raw.ended, 10),
     ids: { tvmaze: raw.id, imdb: t.imdbId, wikidata: null },

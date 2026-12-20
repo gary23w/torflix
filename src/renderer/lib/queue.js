@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //
 // The play queue: a playlist with a cursor. Pure functions over `{ items, current, order }`;
-// the shell saves the result through the backend, which downloads it in the background.
+// the shell saves playback order independently of offline download requests.
 // A torrent's queued files stay together (its group), and new files join their group.
 
 import { uid } from './dom.js';
 
 export function groupKey(item) {
   return item.infoHash ?? item.source;
+}
+
+/** A copy as what plays: the torrent's main video (or, with `pick`, an episode in it). */
+export function torrentSpec(tor) {
+  return { source: tor.link, infoHash: tor.infoHash ?? null, fileIndex: null, title: tor.title, torrentName: tor.title, sizeBytes: tor.sizeBytes ?? null };
 }
 
 export function makeItem({ source, infoHash = null, fileIndex = null, title, torrentName = null, sizeBytes = null }) {
@@ -25,6 +30,39 @@ export function findItem(queue, { infoHash, source, fileIndex }) {
   const exact = queue.items.find((i) => sameTorrent(i) && (i.fileIndex ?? null) === want);
   if (exact || want !== null) return exact ?? null;
   return queue.items.find((i) => sameTorrent(i)) ?? null;
+}
+
+export function queueForPlayback(queue, item) {
+  const items = queue.items.filter((row) => !row.playbackOnly || row.id === item.id);
+  if (!items.some((row) => row.id === item.id)) items.push({ ...item, playbackOnly: true });
+  return { ...queue, items, current: item.id };
+}
+
+/** Apply the opening item without discarding edits made while its stream came up. */
+export function queueAfterOpening(before, intended, current, id) {
+  if (before === current) return intended;
+  const item = intended.items.find((row) => row.id === id);
+  if (!item || intended === before) return current;
+  if (before.items.some((row) => row.id === id) && !current.items.some((row) => row.id === id)) return current;
+  return queueForPlayback(current, item);
+}
+
+/** Replace the stalled copy, preserving whether it belongs to the playlist or just the player. */
+export function queueForCopy(queue, intended, item, spec, { reuseQueued = true } = {}) {
+  const saved = queue.items.find((row) => row.id === item.id);
+  const at = intended.items.findIndex((row) => row.id === item.id);
+  const original = saved ?? intended.items[at] ?? item;
+  const existing = reuseQueued ? findItem(queue, spec) : null;
+  const reuse = existing && (!existing.playbackOnly || original.playbackOnly);
+  const replacement = reuse ? existing : { ...makeItem(spec), ...(original.playbackOnly && { playbackOnly: true }) };
+  let items;
+  if (reuse) items = queue.items.filter((row) => row.id !== item.id);
+  else if (saved) items = queue.items.map((row) => row.id === item.id ? replacement : row);
+  else {
+    items = [...queue.items];
+    items.splice(at < 0 ? items.length : at, 0, replacement);
+  }
+  return { original, replacement, queue: queueForPlayback({ ...queue, items }, replacement) };
 }
 
 /** Adds items; files of a torrent already queued join it right after its last file. */
@@ -108,6 +146,21 @@ export function clearPlayed(queue) {
 
 export function clearAll(queue) {
   return { ...queue, items: [], current: null };
+}
+
+// A playback acknowledgement can fill in a file's metadata without changing the user's edits.
+export function sameQueueEdits(a, b) {
+  return a.current === b.current && a.order === b.order && a.items.length === b.items.length &&
+    a.items.every((item, i) => {
+      const other = b.items[i];
+      return item.id === other.id && item.paused === other.paused && item.skipped === other.skipped && item.played === other.played;
+    });
+}
+
+export function undoQueueChange(before, after, current) {
+  if (!sameQueueEdits(after, current)) return null;
+  const latest = new Map(current.items.map((item) => [item.id, item]));
+  return { ...before, items: before.items.map((item) => latest.get(item.id) ?? item) };
 }
 
 /** Moves an item up (-1) or down (+1) within its torrent's group. */

@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { managedCacheDir } from '../main/cache.js';
 
 /** A piece map belongs to the drive where its pieces were saved. */
 export function volumeResumeDir(dataDir, id, directory) {
@@ -12,19 +13,29 @@ export function volumeResumeDir(dataDir, id, directory) {
   return path.join(root, key);
 }
 
-async function inactiveDirectory(target, activeDirectory) {
+async function inactiveLocation(dataDir, target, activeDirectory) {
   const directory = await fsp.realpath(target.directory).catch(() => null);
   if (directory === null || directory === activeDirectory || directory !== target.canonical) return null;
-  const stat = await fsp.lstat(directory).catch(() => null);
-  return stat?.isDirectory() ? directory : null;
+  const stat = await fsp.lstat(directory, { bigint: true }).catch(() => null);
+  if (!stat?.isDirectory() || String(stat.dev) !== target.device || String(stat.ino) !== target.inode) return null;
+  const owned = await managedCacheDir(dataDir, directory, { inspect: true }).catch(() => null);
+  if (owned === null) return null;
+  if (owned === directory) return { directory, managedDir: null, managedIdentity: null };
+  const managed = await fsp.lstat(owned, { bigint: true }).catch(() => null);
+  return managed?.isDirectory()
+    ? { directory, managedDir: owned, managedIdentity: `${managed.dev}:${managed.ino}` }
+    : null;
 }
 
-async function discardPieceMaps(directory) {
-  const entries = await fsp.readdir(directory).catch((err) => {
-    if (err.code === 'ENOENT') return [];
-    throw err;
-  });
-  await Promise.all(entries.filter((name) => /^[0-9a-f]{40}\.bitfield$/.test(name))
+async function discardPieceMaps(directory, entries) {
+  // Legacy files have no individual hash. Their old piece maps must all be rechecked.
+  const names = entries.every((entry) => entry.infoHash)
+    ? entries.flatMap(({ infoHash }) => [infoHash + '.bitfield', infoHash + '.verified'])
+    : await fsp.readdir(directory).catch((err) => {
+      if (err.code === 'ENOENT') return [];
+      throw err;
+    });
+  await Promise.all(names.filter((name) => /^[0-9a-f]{40}\.(?:bitfield|verified)$/.test(name))
     .map((name) => fsp.rm(path.join(directory, name), { force: true })));
 }
 
@@ -34,15 +45,23 @@ export async function storageCache({ cache, dataDir, downloadDir }, targets, cle
   const volumes = [];
   let cleared = null;
   for (const target of targets) {
-    const directory = await inactiveDirectory(target, active);
-    if (!directory) continue;
+    const location = await inactiveLocation(dataDir, target, active);
+    if (!location || location.managedDir === cache.downloadDir) continue;
+    const { directory, managedDir } = location;
+    const verify = async () => {
+      const current = await inactiveLocation(dataDir, target, active);
+      return current?.directory === directory && current.managedDir === managedDir &&
+        current.managedIdentity === location.managedIdentity;
+    };
     if (target.id === clearId && target.writable) {
-      cleared = await cache.clear(directory, async () => {
-        if (!await inactiveDirectory(target, active)) throw new Error('The storage location changed.');
-        await discardPieceMaps(volumeResumeDir(dataDir, target.id, target.directory));
+      const resumeDir = volumeResumeDir(dataDir, target.id, target.directory);
+      cleared = await cache.clearInactive(directory, managedDir, {
+        verify,
+        beforeRemoval: (entries) => discardPieceMaps(resumeDir, entries),
       });
     }
-    volumes.push({ id: target.id, directory: target.directory, usage: await cache.usage(directory) });
+    const usage = await cache.inactiveUsage(directory, managedDir, target.writable);
+    if (await verify()) volumes.push({ id: target.id, directory: target.directory, usage });
   }
   return { volumes, cleared };
 }
