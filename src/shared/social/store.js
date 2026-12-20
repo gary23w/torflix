@@ -96,10 +96,18 @@ export class MemoryStore {
         return 'OK';
       }
       case 'DEL': {
-        const had = this.#get(key) !== undefined;
-        this.values.delete(key);
-        this.expires.delete(key);
-        return had ? 1 : 0;
+        let gone = 0;
+        for (const k of [key, ...a]) {
+          if (this.#get(k) !== undefined) gone++;
+          this.values.delete(k);
+          this.expires.delete(k);
+        }
+        return gone;
+      }
+      case 'TTL': {
+        if (this.#get(key) === undefined) return -2;
+        const until = this.expires.get(key);
+        return until === undefined ? -1 : Math.ceil((until - this.now()) / 1000);
       }
       case 'EXPIRE':
         if (this.#get(key) === undefined) return 0;
@@ -119,6 +127,14 @@ export class MemoryStore {
         return this.#get(key)?.get(String(a[0])) ?? null;
       case 'HGETALL':
         return Object.fromEntries(this.#get(key) ?? []);
+      case 'HSETNX': {
+        const hash = this.#make(key, () => new Map());
+        if (hash.has(String(a[0]))) return 0;
+        hash.set(String(a[0]), String(a[1]));
+        return 1;
+      }
+      case 'HDEL':
+        return this.#get(key)?.delete(String(a[0])) ? 1 : 0;
       case 'HINCRBY': {
         const hash = this.#make(key, () => new Map());
         const n = Number(hash.get(String(a[0])) ?? 0) + Number(a[1]);
@@ -141,7 +157,15 @@ export class MemoryStore {
       case 'ZREVRANGE': {
         const all = this.#ranked(key);
         const stop = Number(a[1]) < 0 ? all.length + Number(a[1]) : Number(a[1]);
-        return all.slice(Number(a[0]), stop + 1);
+        // An end before the start of the list ("all but the newest N" of a shorter list) is nothing.
+        return stop < 0 ? [] : all.slice(Number(a[0]), stop + 1);
+      }
+      case 'ZRANGE': {
+        // Lowest score first: 0 is the oldest.
+        const all = this.#ranked(key).reverse();
+        const stop = Number(a[1]) < 0 ? all.length + Number(a[1]) : Number(a[1]);
+        // An end before the start of the list ("all but the newest N" of a shorter list) is nothing.
+        return stop < 0 ? [] : all.slice(Number(a[0]), stop + 1);
       }
       case 'ZREMRANGEBYRANK': {
         // Ranks count from the lowest score: 0 is the oldest, -1 the newest.

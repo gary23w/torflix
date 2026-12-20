@@ -153,8 +153,12 @@ export function kindOfCategoryIds(ids) {
  * Parses the quality a title claims. Returns the QualityDto shape the UI shows, plus the
  * fields ranking needs. With `audioConverts` (FFmpeg is there), Dolby and DTS audio count as
  * playable: the player converts them as the video plays.
+ *
+ * With `browser` (the web app, where the player is the browser's own and there is no other),
+ * a copy a browser does not decode cannot be the pick: HEVC, Dolby Vision, 10-bit or HDR video
+ * that is not AV1 or VP9, and 4K that names no codec (which is HEVC in practice).
  */
-export function parseQuality(title, category, size, categoryIdKind = null, { audioConverts = false } = {}) {
+export function parseQuality(title, category, size, categoryIdKind = null, { audioConverts = false, browser = false } = {}) {
   const words = new Words(title);
   const res = resolution(words);
   const cod = codec(words);
@@ -179,8 +183,12 @@ export function parseQuality(title, category, size, categoryIdKind = null, { aud
 
   const camera = src === 'CAM';
   const silentAudio = aud !== null && aud !== 'web' && !audioConverts ? aud : null;
+  const open = cod === 'AV1' || cod === 'VP9';
+  const dolbyVision = words.any(['dovi', 'dolbyvision']) || words.pair('dolby', 'vision') || words.has('dv');
+  const tenBit = words.any(['10bit', 'hi10p', 'hi10']) || words.pair('10', 'bit');
+  const notInBrowser = browser && (cod === 'x265' || dolbyVision || (!open && (tenBit || hdr)) || (res === '2160p' && cod === null));
   let playable;
-  if (cont === 'AVI/TS' || cod === 'Xvid') playable = 'needsFullPlayer';
+  if (cont === 'AVI/TS' || cod === 'Xvid' || notInBrowser) playable = 'needsFullPlayer';
   else if (silentAudio) playable = 'unlikely';
   else if ((cont === 'MP4' || cont === 'WebM') && cod === 'x265') playable = 'likely';
   else if (cont === 'MP4' || cont === 'WebM') playable = 'plays';
@@ -202,6 +210,7 @@ export function parseQuality(title, category, size, categoryIdKind = null, { aud
     camera,
     suspectSize,
     playable,
+    notInBrowser,
     label: labelParts.join(' '),
     kind,
     audio: aud ? AUDIO_LABELS[aud] : null,
@@ -242,7 +251,8 @@ export function reason(seeders, q) {
   else if (seeders === 0) parts.push('no seeders');
   else if (seeders === 1) parts.push('1 seeder');
   else parts.push(`${seeders} seeders`);
-  if (q.playable === 'needsFullPlayer') parts.push('needs the full player');
+  if (q.notInBrowser) parts.push('a browser cannot play it (the desktop app can)');
+  else if (q.playable === 'needsFullPlayer') parts.push('needs the full player');
   else if (q.audio && q.audioPlays === false) parts.push(`${q.audio} audio: no sound in built-in player`);
   else if (q.playable === 'plays') parts.push('plays in built-in player');
   else if (q.playable === 'unlikely') parts.push('may need the full player');

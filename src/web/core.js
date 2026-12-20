@@ -32,8 +32,10 @@ import { StreamServer } from './stream-server.js';
 import { indexFetch } from './index-fetch.js';
 import { watchReach } from './patience.js';
 import { Reach, onlyPlayable } from './reach.js';
-import { Relay, relayAddress } from './relay.js';
+import { Relay, relayAddresses } from './relay.js';
 import { WEB_TRACKERS } from '../shared/web-trackers.js';
+import { Bridges } from './bridges.js';
+import { Watchable } from './watchable.js';
 
 /** Where the documents are named after; nothing is on a disk. */
 const DATA_DIR = '/torflix';
@@ -109,6 +111,8 @@ export async function createCore({ send, version = '0', base }) {
   server.subtitleSrt = (id, fileIndex) => streams.subtitleSrt(id, fileIndex);
   const search = new SearchService({ settings, version, platform: 'web', fetchImpl: indexFetch(() => settings.settings.browse.metaService) });
   // With the converter, Dolby and DTS audio plays, so search stops ranking it down.
+  // The player here is the browser's own: copies it cannot decode are never the pick.
+  search.browser = true;
   media.tools().then((t) => (search.audioConverts = Boolean(t.ffmpeg))).catch(() => {});
   const preloader = new Preloader({ engine, settings, server, library });
   const prefetch = new Prefetch({ engine });
@@ -121,8 +125,6 @@ export async function createCore({ send, version = '0', base }) {
   await Promise.all([engine.start(), server.listen()]);
   // What WebRTC peers have, and the relay for what they do not.
   const reach = new Reach({ trackers: WEB_TRACKERS });
-  const relay = new Relay({ address: relayAddress(), reach });
-  relay.watch(engine);
   watchReach(engine);
 
   search.setSink((searchId, progress) => send('search-progress', { searchId, progress }));
@@ -130,7 +132,6 @@ export async function createCore({ send, version = '0', base }) {
   preloader.on('status', (status) => send('preload-status', status));
   prefetch.on('thumbnail', (payload) => send('thumbnail', payload));
   prefetch.on('prefetched', (payload) => send('prefetched', payload));
-  browse.on('rows', (payload) => send('browse-rows', payload));
   browse.on('title-meta', (payload) => send('title-meta', payload));
   engine.on('torrent-error', (entry, err) => send('torrent-error', { torrentId: entry.id, message: err?.message ?? String(err) }));
   engine.on('client-error', (payload) => send('engine-error', payload));
@@ -148,10 +149,30 @@ export async function createCore({ send, version = '0', base }) {
     sign: async (bytes) => (await provider().signMessage(bytes, 'utf8')).signature,
   };
   const social = new Social({ store: new JsonStore(`${DATA_DIR}/account.json`, () => ({})), serviceOf: () => settings.settings.community.service, wallet });
-  // Without the relay a tab plays only what WebRTC peers have, and the community's lists
-  // carry nothing else.
-  onlyPlayable(social, reach, { everything: () => relay.available() });
-  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, downloadDir: null, browse, titles, metadata, media, share: noShare, social };
+  // The relay, for what WebRTC peers do not have; it serves members.
+  const relay = new Relay({ addresses: relayAddresses(), reach, social });
+  relay.watch(engine);
+  // Torflix bridges, on other people's computers: they fetch for members what nobody in reach has.
+  const bridges = new Bridges({ social, trackers: WEB_TRACKERS });
+  bridges.watch(engine);
+  // Without the relay (or its allowance for today) and with no bridge online, a member's tab
+  // plays only what WebRTC peers have: the community's lists and Browse carry nothing else.
+  const watchable = new Watchable({ relay, reach, social });
+  onlyPlayable(social, reach, { everything: () => watchable.everything() });
+  const rows = browse.rows.bind(browse);
+  browse.rows = async (opts) => watchable.rows(await rows(opts));
+  // A title page's copies too, so its Play picks one that starts here.
+  for (const name of ['page', 'findCopies']) {
+    const fn = titles[name].bind(titles);
+    titles[name] = async (...args) => watchable.copies(await fn(...args));
+  }
+  browse.on('rows', (payload) => {
+    watchable
+      .rows(payload)
+      .catch(() => payload)
+      .then((view) => send('browse-rows', view));
+  });
+  const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, downloadDir: null, browse, titles, metadata, media, share: noShare, social, relay, reach, watchable };
   ctx.startBackground = () => downloads.start();
   return ctx;
 }

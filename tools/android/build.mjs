@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { buildTvBridge } from './build-page.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const argOut = process.argv.indexOf('--out');
@@ -42,7 +43,7 @@ await build({
   alias: { 'webrtc-polyfill': path.join(ROOT, 'tools', 'android', 'webrtc-stub.js') },
   // Native addons without an Android build. Each is loaded inside a try/catch, so the engine
   // runs without them: TCP only (no uTP), no file locking, plain WebSocket buffers.
-  external: ['utp-native', 'fs-native-extensions', 'bufferutil', 'utf-8-validate'],
+  external: ['utp-native', 'fs-native-extensions', 'bufferutil', 'utf-8-validate', '@fails-components/webtransport', '@fails-components/webtransport-transport-http3-quiche'],
   define: { 'process.env.TORFLIX_VERSION': JSON.stringify(pkg.version) },
   legalComments: 'eof',
   logLevel: 'warning',
@@ -59,6 +60,8 @@ await fsp.mkdir(path.join(OUT, 'android'), { recursive: true });
 const shim = path.join(ROOT, 'src', 'android', 'tp-shim.js');
 if (fs.existsSync(shim)) await fsp.copyFile(shim, path.join(OUT, 'android', 'tp-shim.js'));
 else console.warn('[android] src/android/tp-shim.js is missing: the page will have no window.tp.');
+// The bridge's half that runs in the page, where the WebRTC is (src/android/tv-bridge.js).
+await buildTvBridge(path.join(OUT, 'android', 'tv-bridge.js'));
 
 const size = (await fsp.stat(path.join(OUT, 'backend.mjs'))).size;
 console.log(`[android] ${path.relative(ROOT, OUT) || OUT}: backend.mjs ${(size / 1048576).toFixed(1)} MiB, renderer, shared, assets, android`);

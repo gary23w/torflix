@@ -29,6 +29,8 @@ export class JsonStore {
       const text = fs.readFileSync(this.file, 'utf8');
       const value = JSON.parse(text);
       if (value === null || typeof value !== 'object') throw new Error('not an object');
+      /** Whether the last load read a saved file (not the defaults). */
+      this.loadedFromFile = true;
       return value;
     } catch (err) {
       if (err.code !== 'ENOENT') {

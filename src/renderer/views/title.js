@@ -26,7 +26,9 @@ const SUMMARY_CHARS = 160;
 const genreKey = (g) => String(g ?? '').toLowerCase().replace(/[^a-z]/g, '');
 
 export class TitleView {
-  constructor(root, { api, onPlay, onSearch, onOpenTitle, browseTitles, onError }) {
+  constructor(root, { api, onPlay, onSearch, onOpenTitle, browseTitles, onError, onDiscussion = () => {} }) {
+    /** Draws what members say about a title into an element (`(el, titleName) => void`). */
+    this.onDiscussion = onDiscussion;
     this.root = root;
     this.api = api;
     this.onPlay = onPlay;
@@ -200,6 +202,8 @@ export class TitleView {
     e.copiesNote = h('p.muted.copies-note');
     e.copies = h('ul.copy-list');
     e.copiesSection = h('section.title-section', null, h('h2', null, 'Copies on the swarm'), e.copiesNote, e.copies);
+    e.socialBody = h('div.discussion');
+    e.social = h('section.title-section.title-social', null, h('h2', null, 'Members’ reviews'), e.socialBody);
     e.relatedRow = h('ul.poster-row', { role: 'list', dataset: { row: 'title-related' } });
     e.related = h('section.title-section', { hidden: true }, h('h2', null, 'Before and after'), e.relatedRow);
     e.likeRow = h('ul.poster-row', { role: 'list', dataset: { row: 'title-like' } });
@@ -219,6 +223,7 @@ export class TitleView {
         ),
         e.seasons,
         e.copiesSection,
+        e.social,
         e.related,
         e.like,
       ),
@@ -236,6 +241,10 @@ export class TitleView {
     e.backdrop.style.backgroundImage = backdrop ? `url("${backdrop.replace(/["\\]/g, '')}")` : '';
     e.backdrop.classList.toggle('poster-only', !info?.backdrop);
     const title = info?.title ?? req?.title ?? '';
+    if (title && e.socialFor !== title) {
+      e.socialFor = title;
+      this.onDiscussion(e.socialBody, title);
+    }
     if (info?.poster) {
       if (e.poster.querySelector('img')?.getAttribute('src') !== info.poster) replace(e.poster, h('img', { src: info.poster, alt: '' }));
       e.poster.classList.remove('typo');
@@ -498,11 +507,25 @@ export class TitleView {
     return this.#play({ kind: 'episode', season, episode, item: watched, fromStart: Boolean(watched) });
   }
 
-  /** Which copy plays an episode (its own torrent, a season pack, or one found by searching). */
+  /**
+   * Which copy plays an episode (its own torrent, a season pack, or one found by searching), as
+   * `{ found, error }`: `found` null when there is none, `error` what went wrong when the index
+   * could not be asked. Only a copy found is kept: after nothing, or a failure, the next press
+   * asks again.
+   */
   async #resolveEpisode(season, episode) {
     const p = this.page;
     const k = `S${season}E${episode}`;
-    if (!p.resolved.has(k)) p.resolved.set(k, this.api.titleEpisode(p.req, season, episode).catch(() => null));
+    if (!p.resolved.has(k)) {
+      const asked = this.api.titleEpisode(p.req, season, episode).then(
+        (found) => ({ found: found ?? null, error: null }),
+        (err) => ({ found: null, error: err?.message || 'The torrent indexes did not answer.' }),
+      );
+      p.resolved.set(k, asked);
+      asked.then(({ found }) => {
+        if (!found && p.resolved.get(k) === asked) p.resolved.delete(k);
+      });
+    }
     return p.resolved.get(k);
   }
 
@@ -515,9 +538,14 @@ export class TitleView {
       const label = episodeLabel(play.season, play.episode);
       const row = p.episodeRows.get(`S${play.season}E${play.episode}`);
       row?.classList.add('busy');
-      const found = await this.#resolveEpisode(play.season, play.episode);
+      const { found, error } = await this.#resolveEpisode(play.season, play.episode);
       row?.classList.remove('busy');
       if (this.page !== p) return undefined;
+      if (error) {
+        // The index was not heard out: that is not "no copy", and asking again may find one.
+        toast(`${label} could not be looked for. ${error}`, { action: 'Try again', onAction: () => this.page === p && this.#play(play) });
+        return undefined;
+      }
       if (!found) {
         toast(`No copy of ${label} is on the swarm right now.`, { action: 'Search the index', onAction: () => this.onSearch(`${p.req.title} S${String(play.season).padStart(2, '0')}E${String(play.episode).padStart(2, '0')}`) });
         return undefined;
@@ -539,7 +567,7 @@ export class TitleView {
     if (play.item) target = { link: play.item.source, infoHash: play.item.infoHash, fileIndex: play.item.fileIndex, pick: null, positionSecs: play.positionSecs ?? null, durationSecs: play.item.durationSecs ?? null };
     else if (play.kind === 'torrent') target = { link: play.torrent.link, infoHash: play.torrent.infoHash ?? null, fileIndex: null, pick: null };
     else if (play.kind === 'episode') {
-      const found = await this.#resolveEpisode(play.season, play.episode);
+      const { found } = await this.#resolveEpisode(play.season, play.episode);
       if (!found || this.page !== p) return;
       target = { link: found.source, infoHash: found.infoHash, fileIndex: found.fileIndex, pick: found.pick ?? null };
     }
