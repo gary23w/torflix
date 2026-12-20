@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import * as Q from '../src/renderer/lib/queue.js';
 import { episodeFile, episodeOf } from '../src/shared/episodes.js';
+import { tvCopies } from '../src/android/tv-copies.js';
 import { parseRelease } from '../src/shared/release.js';
 import { parseQuality } from '../src/shared/quality.js';
 
@@ -205,4 +206,23 @@ test('manual switching keeps the live timestamp and leaves the queue alone on a 
   assert.equal(request.item.playbackOnly, true);
   assert.equal(run.start.offlineOnly, true);
   assert.equal(state.queue, queue);
+});
+
+test('native TV switches stay on the selected episode and only a manual retry searches', async () => {
+  const next = copy('Fixture.S01E03.480p.x264', 20);
+  let searches = 0;
+  const ctx = { settings: { settings: { search: {} } }, search: { async quick(query) {
+    searches++;
+    assert.equal(query, 'Fixture S01E03');
+    return { results: [next] };
+  } } };
+  const req = { name: 'Fixture.S01E03.720p.x264', tried: [], candidates: [copy('Fixture.S01E04.1080p.x264', 99)] };
+  assert.deepEqual(await tvCopies(ctx, req), []);
+  assert.equal(searches, 0);
+  const [match] = await tvCopies(ctx, { ...req, manual: true });
+  assert.equal(match.source, next.link);
+  assert.deepEqual(match.pick, { season: 1, episode: 3 });
+  assert.equal(searches, 1);
+  assert.deepEqual(await tvCopies(ctx, { ...req, tried: [next.infoHash], candidates: [next] }), []);
+  assert.deepEqual(await tvCopies(ctx, { ...req, tried: ['a', 'b', 'c', 'd'], candidates: [next] }), []);
 });
