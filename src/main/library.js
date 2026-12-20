@@ -7,6 +7,8 @@
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { JsonStore } from './store.js';
+import { watchedRelease } from '../shared/copies.js';
+import { seriesKey } from '../shared/release.js';
 import { resumePosition, watchCheckpoint } from '../shared/watch.js';
 
 export const QUEUE_VERSION = 2;
@@ -85,10 +87,11 @@ export class Library extends EventEmitter {
     return structuredClone(this.queue);
   }
 
-  saveQueue(q) {
+  async saveQueue(q) {
     const clean = validateQueue(q);
+    // The scheduler acts on queue-changed immediately. Publish only accepted work.
+    if (await this.queueStore.save(clean) === false) return false;
     this.queue = clean;
-    this.queueStore.save(clean);
     this.emit('queue-changed', clean);
     return clean;
   }
@@ -122,10 +125,11 @@ export class Library extends EventEmitter {
   }
 
   /** Records that a file was opened; keeps its progress. */
-  opened({ infoHash, fileIndex, source, title, torrentName, sizeBytes }) {
+  opened({ infoHash, fileIndex, source, title, torrentName, filePath, episode, sizeBytes }) {
     const key = Library.key(infoHash, fileIndex);
     const now = Math.floor(Date.now() / 1000);
     const prev = this.items[key];
+    const release = watchedRelease({ title, torrentName, filePath, episode: episode ?? prev?.episode });
     const checkpoint = prev ? watchCheckpoint(prev) : null;
     this.items[key] = {
       infoHash,
@@ -133,6 +137,11 @@ export class Library extends EventEmitter {
       source,
       title,
       torrentName,
+      ...(release?.kind === 'tv' && Number.isInteger(release.episode) ? {
+        episode: { series: release.title, seriesKey: release.seriesKey ?? seriesKey(release.title, release.year),
+          ...(Number.isInteger(release.tvmazeId) ? { tvmazeId: release.tvmazeId } : {}),
+          year: release.year, season: release.season, episode: release.episode },
+      } : {}),
       sizeBytes: sizeBytes ?? prev?.sizeBytes ?? null,
       positionSecs: prev?.positionSecs ?? 0,
       durationSecs: prev?.durationSecs ?? null,
@@ -187,7 +196,7 @@ export class Library extends EventEmitter {
     } else it.watchCheckpoint = previousCheckpoint;
     if (!ended && !watchedSecs && !seekedDuringPlayback && it.positionSecs === oldPosition && it.durationSecs === oldDuration && it.completed === wasComplete) return;
     it.updatedAtSecs = Math.floor(now / 1000);
-    this.#save();
+    return this.#save();
   }
 
   remove(infoHash, fileIndex) {
@@ -224,8 +233,9 @@ export class Library extends EventEmitter {
 
   #save() {
     this.revision += 1;
-    this.libraryStore.save({ version: 1, items: this.items });
+    const saved = this.libraryStore.save({ version: 1, items: this.items });
     this.emit('library-changed');
+    return saved;
   }
 
   flush() {
