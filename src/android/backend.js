@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //
 // Torflix on Android TV: the backend. The Android app starts it as a Node child process. It
-// runs the same services as the desktop main process (core.js) and serves the renderer and its
-// commands to the app's WebView over a loopback bridge:
+// runs the same services as the desktop main process (core.js) and serves its commands to the
+// app's own TV screens (TvShell.kt, the Raspberry Pi shell's design) over a loopback bridge:
 //
-//   GET  /renderer/…, /shared/…, /assets/…, /android/tp-shim.js   the app's own files
 //   POST /rpc/<command>   a JSON array of arguments → { ok, value } or { ok: false, error }
 //   GET  /events          Server-Sent Events, one { name, payload } per message
+//   GET  /image?url=…     a poster or picture, fetched and kept here (images.js)
+//   GET  /renderer/…, /shared/…, /assets/…, /android/tp-shim.js   the desktop pages' files
 //   GET  /pipe            a WebSocket: one tab's connection to a torrent, for the bridge
 //                         (pipe-server.js)
 //
@@ -30,6 +31,7 @@ import { createCore } from '../main/core.js';
 import { createCommands, invokeCommand } from '../main/commands.js';
 import { toWire, fromWire, adaptIndex, hasToken } from './bridge.js';
 import { servePipes } from './pipe-server.js';
+import { createImages } from './images.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 16 * 1024 * 1024;
@@ -61,6 +63,9 @@ main().catch((err) => {
 async function main() {
   const firstRun = !fs.existsSync(path.join(dataDir, 'settings.json'));
   await fsp.mkdir(dataDir, { recursive: true });
+  const version = process.env.TORFLIX_VERSION ?? '0.0.0';
+  const images = createImages({ dir: path.join(dataDir, 'images'), userAgent: `Torflix/${version} (https://github.com/gary23w/torflix; android-tv)` });
+  await images.prune().catch(() => {});
 
   const clients = new Set();
   /**
@@ -153,6 +158,7 @@ async function main() {
     }
 
     if (url.pathname === '/events') return req.method === 'GET' ? events(req, res) : end(res, 405);
+    if (url.pathname === '/image') return req.method === 'GET' ? images.serve(url.searchParams.get('url'), res) : end(res, 405);
     if (req.method !== 'GET' && req.method !== 'HEAD') return end(res, 405);
     return serveFile(url.pathname, req, res);
   }
