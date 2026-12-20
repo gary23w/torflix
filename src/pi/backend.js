@@ -150,9 +150,6 @@ async function main() {
     });
   });
 
-  ctx.onRendererReady = () => {
-    ctx.rendererReady = true;
-  };
   ctx.startBackground();
   console.log(`TORFLIX_READY ${JSON.stringify({ port })}`);
 
