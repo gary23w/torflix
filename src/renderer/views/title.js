@@ -52,7 +52,8 @@ export class TitleView {
       return;
     }
     const gen = ++this.gen;
-    let req = entry.qid ? null : { key: entry.key, kind: entry.kind === 'tv' ? 'tv' : 'movie', title: entry.title, year: entry.year ?? null };
+    let req = entry.qid ? null : { key: entry.key, kind: entry.kind === 'tv' ? 'tv' : 'movie', title: entry.title,
+      year: entry.year ?? null, season: entry.season ?? null };
     const p = {
       entryKey: entry.key,
       req,
