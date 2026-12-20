@@ -7,6 +7,7 @@ import { runInNewContext } from 'node:vm';
 import * as Q from '../src/renderer/lib/queue.js';
 import { episodeFile, episodeOf } from '../src/shared/episodes.js';
 import { parseRelease } from '../src/shared/release.js';
+import { rememberPlayback, recentPlayback, retryChoice } from '../src/renderer/lib/recent-playback.js';
 import { parseQuality } from '../src/shared/quality.js';
 
 const same = (a, b) => sameTitle(copyIdentity(a), copyIdentity(b));
@@ -170,4 +171,34 @@ test('manual switching keeps the live timestamp and leaves the queue alone on a 
   assert.equal(request.item.playbackOnly, true);
   assert.equal(run.start.offlineOnly, true);
   assert.equal(state.queue, queue);
+});
+
+test('a recent failure affects one episode locally and expires without changing the provider list', () => {
+  const pack = copy('Fixture.2018.S02.720p.x264', 20);
+  const single = copy('Fixture.2018.S02E04.1080p.x264', 40);
+  const other = copy('Fixture.2018.S02E05.1080p.x264', 90);
+  const candidates = Object.freeze([other, single, pack]);
+  const episode = { season: 2, episode: 4, year: 2018 };
+  const info = { kind: 'video', infoHash: pack.infoHash, episode };
+  const spec = Q.torrentSpec(pack);
+  const now = performance.now();
+  rememberPlayback(info, 'failed', now);
+  assert.equal(retryChoice(spec, { episode }, () => candidates), single);
+  assert.equal(retryChoice(spec, { episode, offlineOnly: true }, () => candidates), null);
+  assert.equal(retryChoice(spec, { episode: { ...episode, episode: 5 } }, () => candidates), null);
+  assert.equal(recentPlayback(pack.infoHash, episode, now + 600_000), null);
+  rememberPlayback(info, 'started');
+  assert.equal(retryChoice(spec, { episode }, () => candidates), null);
+});
+
+test('a failed film choice cannot change edition or replace a manual offline file', () => {
+  const film = copy('Fixture.2024.720p.x264', 20);
+  const info = { kind: 'video', infoHash: film.infoHash };
+  rememberPlayback({ ...info, offlineOnly: true }, 'failed');
+  assert.equal(recentPlayback(film.infoHash), null);
+  rememberPlayback(info, 'failed');
+  const spec = Q.torrentSpec(film);
+  const next = copy('Fixture.2024.1080p.x264', 30);
+  assert.equal(retryChoice(spec, null, () => [copy('Fixture.2020.1080p.x264', 90), copy('Fixture.1080p.x264', 80)]), null);
+  assert.equal(retryChoice(spec, null, () => [next]), next);
 });

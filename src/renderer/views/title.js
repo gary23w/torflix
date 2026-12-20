@@ -463,7 +463,7 @@ export class TitleView {
       const li = torrentLine(tor, {
         scopeLabel: isSeries ? releaseScope(tor).label : null,
         playLabel: isSeries && !episode ? 'Choose file' : 'Play',
-        onPlay: (t) => this.#play({ kind: isSeries && !episode ? 'chooseFile' : 'torrent', torrent: t, ...episode }),
+        onPlay: (t) => this.#play({ kind: isSeries && !episode ? 'chooseFile' : 'torrent', torrent: t, explicit: true, ...episode }),
         onDownload: this.onDownload && (!isSeries || episode)
           ? (t) => {
               const file = torrentSpec(t);
@@ -792,7 +792,7 @@ export class TitleView {
       start.episode = seriesEpisode(p.req, play.season, play.episode);
     }
     if (play.kind === 'chooseFile') return this.onChooseFile(play.torrent);
-    if (play.kind === 'torrent') return playWith(torrentSpec(play.torrent), start);
+    if (play.kind === 'torrent') return playWith(torrentSpec(play.torrent), start, play.explicit);
     if (play.item) {
       // Its index identifies the original file. Keep the episode for an alternative season pack.
       const pack = play.kind === 'episode' && parseRelease(play.item.torrentName ?? '')?.episode === null;
