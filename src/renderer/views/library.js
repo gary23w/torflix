@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // The Library: everything played, with its watch progress; play again from where it stopped.
 
+import { resumePosition } from '../../shared/watch.js';
 import { h, replace, icon, ICONS } from '../lib/dom.js';
 import { formatBytes, formatTime } from '../../shared/format.js';
 
@@ -74,6 +75,7 @@ export class LibraryView {
         this.items.map((it) => {
           const pct = it.durationSecs ? Math.min(100, (it.positionSecs / it.durationSecs) * 100) : 0;
           const left = it.durationSecs ? Math.max(0, it.durationSecs - it.positionSecs) : null;
+          const canResume = resumePosition(it) !== null;
           const state = it.completed ? 'Watched' : it.positionSecs > 10 && left !== null ? `${formatTime(left)} left · stopped at ${formatTime(it.positionSecs)}` : it.positionSecs > 10 ? `Stopped at ${formatTime(it.positionSecs)}` : 'Opened';
           const bar = h('div.bar.watched', { style: { width: `${it.completed ? 100 : pct}%` } });
           return h(
@@ -86,7 +88,7 @@ export class LibraryView {
             h(
               'div.actions',
               null,
-              h('button.btn.primary.small', { type: 'button', title: it.completed ? 'Play it again' : 'Continue', onclick: () => this.onPlay(it) }, icon(ICONS.play, { size: 14, cls: 'fill' }), it.completed ? 'Play again' : 'Continue'),
+              h('button.btn.primary.small', { type: 'button', title: canResume ? 'Continue' : it.completed ? 'Play it again' : 'Play', onclick: () => this.onPlay(it) }, icon(ICONS.play, { size: 14, cls: 'fill' }), canResume ? 'Continue' : it.completed ? 'Play again' : 'Play'),
               h(
                 'button.btn.icon-btn',
                 {
