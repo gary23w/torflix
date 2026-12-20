@@ -157,7 +157,8 @@ export function createCommands(ctx, platform) {
       throw fail('notDownloaded', 'This file is no longer in Downloads.');
     }
     const episode = episodeDetails(req.episode);
-    const info = await streams.start({ source, bytes, fileIndex, infoHash, pick, episode, positionSecs, offlineOnly });
+    const info = await streams.start({ source, bytes, fileIndex, infoHash, pick, episode, positionSecs, offlineOnly,
+      replacing: req.replacing === true, expectedEpisode: optionalPick(req.expectedEpisode) });
     if (preloader.status()?.infoHash && preloader.status().infoHash !== info.infoHash) preloader.cancel().catch(() => {});
     preloader.claim(info.infoHash);
     return info;
@@ -181,6 +182,7 @@ export function createCommands(ctx, platform) {
       sampledAtMs: report.sampledAtMs,
       playbackRate: report.playbackRate,
       hasAudioTracks: report.hasAudioTracks,
+      audioState: report.audioState,
       volume: report.volume,
       seek: report.seek === true,
       firstFrameMs: typeof report.firstFrameMs === 'number' ? report.firstFrameMs : undefined,

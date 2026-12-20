@@ -417,6 +417,11 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
         }
 
         @JavascriptInterface
+        fun copyNotice(message: String) {
+            main.post { Toast.makeText(this@MainActivity, message.take(180), Toast.LENGTH_LONG).show() }
+        }
+
+        @JavascriptInterface
         fun play(spec: String) {
             main.post { openPlayer(spec) }
         }
