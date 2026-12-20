@@ -157,6 +157,7 @@ function toggleDiscussion(on = discussionPanel.hidden) {
 
 const browseView = new BrowseView(views.browse, {
   api,
+  fetchArtwork: () => settings().browse.fetchInfo !== false,
   onPlayPost: playPost,
   onCommunity: () => navigate('community'),
   onPlay: (tor) => playSource(Q.torrentSpec(tor)),
@@ -172,6 +173,7 @@ const titleView = new TitleView(views.title, {
     else nav.replace(settings().browse.enabled ? { view: 'browse' } : { view: 'search', searchId: null });
   },
   prebufferTitles: () => settings().playback.prebufferTitles === true,
+  fetchArtwork: () => settings().browse.fetchInfo !== false,
   onPlay: (spec, start) => playSource(spec, start),
   onChooseFile: (t) => openLink(t.link, { infoHash: t.infoHash, choosePlay: true }),
   onDownload: offlineEnabled ? downloadOffline : null,
@@ -348,13 +350,15 @@ const player = new Player(stage, {
     const p = state.playing;
     if (!p || p.info.streamId !== info.streamId) return false;
     const item = state.queue.items.find((i) => i.id === p.itemId);
-    return item ? switchCopy(item, 'this player cannot decode it', state.queue, { undecodable: true }) : false;
+    return item ? switchCopy(item, 'this player cannot decode it', state.queue, { undecodable: true, positionSecs: positionOf(info) }) : false;
   },
+  onSwitchCopy: (info) => requestCopy(info),
+  onUndoCopy: () => copyRun.undo?.(),
   onNoData: (info) => {
     const p = state.playing;
     if (!p || p.info.streamId !== info.streamId) return;
     const item = state.queue.items.find((i) => i.id === p.itemId);
-    if (item) switchCopy(item, 'nothing arrived');
+    if (item) switchCopy(item, 'playback stalled', state.queue, { positionSecs: positionOf(info) });
   },
   onError,
   nextItem: () => Q.nextItem(state.queue, state.playing?.itemId ?? state.queue.current) ?? state.playing?.nextEpisode,
@@ -596,7 +600,7 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
   if (!switching) copyRun = { tried: new Set(), switches: 0, keep: start?.offlineOnly === true, toldNone: false, start };
   if (item.infoHash) copyRun.tried.add(item.infoHash.toLowerCase());
   markBusy([item.source, item.infoHash], true);
-  const previous = start?.offlineOnly ? state.playing : null;
+  const previous = start?.offlineOnly || switching ? state.playing : null;
   state.opening = item.title;
   if (!previous) {
     stage.classList.remove('idle');
@@ -627,6 +631,8 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
       positionSecs: start?.positionSecs ?? null,
       fromStart: start?.fromStart === true,
       offlineOnly: start?.offlineOnly === true,
+      replacing: switching,
+      expectedEpisode: switching ? start?.expectedEpisode : null,
     });
     const info = await Promise.race([opening, switched]);
     if (replacement) return replacement;
@@ -684,6 +690,7 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
     showPlayerDiscussion();
     // The video first; the queue is saved meanwhile.
     replace(stage, player.el);
+    if (switching) info.canUndoCopy = Boolean(copyRun.undo);
     player.load(info, seq);
     if (stillQueued) saveQueue(patched);
     updateRail();
@@ -710,78 +717,112 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
 /** A release name short enough for a toast. */
 const shortName = (name) => (name.length > 60 ? `${name.slice(0, 57)}…` : name);
 
-/**
- * The copy playing sent nothing in time: the next copy of the same film or episode that Browse
- * or a search knows about plays instead, in its place in the queue. A toast says so and offers
- * to go back; after a few copies, or with none left, the current one keeps trying.
- *
- * `undecodable`: the copy arrived but the player cannot decode it (HEVC in a browser, say).
- * Then the next copy is the best one in a format the player takes, and with none the player
- * says why it stopped. Returns whether another copy was started.
- */
-function switchCopy(item, why, intended = state.queue, { undecodable = false } = {}) {
+function positionOf(info) {
+  const seconds = native ? player.nativePosition : player.video.currentTime;
+  return seconds > 0 || player.firstFrameSeen ? seconds : info.resumePositionSecs;
+}
+
+function copyNotice(message) {
+  if (native?.copyNotice) native.copyNotice(message);
+  else toast(message);
+}
+
+/** A manual request can look up more copies, including when Play came from Library. */
+async function requestCopy(info) {
+  const current = state.playing;
   const run = copyRun;
-  if (run.keep || !settings().playback.switchDeadCopies) return false;
+  if (current?.info !== info || run.busy || run.searching) return;
+  const item = state.queue.items.find((i) => i.id === current.itemId);
+  if (!item) return copyNotice('This file is no longer in the queue.');
+  const attempt = (extra) => switchCopy(item, 'manual selection', state.queue, { manual: true, extra, positionSecs: positionOf(info) });
+  if (attempt()) return;
+  const title = titleOfResult({ title: item.torrentName ?? item.title });
+  if (!title) return copyNotice('Could not identify this title. Choose a copy in Search.');
+  run.searching = true;
+  copyNotice('Looking for another copy…');
+  try {
+    const { torrents } = await api.titleCopies(title, { season: info.episode?.season ?? episodeOf(info.filePath)?.season ?? title.season });
+    if (run !== copyRun || state.playing !== current || currentView !== 'player' || (native && !player.nativeOpen)) return;
+    if (!attempt(torrents)) copyNotice('No other suitable copy found for this title.');
+  } catch {
+    if (run === copyRun) copyNotice('Could not look up other copies. Try again later.');
+  } finally {
+    run.searching = false;
+  }
+}
+
+/** Resolve the actual episode before ranking. Only replace the queue once the file opens. */
+function switchCopy(item, why, intended = state.queue, { undecodable = false, manual = false, positionSecs, extra = [] } = {}) {
+  const run = copyRun;
+  if (run.busy || (!manual && run.searching) || (!manual && (run.keep || run.switches >= MAX_SWITCHES || !settings().playback.switchDeadCopies))) return false;
   const name = item.torrentName ?? item.title;
+  const opened = state.playing?.itemId === item.id ? state.playing.info : null;
+  if (opened?.offlineOnly && !manual) return false;
+  const identity = parseRelease(name);
+  const torrent = state.torrents.find((t) => t.infoHash === item.infoHash);
+  const path = opened?.filePath ?? torrent?.files?.find((f) => f.index === item.fileIndex)?.path;
+  const episode = opened?.episode ?? run.start?.episode;
+  const pick = episodeOf(path) ?? run.start?.pick ?? episode ?? episodeOf(item.title) ?? episodeOf(name);
+  if (identity?.kind === 'tv' && !pick) return false;
+  if (pick && identity?.kind !== 'tv') return false;
   if (item.infoHash) run.tried.add(item.infoHash.toLowerCase());
-  const others = run.switches < MAX_SWITCHES ? otherCopies(name, [...browseView.knownTorrents(), ...titleView.knownTorrents(), ...searchView.knownResults()], run.tried, run.start?.episode?.year, settings().search?.audioLanguage) : [];
-  // After a file that could not be decoded, only a copy that should decode is worth starting.
+  const candidates = [...browseView.knownTorrents(), ...titleView.knownTorrents(), ...searchView.knownResults(), ...extra];
+  const others = otherCopies(name, candidates, run.tried, episode?.year, settings().search?.audioLanguage, pick);
   const decodes = (c) => c.quality.playable === 'plays' || (c.quality.playable === 'likely' && !/(x|h[ .]?)265|hevc/i.test(c.title));
-  const next = undecodable ? (others.find((c) => c.quality.playable === 'plays') ?? others.find(decodes) ?? null) : (others[0] ?? null);
+  const next = undecodable ? (others.find((c) => c.quality.playable === 'plays') ?? others.find(decodes)) : others[0];
   if (!next) {
-    if (undecodable) return false;
-    if (!run.toldNone) {
+    if (!manual && !undecodable && !run.toldNone) {
       run.toldNone = true;
-      toast(run.switches > 0 ? `No copy has sent anything yet; still trying “${shortName(name)}”.` : `“${shortName(name)}” has sent nothing yet (${why}), and no other copy of it is known. Still trying.`, { ms: 8000 });
+      copyNotice('No other suitable copy is available. Still trying this one.');
     }
     return false;
   }
-  let start = run.start;
-  const identity = parseRelease(name);
-  const fileEpisode = item.fileIndex === null ? null : episodeOf(item.title);
-  if (!start?.pick && identity?.episode === null && (identity.kind === 'tv' || fileEpisode)) {
-    const opened = state.playing?.itemId === item.id ? state.playing.info : null;
-    const torrent = state.torrents.find((t) => t.infoHash === item.infoHash);
-    const path = opened?.filePath ?? torrent?.files.find((f) => f.index === item.fileIndex)?.path;
-    const pick = episodeOf(path) ?? fileEpisode;
-    if (!pick) {
-      run.keep = true;
-      toast('Still trying this copy. Choose an episode before switching season packs.');
-      return;
-    }
-    start = { ...start, pick };
-    run.start = start;
-  }
+
+  const originalStart = { ...run.start, episode, pick };
+  if (Number.isFinite(positionSecs)) Object.assign(originalStart, { positionSecs, fromStart: positionSecs === 0 });
+  const start = { ...originalStart, offlineOnly: false, expectedEpisode: pick, pick: parseRelease(next.title)?.episode == null ? pick : null };
   const switchNumber = ++run.switches;
-  run.tried.add(next.infoHash.toLowerCase());
-  const before = state.queue;
   const hash = next.infoHash.toLowerCase();
-  // A copy already in the queue is played from its row; else the new copy takes the old one's
-  // place (where it was going, if not saved yet).
+  run.tried.add(hash);
+  const before = state.queue;
   const spec = Q.torrentSpec({ ...next, infoHash: hash });
-  const { original, replacement, queue } = Q.queueForCopy(before, intended, item, spec, { reuseQueued: !start?.pick });
-  // Only the dead copy stops: a video still playing while it was opening keeps playing.
-  if (state.playing?.itemId === item.id) stopPlayback();
-  saveQueue(queue);
-  toast(undecodable ? `This player cannot decode “${shortName(name)}”, so another copy is playing: “${shortName(next.title)}”.` : `“${shortName(name)}” sent nothing in ${NO_DATA_MS / 1000} seconds (${why}), so another copy is playing: “${shortName(next.title)}”.`, {
-    ms: 12_000,
-    action: 'Undo',
-    onAction: () => {
-      if (copyRun !== run || copyRun.switches !== switchNumber) return;
-      // Back to the copy that was chosen, and no more switching for it.
-      const oldItems = [...before.items];
-      if (!oldItems.some((row) => row.id === item.id)) {
-        const at = queue.items.findIndex((row) => row.id === replacement.id);
-        oldItems.splice(at, 0, original);
-      }
-      const restored = undoQueue(Q.queueForPlayback({ ...before, items: oldItems }, original), queue);
-      if (!restored) return;
-      run.keep = true;
-      if (state.playing) stopPlayback();
-      playItem(original, restored, { switching: true, start });
-    },
-  });
-  return playItem(replacement, queue, { switching: true, start });
+  const { original, replacement, queue } = Q.queueForCopy(before, intended, item, spec, { reuseQueued: !pick });
+  const priorUndo = run.undo;
+  run.start = start;
+  const undo = () => {
+    if (copyRun !== run || run.busy || run.switches !== switchNumber || run.undo !== undo) return;
+    const oldItems = [...before.items];
+    if (!oldItems.some((row) => row.id === item.id)) {
+      const at = queue.items.findIndex((row) => row.id === replacement.id);
+      oldItems.splice(at, 0, original);
+    }
+    const prior = Q.queueForPlayback({ ...before, items: oldItems }, original);
+    const restored = state.playing ? Q.undoQueueChange(prior, queue, state.queue) : undoQueue(prior, queue);
+    if (!restored) return;
+    run.keep = true;
+    run.undo = null;
+    run.start = originalStart;
+    return playItem(original, restored, { switching: true, start: originalStart });
+  };
+  run.undo = undo;
+  if (!opened) saveQueue(queue);
+  if (opened) copyNotice('Checking another copy…');
+  const result = playItem(replacement, queue, { switching: true, start });
+  const finish = (outcome) => {
+    if (copyRun !== run || run.undo !== undo) return outcome;
+    run.busy = false;
+    if (outcome?.state === 'failed') {
+      run.start = originalStart;
+      run.undo = priorUndo;
+      run.switches--;
+      if (opened) copyNotice('Could not open this copy. Try Switch copy again.');
+    } else if (outcome?.state !== 'superseded') {
+      toast(`Switched to “${shortName(next.title)}” (${why}).`, { ms: 12_000, action: 'Undo', onAction: run.undo });
+    }
+    return outcome;
+  };
+  run.busy = Boolean(opened);
+  return result?.then ? result.then(finish) : finish(result);
 }
 
 function seriesNext(playing) {

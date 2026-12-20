@@ -67,10 +67,12 @@ export function watchedRelease({ title, torrentName, filePath, episode }) {
  * `candidates` are search results or Browse torrents (`title`, `link`, `infoHash`, `seeders`,
  * `peers`, `quality`); duplicates are dropped.
  */
-export function otherCopies(name, candidates, tried = new Set(), seriesYear = null, audioLanguage = '') {
+export function otherCopies(name, candidates, tried = new Set(), seriesYear = null, audioLanguage = '', pick = null) {
   const want = copyIdentity(name);
   if (!want) return [];
   if (want.kind === 'tv' && Number.isInteger(seriesYear)) want.year = seriesYear;
+  // Only cross the pack/episode boundary when the file to open is known.
+  if (pick && want.kind === 'tv') Object.assign(want, { season: pick.season, episode: pick.episode });
   const seen = new Set();
   const out = [];
   const matches = candidates.map((c) => [c, copyIdentity(c?.title)]).filter(([, id]) =>
@@ -81,7 +83,15 @@ export function otherCopies(name, candidates, tried = new Set(), seriesYear = nu
     if (!c?.link || !hash || tried.has(hash) || seen.has(hash)) continue;
     if (!c.quality || c.quality.kind === 'audio' || !pickable(c)) continue;
     if (!matchesAudioLanguage(c, audioLanguage)) continue;
+    if (pick && id.kind === 'tv' && id.episode === null && (id.season === null || id.season === pick.season)) {
+      id.season = pick.season;
+      id.episode = pick.episode;
+    }
     if (!sameTitle(want, id, years)) continue;
+    if (want.kind !== 'tv') {
+      const cut = (s) => s.toLowerCase().match(/\b(extended|director['’]?s[. _-]cut|theatrical|unrated|redux)\b/)?.[1].replace(/[^a-z]/g, '');
+      if (cut(name) !== cut(c.title)) continue;
+    }
     seen.add(hash);
     out.push(c);
   }

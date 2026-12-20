@@ -96,6 +96,14 @@ test('clearing a managed cache on an inactive drive keeps queued and saved downl
   const context = { cache: cacheFor(activeCache, [{ infoHash: queued }], offline), dataDir, downloadDir: active };
   const targets = [await target('usb', inactive)];
 
+  let attached = true;
+  const interrupted = await context.cache.clearInactive(inactive, inactiveCache, {
+    verify: async () => attached,
+    beforeRemoval: async () => { attached = false; },
+  });
+  assert.equal(attached, false);
+  assert.equal(interrupted.removedDownloads, 0);
+  await fsp.access(clearableFile);
   const before = await storageCache(context, targets, '');
   const clearedBytes = diskBytes(await fsp.stat(clearableFile));
   assert.equal(before.volumes[0].usage.reclaimableBytes, clearedBytes);
