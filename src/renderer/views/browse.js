@@ -6,6 +6,7 @@
 // as they arrive. A card opens the title's own page (title.js).
 
 import { h, icon, ICONS, replace, clear, prefersReducedMotion } from '../lib/dom.js';
+import { recentPlayback } from '../lib/recent-playback.js';
 import { BannerArt } from '../lib/banner-art.js';
 import { ChoiceField } from '../lib/choice-menu.js';
 import { posterCard, fillCard, rankCard } from './poster-card.js';
@@ -620,7 +621,11 @@ function metaLine(t) {
   if (t.meta?.rating) bits.push(`★ ${t.meta.rating.toFixed(1)}`);
   if (t.meta?.genres?.length) bits.push(t.meta.genres.slice(0, 3).join(', '));
   if (t.seeders !== null && t.seeders !== undefined) bits.push(`${t.seeders} seeders`);
-  if (t.best?.quality?.label) bits.push(t.best.quality.label);
+  if (t.best?.quality?.label) {
+    const state = t.kind === 'movie' ? recentPlayback(t.best.infoHash) : null;
+    bits.push(t.best.quality.label, state === 'started' ? 'Video started on this device' :
+      state === 'failed' ? 'Recent playback problem' : 'Format from release name');
+  }
   return bits.join(' · ');
 }
 
