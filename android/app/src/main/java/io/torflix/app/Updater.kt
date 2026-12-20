@@ -22,13 +22,14 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
 /**
  * Torflix keeps itself up to date from its GitHub releases. Each time the app starts it asks for
  * the latest release (BuildConfig.UPDATE_FEED); one with a newer version and an APK for this TV's
- * processor (`torflix-<version>-<abi>.apk`, as tools/android/release.mjs names them) is
- * downloaded straight into an install session and installed. The system only lets that APK
+ * processor (`torflix-<version>-<abi>.apk`, as tools/android/release.mjs names them) opens
+ * the release notes. Choosing Download starts an install session. The system only lets the APK
  * replace this app if it is the same app signed with the same key; the download is also checked
  * against the release's size and SHA-256 before it is handed over.
  *
@@ -42,11 +43,15 @@ object Updater {
     private const val PROGRESS_MS = 100L
     private const val FAILED_SHOWN_MS = 8_000L
     private const val LOCAL = "http://127.0.0.1:"
+    private const val OFFICIAL_PACKAGE = "io.torflix.app"
+    private const val PLAY_INSTALLER = "com.android.vending"
 
-    data class Release(val version: String, val url: String, val size: Long, val sha256: String?)
+    data class Release(val version: String, val url: String, val size: Long, val sha256: String?, val notes: String)
 
     sealed class State {
         object Idle : State()
+        data class Notes(val version: String, val notes: String) : State()
+        data class Available(val release: Release) : State()
         /** Android 8 and later: the viewer has to let Torflix install apps first. */
         data class NeedsPermission(val release: Release) : State()
         data class Downloading(val release: Release, val done: Long, val total: Long, val bytesPerSec: Long) : State()
@@ -62,8 +67,10 @@ object Updater {
     private val main = Handler(Looper.getMainLooper())
     private var listener: Listener? = null
     private var checking = false
+    private var manualCheck = false
     @Volatile
-    private var cancelled = false
+    private var downloadGeneration = 0L
+    private val transfers = Executors.newSingleThreadExecutor { work -> Thread(work, "torflix-update-download") }
     private var sessionId = -1
     /** The system's "install this update?" screen, once it asks for it. */
     private var confirm: Intent? = null
@@ -87,23 +94,30 @@ object Updater {
     }
 
     /** At each start of the app: is there a newer release? Quietly does nothing if not. */
-    fun check(context: Context) {
-        if (state !is State.Idle || checking) return
+    fun check(context: Context, manual: Boolean = false) {
+        if (state !is State.Idle) return
+        manualCheck = manualCheck || manual
+        if (checking) return
         val app = context.applicationContext
         updated(app)
         checking = true
         thread(name = "torflix-update-check") {
-            val release = try {
-                latest()
-            } catch (e: Exception) {
-                Log.i(TAG, "no update check: ${e.message}")
-                null
-            }
+            val result = runCatching { latest(app) }
             main.post {
                 checking = false
-                if (release == null || state !is State.Idle) return@post
-                Log.i(TAG, "version ${release.version} is out (this is ${BuildConfig.VERSION_NAME})")
-                if (canInstall(app)) download(app, release) else set(State.NeedsPermission(release))
+                val notify = manualCheck
+                manualCheck = false
+                if (state !is State.Idle) return@post
+                result.onSuccess { resultState ->
+                    when (resultState) {
+                        is State.Available -> set(resultState)
+                        is State.Notes -> if (notify || resultState.version != BuildConfig.VERSION_NAME) set(resultState)
+                        else -> if (notify) Toast.makeText(app, R.string.update_current, Toast.LENGTH_LONG).show()
+                    }
+                }.onFailure { error ->
+                    Log.i(TAG, "Update check failed: ${error.message}")
+                    if (notify) fail(app.getString(R.string.update_check_failed))
+                }
             }
         }
     }
@@ -111,6 +125,7 @@ object Updater {
     /** OK on the update screen. */
     fun ok(activity: Activity) {
         when (val s = state) {
+            is State.Available -> if (canInstall(activity)) download(activity, s.release) else set(State.NeedsPermission(s.release))
             is State.NeedsPermission -> openPermission(activity, s.release)
             is State.Installing -> if (s.waitingForOk) {
                 confirmShown = false
@@ -125,7 +140,7 @@ object Updater {
     fun later(context: Context) {
         when (state) {
             is State.Idle -> return
-            is State.Downloading -> cancelled = true
+            is State.Downloading -> downloadGeneration++
             is State.Installing -> abandon(context)
             else -> Unit
         }
@@ -231,34 +246,55 @@ object Updater {
             setRequestProperty("User-Agent", "Torflix/${BuildConfig.VERSION_NAME} (https://github.com/gary23w/torflix; android-tv)")
         }
 
-    /** The latest release, if it is newer than this build and has an APK for this TV. */
-    private fun latest(): Release? {
+    /** Play installations get their updates from the same channel that signed them. */
+    @Suppress("DEPRECATION")
+    private fun usesGitHubPackages(context: Context): Boolean = runCatching {
+        val manager = context.packageManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val source = manager.getInstallSourceInfo(context.packageName)
+            source.installingPackageName != PLAY_INSTALLER && source.initiatingPackageName != PLAY_INSTALLER
+        } else {
+            manager.getInstallerPackageName(context.packageName) != PLAY_INSTALLER
+        }
+    }.getOrDefault(false)
+
+    /** Stable release notes and, for a newer compatible build, its verified package. */
+    private fun latest(context: Context): State? {
         val c = open(BuildConfig.UPDATE_FEED)
         c.setRequestProperty("Accept", "application/vnd.github+json")
         try {
-            // 404: nothing released yet.
-            if (c.responseCode != 200) {
-                Log.i(TAG, "update feed: HTTP ${c.responseCode}")
-                return null
-            }
+            if (c.responseCode != 200) throw IOException("Update feed returned HTTP ${c.responseCode}")
             val r = JSONObject(c.inputStream.use { String(it.readBytes()) })
             val version = r.optString("tag_name").removePrefix("v")
+            if (r.optBoolean("draft") || r.optBoolean("prerelease") || !version.matches(Regex("""\d+\.\d+\.\d+"""))) return null
+            val notes = r.optString("body").trim().take(24000)
+            val details = State.Notes(version, notes)
+            if (version == BuildConfig.VERSION_NAME) return details
             if (!newer(version, BuildConfig.VERSION_NAME)) return null
-            val assets = r.optJSONArray("assets") ?: return null
+            val official = BuildConfig.APPLICATION_ID == OFFICIAL_PACKAGE
+            val testFeed = BuildConfig.UPDATE_FEED.startsWith(LOCAL)
+            if (!testFeed && (!official || !usesGitHubPackages(context))) return details
+            val assets = r.optJSONArray("assets") ?: return details
             // The TV's preferred processor family first.
             for (abi in Build.SUPPORTED_ABIS) {
                 for (i in 0 until assets.length()) {
                     val a = assets.optJSONObject(i) ?: continue
-                    if (!a.optString("name").endsWith("-$abi.apk")) continue
+                    val name = "torflix-$version-$abi.apk"
+                    if (a.optString("name") != name) continue
                     val url = a.optString("browser_download_url")
                     // Plain HTTP only from a test feed on this device (see app/build.gradle.kts).
-                    if (!url.startsWith("https://") && !(url.startsWith(LOCAL) && BuildConfig.UPDATE_FEED.startsWith(LOCAL))) continue
+                    val localFeed = url.startsWith(LOCAL) && testFeed
+                    val tag = r.optString("tag_name")
+                    if (!localFeed && (!official || url != "https://github.com/gary23w/torflix/releases/download/$tag/$name")) continue
                     val digest = a.optString("digest")
-                    return Release(version, url, a.optLong("size", -1), digest.takeIf { it.startsWith("sha256:") }?.substring(7)?.lowercase())
+                    val sha = digest.takeIf { it.matches(Regex("sha256:[0-9a-fA-F]{64}")) }?.substring(7)?.lowercase()
+                    val size = a.optLong("size", -1)
+                    if (!localFeed && (sha == null || size <= 0)) continue
+                    return State.Available(Release(version, url, size, sha, notes))
                 }
             }
             Log.i(TAG, "version $version has no APK for ${Build.SUPPORTED_ABIS.joinToString()}")
-            return null
+            return details
         } finally {
             c.disconnect()
         }
@@ -279,9 +315,10 @@ object Updater {
 
     private fun download(context: Context, release: Release) {
         val app = context.applicationContext
-        cancelled = false
+        val attempt = ++downloadGeneration
         set(State.Downloading(release, 0, release.size, 0))
-        thread(name = "torflix-update-download") {
+        transfers.execute {
+            if (attempt != downloadGeneration) return@execute
             val installer = app.packageManager.packageInstaller
             var id = -1
             try {
@@ -314,9 +351,10 @@ object Updater {
                             c.inputStream.use { input ->
                                 val buf = ByteArray(64 * 1024)
                                 while (true) {
-                                    if (cancelled) throw IOException("cancelled")
+                                    if (attempt != downloadGeneration) throw IOException("cancelled")
                                     val n = input.read(buf)
                                     if (n < 0) break
+                                    if (release.size > 0 && n > release.size - done) throw IOException("APK exceeds its declared size")
                                     sha.update(buf, 0, n)
                                     out.write(buf, 0, n)
                                     done += n
@@ -327,7 +365,7 @@ object Updater {
                                         lastAt = now
                                         lastDone = done
                                         val progress = State.Downloading(release, done, total, rate)
-                                        main.post { if (state is State.Downloading && !cancelled) set(progress) }
+                                        main.post { if (attempt == downloadGeneration && state is State.Downloading) set(progress) }
                                     }
                                 }
                             }
@@ -339,36 +377,11 @@ object Updater {
                     } finally {
                         c.disconnect()
                     }
-                    if (cancelled) throw IOException("cancelled")
-                    val committed = id
-                    main.post {
-                        if (cancelled) return@post
-                        sessionId = committed
-                        confirm = null
-                        set(State.Installing(release, waitingForOk = false))
-                    }
-                    // So the new version says it was updated, the first time it starts.
-                    prefs(app).edit().putString("to", release.version).commit()
-                    // The result comes to the window: with it the system opens the new version,
-                    // where Android lets it (before Android 10; later ones keep a background app
-                    // from opening, so the viewer opens it again from the home screen).
-                    val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
-                    val status = Intent(app, MainActivity::class.java).setAction(ACTION_STATUS)
-                    // While the window is on screen it may be brought back with the result (apps
-                    // targeting Android 15 or later have to ask for that).
-                    val options = if (Build.VERSION.SDK_INT >= 34) {
-                        val mode = if (Build.VERSION.SDK_INT >= 36) {
-                            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_IF_VISIBLE
-                        } else {
-                            @Suppress("DEPRECATION")
-                            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-                        }
-                        ActivityOptions.makeBasic().setPendingIntentCreatorBackgroundActivityStartMode(mode).toBundle()
-                    } else {
-                        null
-                    }
-                    session.commit(PendingIntent.getActivity(app, id, status, flags, options).intentSender)
-                    Log.i(TAG, "version ${release.version} downloaded (${release.size} bytes) and handed to the system")
+                }
+                val verified = id
+                main.post {
+                    if (attempt == downloadGeneration) installVerified(app, installer, verified, release)
+                    else runCatching { installer.abandonSession(verified) }
                 }
             } catch (e: Exception) {
                 if (id >= 0) {
@@ -379,11 +392,38 @@ object Updater {
                 }
                 Log.w(TAG, "update to ${release.version} stopped: ${e.message}")
                 main.post {
-                    if (cancelled) return@post
+                    if (attempt != downloadGeneration) return@post
                     prefs(app).edit().clear().apply()
                     fail(app.getString(R.string.update_download_failed))
                 }
             }
+        }
+    }
+
+    /** Serialised with Later and new attempts on the main thread after verification finishes. */
+    private fun installVerified(app: Context, installer: PackageInstaller, id: Int, release: Release) {
+        sessionId = id
+        confirm = null
+        set(State.Installing(release, waitingForOk = false))
+        try {
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+            val status = Intent(app, MainActivity::class.java).setAction(ACTION_STATUS)
+            val options = if (Build.VERSION.SDK_INT >= 34) {
+                val mode = if (Build.VERSION.SDK_INT >= 36) {
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_IF_VISIBLE
+                } else {
+                    @Suppress("DEPRECATION")
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                }
+                ActivityOptions.makeBasic().setPendingIntentCreatorBackgroundActivityStartMode(mode).toBundle()
+            } else null
+            val result = PendingIntent.getActivity(app, id, status, flags, options)
+            prefs(app).edit().putString("to", release.version).apply()
+            installer.openSession(id).use { it.commit(result.intentSender) }
+        } catch (e: Exception) {
+            Log.w(TAG, "could not hand verified package to Android: ${e.message}")
+            abandon(app)
+            fail(app.getString(R.string.update_install_failed))
         }
     }
 }

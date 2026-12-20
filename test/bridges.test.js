@@ -72,7 +72,7 @@ test('no account, no ask; and no bridge accepting says so at once', async () => 
   assert.equal(got.length, 0);
 });
 
-test('what a torrent needs next, and whether a peer in reach has it', () => {
+test('what a torrent needs next, and whether a peer in reach has it', async () => {
   const have = new Set([10, 11]);
   const torrent = {
     _selections: [{ from: 10, to: 20, offset: 0 }],
@@ -83,4 +83,9 @@ test('what a torrent needs next, and whether a peer in reach has it', () => {
   assert.equal(peersHave(torrent, 12), true);
   assert.equal(peersHave(torrent, 13), false); // the web seed (the relay) is not a peer
   assert.equal(nextNeeded({ _selections: [], bitfield: { get: () => false } }), null);
+  // As WebTorrent keeps them: its own list, which is gone through but is no array.
+  const { Selections } = await import('../node_modules/webtorrent/lib/selections.js');
+  const kept = new Selections();
+  kept.insert({ from: 10, to: 20, offset: 1, priority: 1 });
+  assert.equal(nextNeeded({ ...torrent, _selections: kept }), 12);
 });

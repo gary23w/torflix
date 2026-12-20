@@ -34,13 +34,13 @@ function torrent(infoHash) {
   return t;
 }
 
-async function rig({ limits = {}, blocked = [], known = () => true } = {}) {
+async function rig({ limits = {}, blocked = [], known = () => true, webrtc = true, extra = {} } = {}) {
   const clock = { at: Date.UTC(2026, 11, 9, 12) };
   const now = () => clock.at;
   const service = await signerOf();
   const settings = Object.assign(new EventEmitter(), { settings: { bridge: { enabled: true, dailyGb: 20, memberGb: 4, diskGb: 20, ...limits } } });
   const engine = {
-    webrtc: true,
+    webrtc,
     entries: new Map(),
     removed: [],
     byInfoHash: (h) => [...engine.entries.values()].find((e) => e.infoHash === h) ?? null,
@@ -72,7 +72,7 @@ async function rig({ limits = {}, blocked = [], known = () => true } = {}) {
     assert.equal(opts.offers, 0); // a bridge answers; it makes no offers
     return swarm;
   };
-  const bridge = new Bridge({ engine, settings, store, serviceOf: () => 'https://social.example', trackers: ['wss://t.example'], join, fetchImpl, now });
+  const bridge = new Bridge({ engine, settings, store, serviceOf: () => 'https://social.example', trackers: ['wss://t.example'], join, fetchImpl, now, ...extra });
   bridge.start();
   await new Promise((r) => setTimeout(r, 5));
   /** A member: an address, a key of the tab's, and the service's pass for both. */
@@ -207,4 +207,54 @@ test('switched off: it leaves the swarm, stops fetching and refuses', async () =
   assert.equal(engine.byInfoHash(hash(1)).bridging, false);
   assert.equal((await bridge.consider(await m.ask(hash(1)))).why, 'off');
   await bridge.stop();
+});
+
+test('where a connection can carry the torrent, the tab is offered it and takes it over', async () => {
+  const opened = [];
+  const pipes = { ports: new Set(), open: (far) => opened.push(far), has: (w) => w.piped === true };
+  const { bridge, member, clock, engine } = await rig({ extra: { pipes } });
+  const a = await member();
+  const sent = [];
+  const ch = { send: (m) => sent.push(m), onMessage: (fn) => (ch.deliver = fn), onClose() {}, close: () => (ch.closed = true), raw: () => 'the stream' };
+  bridge.take(ch, { becomes: true });
+  await ch.deliver({ t: 'ask', ask: await a.ask(hash(1)) });
+  assert.deepEqual(sent, [{ t: 'ok' }, { t: 'ready', name: 'film 01', pipe: true }]);
+  await ch.deliver({ t: 'pipe' });
+  assert.deepEqual(opened, ['the stream']);
+  // A connection that cannot (the bridge swarm's, where the engine has WebRTC): no offer.
+  const plain = [];
+  const other = { send: (m) => plain.push(m), onMessage: (fn) => (other.deliver = fn), onClose() {}, close() {} };
+  bridge.take(other);
+  await other.deliver({ t: 'ask', ask: await a.ask(hash(1)) });
+  assert.deepEqual(plain, [{ t: 'ok' }, { t: 'ready', name: 'film 01' }]);
+  // A tab that takes pieces through a pipe keeps the torrent fetched, as one over WebRTC does.
+  const torrent = engine.byInfoHash(hash(1)).torrent;
+  torrent.wires = [{ type: 'tcpIncoming', piped: true, peerInterested: true }];
+  clock.at += IDLE_MS + 1000;
+  await bridge.tick();
+  assert.equal(bridge.status().fetching, 1);
+  torrent.wires = [{ type: 'tcpIncoming', piped: false, peerInterested: true }];
+  clock.at += IDLE_MS + 1000;
+  await bridge.tick();
+  assert.equal(bridge.status().fetching, 0);
+});
+
+test('on a TV the page brings the asks: the engine joins no swarm, and answers in two steps', async () => {
+  const { bridge, member, started, engine } = await rig({ webrtc: false, extra: { remote: true }, known: (h) => h !== hash(9) });
+  assert.equal(started(), false); // no swarm joined here
+  assert.equal(bridge.status().on, true);
+  assert.equal(bridge.status().waiting, true);
+  const a = await member();
+  const yes = await bridge.answer(await a.ask(hash(1)));
+  assert.equal(yes.ok, true);
+  assert.equal(engine.byInfoHash(hash(1)), null); // not fetched before the page says so
+  assert.deepEqual(await bridge.fetchAccepted(yes.id), { ok: true, name: 'film 01' });
+  // Once only; and what is not found says so.
+  assert.deepEqual(await bridge.fetchAccepted(yes.id), { ok: false, why: 'malformed' });
+  const lost = await bridge.answer(await a.ask(hash(9)));
+  assert.deepEqual(await bridge.fetchAccepted(lost.id), { ok: false, why: 'notFound' });
+  assert.deepEqual(await bridge.answer({ nonsense: true }), { ok: false, why: 'malformed' });
+  // Without WebRTC and without a page to bring asks, there is no bridge.
+  const none = await rig({ webrtc: false });
+  assert.equal(none.bridge.status().on, false);
 });

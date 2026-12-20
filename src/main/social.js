@@ -28,7 +28,7 @@ export class SocialError extends Error {
 
 /** Lists kept for a minute, and the requests that change nothing (so do not end that). */
 const LISTS = ['feed', 'top', 'watching'];
-const READS = ['status', 'me', 'profile', 'getPost', 'torrent', 'title', 'places', 'pass', 'exportKey', 'modQueue', 'moderators', 'modLog'];
+const READS = ['status', 'me', 'profile', 'getPost', 'torrent', 'title', 'places', 'pass', 'bridges', 'exportKey', 'modQueue', 'moderators', 'modLog'];
 const LIST_KEEP_MS = 60_000;
 
 export class Social {
@@ -272,6 +272,9 @@ export class Social {
         return this.#request('GET', `/title?key=${encodeURIComponent(String(a.key ?? ''))}`);
       case 'review':
         return this.#request('PUT', '/title/review', { key: a.key, name: a.name, stars: a.stars, text: a.text ?? '' });
+      case 'bridges':
+        // Bridges that listen for tabs over QUIC (main/quic.js).
+        return this.#request('GET', '/bridges');
       case 'pass':
         // The member's pass for Torflix bridges (shared/social/pass.js), for a key made here.
         return this.#request('POST', '/pass', { key: a.key });

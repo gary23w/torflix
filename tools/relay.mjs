@@ -4,7 +4,13 @@
 //
 //   node tools/relay.mjs --serve    runs it on this computer (port 8790, or PORT), open to
 //                                   anyone on it: no accounts, no allowances
-//   node tools/relay.mjs --deploy   deploys it to Vercel (project torflix-relay), in production
+//   node tools/relay.mjs --deploy   deploys it to Vercel, in production: every copy (COPIES
+//                                   below), each its own project in its own region. A tab
+//                                   sends a torrent to one of them by its hash and turns to
+//                                   the others when that one does not answer (src/web/relay.js).
+//                                   They share one database, so the allowances are counted
+//                                   once for all of them. A new copy needs its project made
+//                                   first, with the settings the others have.
 //
 // What the deployed relay refuses, without a deploy (it shows within two minutes: the relay
 // asks the database about a member that often):
@@ -48,8 +54,13 @@ if (process.argv.includes('--serve')) {
     const r = process.platform === 'win32' ? spawnSync('cmd.exe', ['/d', '/c', 'vercel', ...args], { cwd: relay, stdio: 'inherit' }) : spawnSync('vercel', args, { cwd: relay, stdio: 'inherit' });
     if (r.status !== 0) process.exit(r.status ?? 1);
   };
-  if (!fs.existsSync(path.join(relay, '.vercel', 'project.json'))) run(['link', '--yes', '--project', 'torflix-relay']);
-  run(['deploy', '--prod', '--yes']);
+  // The same code to every copy, so no two answer differently. The folder ends linked to the
+  // first, as the other commands expect.
+  const COPIES = [['torflix-relay', 'iad1'], ['torflix-relay-eu', 'fra1'], ['torflix-relay-ap', 'sin1']];
+  for (const [project, region] of [...COPIES.slice(1), COPIES[0]]) {
+    run(['link', '--yes', '--project', project]);
+    run(['deploy', '--prod', '--yes', '--regions', region]);
+  }
 } else if (['--block', '--unblock', '--ban', '--unban', '--refused'].some((a) => process.argv.includes(a))) {
   const env = { ...process.env };
   const file = path.join(relay, '.env.local');

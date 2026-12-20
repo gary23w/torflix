@@ -69,7 +69,9 @@ export function releaseAudioLanguages(title) {
       const before = words[first - 1] ?? '';
       const after = words[i] ?? '';
       const explicit = AUDIO.test(before) || AUDIO.test(after);
-      if (SUBTITLE.test(after) || (SUBTITLE.test(before) && !AUDIO.test(after))) continue;
+      // In "Audio French Subs English" the next label starts a new group.
+      const audioPrefix = AUDIO.test(before) && SUBTITLE.test(after) && aliases.has(words[i + 1]);
+      if ((SUBTITLE.test(after) && !audioPrefix) || (SUBTITLE.test(before) && !AUDIO.test(after))) continue;
       if (!inReleaseTags && !explicit) continue;
       for (const word of words.slice(first, i)) {
         if (word.length > 2 || explicit || (tagged && words.length === i - first)) languages.add(aliases.get(word));
@@ -81,6 +83,7 @@ export function releaseAudioLanguages(title) {
 }
 
 export function matchesAudioLanguage(result, language) {
-  return !language || result.quality?.kind === 'notVideo' ||
-    (result.audioLanguages ?? releaseAudioLanguages(result.title)).includes(language);
+  if (!language || ['audio', 'notVideo'].includes(result.quality?.kind)) return true;
+  const languages = result.audioLanguages ?? releaseAudioLanguages(result.title);
+  return languages.length === 0 || languages.includes(language);
 }

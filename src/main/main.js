@@ -13,6 +13,7 @@ import fsp from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { createCore } from './core.js';
 import { registerIpc } from './ipc.js';
+import { APP_SCHEME, linkFromAppUrl } from '../shared/app-link.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(here, '..', '..');
@@ -91,6 +92,9 @@ async function main() {
     version: app.getVersion(),
     platform: 'desktop',
     share: { iconPath: path.join(ROOT, 'assets', 'icon.png') },
+    // Electron sets this when Torflix runs from its Microsoft Store package (MSIX): the same
+    // files as the release zip, so the edition is chosen here rather than at build time.
+    storeEdition: process.windowsStore === true,
   });
   win = createWindow();
   ctx.win = win;
@@ -111,7 +115,16 @@ async function main() {
   const openArgs = async (argv) => {
     for (const arg of argv.slice(1)) {
       if (/^magnet:\?/i.test(arg)) open({ kind: 'magnet', value: arg });
-      else if (/\.torrent$/i.test(arg) && fs.existsSync(arg)) {
+      else if (arg.toLowerCase().startsWith(`${APP_SCHEME}:`)) {
+        // From Torflix in a browser tab ("Play in the Torflix app"): the torrent opens, and
+        // the viewer presses Play here. Without a link, the app only comes forward.
+        const link = linkFromAppUrl(arg);
+        if (link) open({ kind: 'magnet', value: link });
+        else if (link === '') {
+          if (win.isMinimized()) win.restore();
+          win.focus();
+        }
+      } else if (/\.torrent$/i.test(arg) && fs.existsSync(arg)) {
         try {
           const bytes = new Uint8Array(await fsp.readFile(arg));
           open({ kind: 'file', value: bytes, name: path.basename(arg) });
@@ -133,6 +146,18 @@ async function main() {
 
   registerIpc(ctx);
   ctx.startBackground();
+  // Torflix in a browser tab links here for what a tab cannot play (src/shared/app-link.js).
+  // The installers declare the scheme too (package.json `build.protocols`); this covers the
+  // zip and portable copies. Not for the self-test, nor the Microsoft Store edition, whose
+  // package would have to declare it.
+  if (!SMOKE && process.windowsStore !== true) {
+    try {
+      if (process.defaultApp && process.argv.length >= 2) app.setAsDefaultProtocolClient(APP_SCHEME, process.execPath, [path.resolve(process.argv[1])]);
+      else app.setAsDefaultProtocolClient(APP_SCHEME);
+    } catch (err) {
+      console.warn(`[main] ${APP_SCHEME}:// links will not open Torflix: ${err?.message ?? err}`);
+    }
+  }
 
   await win.loadURL('tp://app/renderer/index.html');
   openArgs(process.argv);

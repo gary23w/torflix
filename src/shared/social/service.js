@@ -88,7 +88,12 @@ export const ACCOUNT_SECS = 180 * 86400;
 /** New accounts a day, over the whole community: an address costs nothing to make. */
 export const NEW_ACCOUNTS_A_DAY = 500;
 const REVIEWS_SHOWN = REVIEWS_KEPT;
-const LIMITS = { pass: [48, 86400], challenge: [20, 600], post: [10, 86400], comment: [60, 3600], action: [600, 3600], review: [30, 86400], report: [30, 86400] };
+/** A bridge is listed this long after it last said where it listens, and so many are kept and given. */
+const BRIDGE_SECS = 25 * 60;
+const BRIDGES_KEPT = 500;
+const BRIDGES_GIVEN = 6;
+const IP = /^(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f:]{2,39})$/i;
+const LIMITS = { bridge: [30, 3600], pass: [48, 86400], challenge: [20, 600], post: [10, 86400], comment: [60, 3600], action: [600, 3600], review: [30, 86400], report: [30, 86400] };
 /** Why a member reports something. */
 export const REASONS = ['spam', 'wrong', 'harmful', 'abuse', 'other'];
 /** What can be liked, reported and removed, and where each is kept. */
@@ -390,6 +395,22 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
      * is a member in good standing and that `key` (made in the app) speaks for it. A banned
      * member gets none: writing is refused before this is reached.
      */
+    /** A few bridges a tab can reach over QUIC, of those that said so lately. */
+    async 'GET /bridges'({ me }) {
+      if (!me) return refuse(400, 'account', 'Bridges are for members.');
+      const ids = (await store.run('ZREVRANGE', 'bridges', 0, 99)) ?? [];
+      for (let i = ids.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [ids[i], ids[j]] = [ids[j], ids[i]];
+      }
+      const picked = ids.slice(0, BRIDGES_GIVEN);
+      const found = picked.length ? await store.many(picked.map((id) => ['GET', `bridge:${id}`])) : [];
+      const gone = picked.filter((_, i) => found[i] === null || found[i] === undefined);
+      if (gone.length) await store.run('ZREM', 'bridges', ...gone);
+      const bridges = found.filter(Boolean).map((text) => JSON.parse(text)).filter((b) => b.expires > now());
+      return answer(200, { bridges });
+    },
+
     async 'POST /pass'({ me, body }) {
       if (!signer) return refuse(404, 'noSigner', 'This service signs no passes.');
       if (!me) return refuse(400, 'account', 'A pass is for a member.');
@@ -751,8 +772,27 @@ export function createSocial({ store, now = Date.now, adminToken = null, owners 
    *   `path` is what follows /v1/social
    * @returns {Promise<{status: number, body: object}>}
    */
-  return async function handle({ method, path, query = new URLSearchParams(), body = null, token: bearer = null }) {
+  return async function handle({ method, path, query = new URLSearchParams(), body = null, token: bearer = null, ip = '' }) {
     body = body && typeof body === 'object' ? body : {};
+
+    // A bridge that can be reached over QUIC says where it listens (main/quic.js). It has no
+    // account. Its address is the one the request came from, so it can name no one else's;
+    // it is kept while the bridge keeps saying so, and given to members who ask for bridges.
+    if (method === 'POST' && path === '/bridges') {
+      const { port, hash, expires } = body;
+      if (!IP.test(ip)) return refuse(400, 'address', 'The address this came from is not known.');
+      if (!(Number.isInteger(port) && port >= 1024 && port <= 65535) || !/^[0-9a-f]{64}$/.test(String(hash)) || !(Number.isFinite(expires) && expires > now() && expires < now() + 15 * 86_400_000)) {
+        return refuse(400, 'bridge', 'A bridge says its port, its certificate hash and when that runs out.');
+      }
+      if (await over('bridge', ip)) return refuse(429, 'slowDown', 'Too many announcements. Try again later.');
+      const id = `${ip}|${port}`;
+      await store.many([
+        ['SET', `bridge:${id}`, JSON.stringify({ host: ip, port, hash, expires }), 'EX', BRIDGE_SECS],
+        ['ZADD', 'bridges', now(), id],
+        ['ZREMRANGEBYRANK', 'bridges', 0, -(BRIDGES_KEPT + 1)],
+      ]);
+      return answer(200, { listed: true, secs: BRIDGE_SECS });
+    }
 
     // What bridges read: they have no account, and neither answer is anyone's secret.
     if (method === 'GET' && path === '/signer') {

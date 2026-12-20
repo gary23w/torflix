@@ -155,8 +155,20 @@ internal class PlaybackTrackControls(
         val player = playback ?: return
         val tracks = tracksOf(player.currentTracks, C.TRACK_TYPE_AUDIO)
         val parameters = player.trackSelectionParameters
+        if (tracks.isEmpty()) {
+            val message = when {
+                player.currentTracks.groups.any { it.type == C.TRACK_TYPE_AUDIO } -> R.string.player_unsupported_audio
+                player.currentTracks.groups.isEmpty() -> R.string.player_loading_tracks
+                else -> R.string.player_missing_audio
+            }
+            Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
+            return
+        }
+        val current = tracks.firstOrNull { it.group.isTrackSelected(it.index) }
+        val automatic = label(R.string.player_track_automatic)
+        val name = current?.let { "$automatic · ${trackName(it, tracks)}" } ?: automatic
         val choices = listOf(
-            Choice(label(R.string.player_track_automatic), tracks.none { it.isOverridden(parameters) }) {
+            Choice(name, tracks.none { it.isOverridden(parameters) }) {
                 audioToRestore = null
                 player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                     .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
