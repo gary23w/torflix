@@ -147,6 +147,41 @@ test('an exact episode can switch between a pack and a single, never a remake or
   assert.deepEqual(otherCopies('Film.2024.1080p', [copy('Film.2024.Extended.1080p', 50)]), []);
 });
 
+test('Undo takes the live position from the replacement, including a seek back to zero', async () => {
+  const app = readFileSync(new URL('../src/renderer/app.js', import.meta.url), 'utf8');
+  const handler = app.slice(app.indexOf('function positionOf('), app.indexOf('function seriesNext('));
+  for (const native of [true, false]) {
+    for (const seconds of [35.074, 0, null]) {
+      const first = Q.makeItem(Q.torrentSpec(copy('Fixture.S01E03.720p.x264', 30)));
+      const alternate = copy('Fixture.S01E03.480p.x264', 20);
+      const state = { queue: Q.queueForPlayback({ items: [] }, first), torrents: [], playing: { itemId: first.id, info: {} } };
+      const run = { tried: new Set(), switches: 0, start: { fromStart: true } };
+      const player = { nativePosition: 12.214, video: { currentTime: 12.214 }, firstFrameSeen: seconds !== null };
+      const plays = [];
+      const switchCopy = runInNewContext(handler + '\nswitchCopy', {
+        Q, parseRelease, episodeOf, otherCopies, MAX_SWITCHES: 3, state, copyRun: run, player, native,
+        settings: () => ({ playback: { switchDeadCopies: true } }),
+        browseView: { knownTorrents: () => [alternate] }, titleView: { knownTorrents: () => [] }, searchView: { knownResults: () => [] },
+        shortName: (name) => name, toast() {}, copyNotice() {},
+        playItem(item, queue, { start }) {
+          plays.push({ item, start });
+          state.queue = queue;
+          state.playing = { itemId: item.id, info: { infoHash: item.infoHash } };
+          return { state: 'opened' };
+        },
+      });
+      await switchCopy(first, 'manual', state.queue, { manual: true, positionSecs: 12.214 });
+      if (native) player.nativePosition = seconds ?? 0;
+      else player.video.currentTime = seconds ?? 0;
+      await run.undo();
+      assert.equal(plays[0].start.positionSecs, 12.214);
+      assert.equal(plays[1].item.infoHash, first.infoHash);
+      assert.equal(plays[1].start.positionSecs, seconds ?? 12.214);
+      assert.equal(plays[1].start.fromStart, seconds === 0);
+    }
+  }
+});
+
 test('manual switching keeps the live timestamp and leaves the queue alone on a failed open', async () => {
   const app = readFileSync(new URL('../src/renderer/app.js', import.meta.url), 'utf8');
   const first = { ...Q.makeItem({ ...Q.torrentSpec(copy('Fixture.S02.1080p.x264', 30)), fileIndex: 7 }), playbackOnly: true };
