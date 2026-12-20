@@ -71,7 +71,6 @@ export class PrototypeNotice {
     const dialog = h('dialog.update-dialog.prototype-notice', { 'aria-labelledby': 'prototype-notice-title', onclose: finish },
       h('h2#prototype-notice-title', null, 'Torflix is an experimental prototype'),
       h('p', null, 'It is a new way for people to stream media, built to explore new ways to potentially monetize creators, actors and influencers in the near future. It is intended as nothing other than that, and it can change, break or stop at any time.'),
-      h('p', null, 'Nothing is sold here, and no one shown in it is paid through it or endorses it. Torflix hosts no media: what plays comes from other people sharing a torrent you chose, and the peers you connect to can see your IP address. Stream only what you have the right to.'),
       h('p.muted', null, 'Torflix comes as is, without warranty.'),
       h('div.actions', null, ok,
         h('a.btn.secondary', { href: DISCLAIMER_URL, target: '_blank', rel: 'noopener' }, 'Read the full disclaimer')));

@@ -53,3 +53,9 @@ test('the community lists keep only what can be played, and a member’s own pos
   assert.deepEqual(out.posts.map((p) => [p.id, p.playable]), [['1', true], ['3', false]]);
   assert.equal(out.unplayable, 1);
 });
+
+test('the copies of one torrent are counted as the largest any tracker gives (bridges online, for one)', async () => {
+  const reach = new Reach({ trackers: ['wss://one', 'wss://two'], Socket: sockets({ 'wss://one': { [A]: 2 }, 'wss://two': { [A]: 3 } }) });
+  assert.equal(await reach.seeds(A), 3, 'the trackers overlap: never their sum');
+  assert.equal(await reach.seeds(B), 0);
+});

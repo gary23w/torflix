@@ -21,6 +21,13 @@ const HOST_GAP_MS = 350;
 /** A search that failed as a whole: its message is already what the window shows. */
 export class SearchError extends Error {}
 
+/**
+ * Whether a finished search is kept for the next ten minutes: one that found something, or
+ * one every index answered. Nothing found while an index failed is not "nothing there": the
+ * next ask goes to the indexes again.
+ */
+const keepable = (search) => search.found.size > 0 || (search.error === null && search.indexers.every((i) => i.error === null));
+
 let nextSearchId = 1;
 
 const numOrNull = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
@@ -273,7 +280,7 @@ export class SearchService {
     search.on('progress', (p) => this.sink?.(id, p));
     search.audioLanguage = audioLanguage;
     search.on('done', () => {
-      if (search.error === null || search.found.size > 0) this.cache.set(cacheKey, { at: Date.now(), search });
+      if (keepable(search)) this.cache.set(cacheKey, { at: Date.now(), search });
     });
     this.current = search;
     this.#run(search).catch((err) => {
@@ -301,7 +308,7 @@ export class SearchService {
     const p = (async () => {
       await this.#run(search);
       if (search.error !== null && search.found.size === 0) throw new SearchError(search.error);
-      this.cache.set(cacheKey, { at: Date.now(), search });
+      if (keepable(search)) this.cache.set(cacheKey, { at: Date.now(), search });
       return search.response();
     })().finally(() => this.quickPending.delete(cacheKey));
     this.quickPending.set(cacheKey, p);

@@ -7,6 +7,9 @@ import { releaseAudioLanguages } from '../src/shared/languages.js';
 
 test('release audio tags ignore subtitle labels and words in film titles', () => {
   const examples = [
+    ['Fixture.2026.1080p.Audio.French.Subs.English', ['fr']],
+    ['Fixture 2026 [Audio PT-BR Subs English]', ['pt']],
+    ['Fixture 2026 [English Subs]', []],
     ['[ONLY POLISH AUDIO] Fixture 2026 1080p', ['pl']],
     ['Fixture.S01E01.1080p.[JPN/ENG Dual Audio]', ['ja', 'en']],
     ['Fixture 2026 1080p [Japanese audio + English subtitles]', ['ja']],
