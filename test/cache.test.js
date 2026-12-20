@@ -5,17 +5,32 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { Cache, diskBytes } from '../src/main/cache.js';
+import { createHash } from 'node:crypto';
+import parseTorrent, { toTorrentFile } from 'parse-torrent';
+import { Cache, diskBytes, managedCacheDir, TORRENT_STORAGE, torrentStoragePath, verifyDownloadFolder } from '../src/main/cache.js';
+import { ResumeStore } from '../src/main/resume.js';
+import { Engine } from '../src/main/engine.js';
+import { createCore } from '../src/main/core.js';
+import { MediaTools } from '../src/main/media-tools.js';
+import { StreamServer } from '../src/main/stream-server.js';
 
 const MiB = 1024 * 1024;
 
 function cacheOf(dir, { limitGb, open = [] }) {
+  const engine = new Engine({ downloadDir: dir });
+  engine.entries = new Map(open.map((infoHash, i) => [i, { infoHash, torrent: { name: 'SameName.mkv' } }]));
   return new Cache({
-    downloadDir: dir,
-    engine: { entries: new Map(open.map((name, i) => [i, { torrent: { name } }])) },
+    managedDir: dir,
+    engine,
     library: { queue: { items: [] } },
     settings: { settings: { storage: { cacheLimitGb: limitGb, cleanupAfterDays: null } } },
   });
+}
+
+function managedFile(dir, infoHash, name = 'SameName.mkv') {
+  const storage = torrentStoragePath(dir, infoHash);
+  fs.mkdirSync(storage, { recursive: true });
+  return path.join(storage, name);
 }
 
 /** A file `length` long with only its first `written` bytes on disk, as a partial download is. */
@@ -31,7 +46,7 @@ function sparseFile(file, length, written) {
 test('a partial download counts what it holds, not its length, against the size limit', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-cache-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const film = path.join(dir, 'Film.2026.1080p.mkv');
+  const film = managedFile(dir, 'a'.repeat(40));
   try {
     sparseFile(film, 3_000_000_000, MiB);
   } catch {
@@ -48,14 +63,171 @@ test('a partial download counts what it holds, not its length, against the size 
 test('over the limit, the oldest download nothing has open goes first', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-cache-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const names = ['oldest.mkv', 'open.mkv', 'newer.mkv', 'newest.mkv'];
-  names.forEach((name, i) => {
-    const file = path.join(dir, name);
+  const hashes = ['a', 'b', 'c', 'd'].map((letter) => letter.repeat(40));
+  hashes.forEach((infoHash, i) => {
+    const file = managedFile(dir, infoHash);
     fs.writeFileSync(file, Buffer.alloc(2 * MiB, 1));
-    const at = new Date(Date.now() - (names.length - i) * 60_000);
+    const at = new Date(Date.now() - (hashes.length - i) * 60_000);
     fs.utimesSync(file, at, at);
   });
-  // 8 MiB on disk, 5 MB allowed: the two oldest that are not open go.
-  await cacheOf(dir, { limitGb: 0.005, open: ['open.mkv'] }).enforce();
-  assert.deepEqual(fs.readdirSync(dir).sort(), ['newest.mkv', 'open.mkv']);
+  // 8 MiB on disk, 5 MB allowed. Every torrent has the same filename.
+  await cacheOf(dir, { limitGb: 0.005, open: [hashes[1]] }).enforce();
+  assert.deepEqual(fs.readdirSync(path.join(dir, TORRENT_STORAGE)).sort(), [hashes[1], hashes[3]]);
+});
+
+test('both cleanup paths leave unrelated files in the selected folder alone', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-managed-test-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const profile = path.join(root, 'profile');
+  const shared = path.join(root, 'shared');
+  fs.mkdirSync(shared);
+  fs.mkdirSync(path.join(shared, 'Family'));
+  const original = path.join(shared, 'Family', 'photo.txt');
+  fs.writeFileSync(original, 'keep');
+  const owned = await managedCacheDir(profile, shared);
+  assert.equal(await managedCacheDir(profile, shared), owned);
+  const { device } = await cacheOf(owned, { limitGb: 1 }).usage();
+  assert.ok(device.capacityBytes > 0);
+  assert.ok(device.availableBytes >= 0 && device.availableBytes <= device.capacityBytes);
+  const cache = cacheOf(owned, { limitGb: 0 });
+  const flatBackup = path.join(owned, 'PreviousLayout.mp4');
+  fs.writeFileSync(flatBackup, 'keep this too');
+  const flatUsage = await cache.usage();
+  assert.equal(flatUsage.files, 1);
+  assert.equal(flatUsage.bytes, diskBytes(fs.statSync(flatBackup)));
+  assert.equal(flatUsage.legacyBytes, flatUsage.bytes);
+  assert.equal(flatUsage.reclaimableBytes, 0);
+  for (const operation of ['enforce', 'clear']) {
+    const film = managedFile(owned, 'a'.repeat(40));
+    fs.writeFileSync(film, Buffer.alloc(MiB, 42));
+    await cache[operation]();
+    assert.equal(fs.existsSync(film), false);
+    assert.equal(fs.readFileSync(original, 'utf8'), 'keep');
+    assert.equal(fs.readFileSync(flatBackup, 'utf8'), 'keep this too');
+  }
+});
+
+test('a cache deleted from the same volume can be rebuilt, and a replacement needs an explicit selection', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-cache-volume-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dataDir = path.join(root, 'data');
+  const mount = path.join(root, 'mount');
+  fs.mkdirSync(mount);
+  const owned = await managedCacheDir(dataDir, mount);
+  fs.rmdirSync(owned);
+  await verifyDownloadFolder(dataDir, mount);
+  assert.equal(await managedCacheDir(dataDir, mount), owned);
+  assert.ok(fs.statSync(owned).isDirectory());
+
+  const original = path.join(root, 'original');
+  fs.renameSync(mount, original);
+  fs.mkdirSync(mount);
+  const personal = path.join(mount, 'personal.txt');
+  fs.writeFileSync(personal, 'personal');
+  await assert.rejects(verifyDownloadFolder(dataDir, mount), /registered Torflix cache is missing/);
+  await assert.rejects(managedCacheDir(dataDir, mount), /registered Torflix cache is missing/);
+  assert.deepEqual(fs.readdirSync(mount), ['personal.txt']);
+  const replacement = await managedCacheDir(dataDir, mount, { replaceMissing: true });
+  assert.notEqual(replacement, owned);
+  assert.equal(await managedCacheDir(dataDir, mount), replacement);
+  assert.ok(fs.existsSync(path.join(original, path.basename(owned))));
+  assert.equal(fs.readFileSync(personal, 'utf8'), 'personal');
+});
+
+test('the first cache scan moves legacy downloads into the size limit and Clear cache', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-legacy-scan-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dataDir = path.join(root, 'data');
+  const selected = path.join(root, 'selected');
+  fs.mkdirSync(selected);
+  const owned = await managedCacheDir(dataDir, selected);
+  const resume = new ResumeStore(path.join(dataDir, 'resume'));
+  const old = Buffer.alloc(MiB, 42);
+  const hashes = new Set();
+  const changed = Buffer.from(old);
+  changed[MiB / 2] = 0;
+  for (const [name, actual] of [['Film.mkv', old], ['Different contents.mkv', Buffer.alloc(MiB, 84)],
+    ['Edited.mkv', changed], ['Partial.mkv', old.subarray(0, MiB / 4)]]) {
+    const source = path.join(selected, name);
+    fs.writeFileSync(source, actual);
+    const torrentFile = Buffer.from(toTorrentFile({
+      info: { name, length: old.length, 'piece length': MiB / 4, private: 1,
+        pieces: Buffer.concat(Array(4).fill(createHash('sha1').update(old.subarray(0, MiB / 4)).digest())) },
+    }));
+    const { infoHash } = await parseTorrent(torrentFile);
+    hashes.add(infoHash);
+    await resume.saveMetadata({ infoHash, torrentFile });
+  }
+  const engine = new Engine({ downloadDir: owned, legacyDir: selected, legacyHashes: hashes, resume });
+  engine.parseTorrent = parseTorrent;
+  const library = { queue: { items: [] } };
+  const settings = { settings: { storage: { cacheLimitGb: null, cleanupAfterDays: null } } };
+  const cache = new Cache({ managedDir: owned, engine, library, settings });
+  const [hash] = hashes;
+  const usage = await cache.usage();
+  assert.equal(usage.files, 1);
+  assert.equal(usage.reclaimableDownloads, 1);
+  assert.equal(usage.bytes, diskBytes(fs.statSync(path.join(engine.storagePath(hash), 'Film.mkv'))));
+  assert.equal(fs.existsSync(path.join(selected, 'Film.mkv')), false);
+  assert.equal((await cache.clear()).removedDownloads, 1);
+  assert.deepEqual(fs.readFileSync(path.join(selected, 'Edited.mkv')), changed);
+  assert.deepEqual(fs.readFileSync(path.join(selected, 'Partial.mkv')), old.subarray(0, MiB / 4));
+  assert.deepEqual(fs.readFileSync(path.join(selected, 'Different contents.mkv')), Buffer.alloc(MiB, 84));
+});
+
+test('shared startup registers the cache, records legacy hashes and clears only managed files', async (t) => {
+  t.mock.method(Engine.prototype, 'start', async () => {});
+  t.mock.method(StreamServer.prototype, 'listen', async () => {});
+  t.mock.method(MediaTools.prototype, 'tools', async () => ({}));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-cache-startup-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dataDir = path.join(root, 'profile');
+  const downloadDir = path.join(root, 'downloads');
+  fs.mkdirSync(path.join(dataDir, 'resume'), { recursive: true });
+  fs.mkdirSync(downloadDir);
+  const hash = 'b'.repeat(40);
+  fs.writeFileSync(path.join(dataDir, 'resume', hash + '.torrent'), 'fixture metadata');
+  const personal = path.join(downloadDir, 'photo.jpg');
+  fs.writeFileSync(personal, 'personal');
+  const init = () => createCore({ dataDir, defaultDownloadDir: downloadDir, platform: 'desktop', send() {} });
+  const first = await init();
+  t.after(() => first.preloader.destroy());
+  const cache = first.engine.downloadDir;
+  assert.equal(fs.realpathSync.native(path.dirname(cache)), fs.realpathSync.native(downloadDir));
+  assert.ok(first.engine.legacyHashes.has(hash));
+  const film = managedFile(cache, hash);
+  fs.writeFileSync(film, Buffer.alloc(MiB, 1));
+  const reopened = await init();
+  t.after(() => reopened.preloader.destroy());
+  const usage = await reopened.cache.usage();
+  assert.equal(usage.cacheDirectory, cache);
+  assert.ok(usage.device.availableBytes > 0);
+  assert.equal(usage.bytes, diskBytes(fs.statSync(film)));
+  assert.equal((await reopened.cache.clear()).removedDownloads, 1);
+  assert.equal(fs.existsSync(film), false);
+  assert.equal(fs.readFileSync(personal, 'utf8'), 'personal');
+});
+
+test('an interrupted cache registration can be retried without overwriting a concurrent winner', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-registration-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const data = path.join(root, 'profile');
+  const registry = path.join(data, 'cache-roots');
+  const write = fs.promises.writeFile;
+  const fail = t.mock.method(fs.promises, 'writeFile', async (file, value, options) => {
+    if (path.dirname(file) !== registry) return write(file, value, options);
+    await write(file, value.slice(0, 6), options);
+    throw Object.assign(new Error('Disk full'), { code: 'ENOSPC' });
+  });
+  await assert.rejects(managedCacheDir(data, root), { code: 'ENOSPC' });
+  fail.mock.restore();
+  assert.deepEqual(fs.readdirSync(registry), []);
+  const [a, b] = await Promise.all([managedCacheDir(data, root), managedCacheDir(data, root)]);
+  assert.equal(a, b);
+  const [record] = fs.readdirSync(registry);
+  fs.writeFileSync(path.join(registry, record), 'broken');
+  await assert.rejects(managedCacheDir(data, root), /Invalid Torflix/);
+  const replacement = await managedCacheDir(data, root, { replaceMissing: true });
+  assert.notEqual(replacement, a);
+  assert.equal(await managedCacheDir(data, root), replacement);
 });
