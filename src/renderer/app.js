@@ -6,6 +6,7 @@
 
 import { h, replace, icon, ICONS, setIfChanged } from './lib/dom.js';
 import { closeChoiceMenu } from './lib/choice-menu.js';
+import { rememberPlayback, retryChoice } from './lib/recent-playback.js';
 import { Nav, VIEWS } from './lib/nav.js';
 import { toast } from './lib/toast.js';
 import { formatRate } from '../shared/format.js';
@@ -160,7 +161,7 @@ const browseView = new BrowseView(views.browse, {
   fetchArtwork: () => settings().browse.fetchInfo !== false,
   onPlayPost: playPost,
   onCommunity: () => navigate('community'),
-  onPlay: (tor) => playSource(Q.torrentSpec(tor)),
+  onPlay: (tor) => playRecommended(Q.torrentSpec(tor)),
   onOpenTitle: (t) => openTitle(t, 'browse'),
   onSearch: searchFor,
   onError,
@@ -174,7 +175,7 @@ const titleView = new TitleView(views.title, {
   },
   prebufferTitles: () => settings().playback.prebufferTitles === true,
   fetchArtwork: () => settings().browse.fetchInfo !== false,
-  onPlay: (spec, start) => playSource(spec, start),
+  onPlay: playRecommended,
   onChooseFile: (t) => openLink(t.link, { infoHash: t.infoHash, choosePlay: true }),
   onDownload: offlineEnabled ? downloadOffline : null,
   onSearch: searchFor,
@@ -350,6 +351,7 @@ const player = new Player(stage, {
     const p = state.playing;
     if (!p || p.info.streamId !== info.streamId) return false;
     const item = state.queue.items.find((i) => i.id === p.itemId);
+    rememberPlayback(info, 'failed');
     return item ? switchCopy(item, 'this player cannot decode it', state.queue, { undecodable: true, positionSecs: positionOf(info) }) : false;
   },
   onSwitchCopy: (info) => requestCopy(info),
@@ -358,6 +360,7 @@ const player = new Player(stage, {
     const p = state.playing;
     if (!p || p.info.streamId !== info.streamId) return;
     const item = state.queue.items.find((i) => i.id === p.itemId);
+    rememberPlayback(info, 'failed');
     if (item) switchCopy(item, 'playback stalled', state.queue, { positionSecs: positionOf(info) });
   },
   onError,
@@ -563,6 +566,16 @@ function undoQueue(before, after) {
 
 // ----- playback -----
 
+function playRecommended(spec, start = null, explicit = false) {
+  if (!explicit && settings().playback.switchDeadCopies) {
+    const next = retryChoice(spec, start, () => [...titleView.knownTorrents(), ...browseView.knownTorrents()], settings().search.audioLanguage);
+    if (next) return playSource(Q.torrentSpec(next), {
+      ...start, pick: null, expectedEpisode: start?.episode ?? start?.pick, previousHash: spec.infoHash,
+    });
+  }
+  return playSource(spec, start);
+}
+
 function playHistory(item, offlineOnly) {
   const positionSecs = resumePosition(item);
   return playSource(item, { positionSecs, fromStart: item.completed === true && positionSecs === null, offlineOnly });
@@ -578,7 +591,7 @@ function playSource(spec, start = null) {
   // The Playing tab holds one video at a time. Playing the same video again keeps its item; an
   // episode in a season pack is always its own (which file it is is known only once the
   // torrent is).
-  const same = start?.pick ? null : Q.findItem(state.queue, spec);
+  const same = start?.pick || start?.expectedEpisode ? null : Q.findItem(state.queue, spec);
   const item = same ?? Q.makeItem(spec);
   return playItem(item, Q.queueForPlayback(state.queue, item), { start });
 }
@@ -598,6 +611,7 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
   const pressedAt = performance.now();
   if (!switching) void bridgePrompt?.offer();
   if (!switching) copyRun = { tried: new Set(), switches: 0, keep: start?.offlineOnly === true, toldNone: false, start };
+  if (start?.previousHash) copyRun.tried.add(start.previousHash.toLowerCase());
   if (item.infoHash) copyRun.tried.add(item.infoHash.toLowerCase());
   markBusy([item.source, item.infoHash], true);
   const previous = start?.offlineOnly || switching ? state.playing : null;
@@ -631,8 +645,8 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
       positionSecs: start?.positionSecs ?? null,
       fromStart: start?.fromStart === true,
       offlineOnly: start?.offlineOnly === true,
-      replacing: switching,
-      expectedEpisode: switching ? start?.expectedEpisode : null,
+      replacing: switching || Boolean(start?.previousHash),
+      expectedEpisode: start?.expectedEpisode ?? null,
     });
     const info = await Promise.race([opening, switched]);
     if (replacement) return replacement;
