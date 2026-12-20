@@ -15,6 +15,7 @@ import { formatRate, formatPercent, formatTime, formatEta, formatMillis, formatB
 import { Ewma, bufferHealth, bufferedSeconds, etaSeconds, loadingMessage, Countdown } from '../lib/stats.js';
 import { subtitleOptions, subtitleGroups, subtitleStyle, initialSubtitle, toggledSubtitle, rememberSubtitle, rememberedSubtitle, addCues, checkSubtitleFile, SUBTITLE_ACCEPT, SUBTITLE_STYLE_CHOICES } from '../lib/subtitles.js';
 import { AudioSync } from '../lib/audio-sync.js';
+import { rememberPlayback } from '../lib/recent-playback.js';
 import { sendsNothing } from '../../shared/copies.js';
 
 /** Seconds of playback after which a video with no decoded audio gets a hint. */
@@ -843,6 +844,7 @@ export class Player {
   onFirstFrame() {
     if (this.firstFrameSeen) return;
     this.firstFrameSeen = true;
+    rememberPlayback(this.info, 'started');
     this.firstFrameMs = Math.round(performance.now() - this.loadedAt);
     this.stalled = false;
     this.renderCenter();
