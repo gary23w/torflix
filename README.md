@@ -53,9 +53,9 @@ Torflix in a browser), wherever you got it, and to the online services it uses.
 - **Streaming a torrent means sharing it.** While a video plays, Torflix uploads it to other
   peers, and everyone in the swarm can see your IP address: Torflix has no VPN, proxy or
   anonymity mode. On a computer it keeps sharing a video after you watched it, until it has
-  uploaded twice what it downloaded (Settings → Bandwidth and seeding). On a computer, and on
-  an Android TV unless Torflix came from an app store, it also becomes a bridge once, with a
-  notice: it downloads and shares torrents other people chose (Settings → Bridge turns it off).
+  uploaded twice what it downloaded (Settings → Bandwidth and seeding). On a computer, unless
+  Torflix came from an app store, it also becomes a bridge once, with a notice: it downloads
+  and shares torrents other people chose (Settings → Bridge turns it off).
   [How it streams](#how-it-streams) explains both.
 - **No warranty; use at your own risk.** Torflix is provided "as is", without warranty of any
   kind, under the [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE) license, and as those
@@ -83,7 +83,7 @@ each device's controls and player. Support for additional platforms is still ahe
 | Windows | Desktop app for x64 and arm64 | [Install on a computer](#install-it-on-a-computer) |
 | macOS | Desktop app for Apple silicon and Intel; macOS 13 or newer | [Install on a computer](#install-it-on-a-computer) |
 | Linux | Desktop app for x64 and arm64 | [Install on a computer](#install-it-on-a-computer) |
-| Android TV / Google TV | TV app for Android 7.0 or newer, including Android TV boxes | [Install on a TV](#install-it-on-a-tv) |
+| Android TV / Google TV | TV app for Android 7.0 or newer, including Android TV boxes; it fits phones and tablets too | [Install on a TV](#install-it-on-a-tv) |
 | Raspberry Pi | TV app for a Pi 2 or newer without a desktop (such as RetroPie), 32-bit | [Raspberry Pi](#raspberry-pi) |
 | Apple TV | No app of its own: VLC plays from Torflix on a computer or TV box on the same network | [Share to TVs](#share-to-tvs) |
 
@@ -95,27 +95,30 @@ and a native player.
 
 ### The TV experience
 
-- **Browse.** A hero and rows of posters, the way a streaming service lays them out:
+The app is the [Raspberry Pi's TV app](#raspberry-pi), drawn natively: the same screens, quick
+on a modest box.
+
+- **Browse.** The chosen title large over its backdrop, and rows of posters below:
   *Continue watching*, *Top films on the swarm* and *Top series on the swarm* (the first ten
   ranked), *New films of this year*, *Series of this year*, *Films in 4K*, *Complete seasons*,
   *Streaming today* and *On TV tonight*. "Top" means what people are sharing right now: every
   torrent's release name is parsed, torrents of the same title are grouped, and titles are
-  ranked by their seeders.
-- **A page for every title.** Its backdrop and poster, overview, genres, running time, ratings,
-  director and cast; for a series, its seasons and episodes, each marked with what the swarm has
-  of it and how far it was watched; every copy on the swarm; and more like it. **Resume** (or the
-  next episode) and **Play from start** when it was watched before.
-- **Play starts a stream.** The player opens as soon as you press Play and buffers the selected
-  file. A copy that sends nothing for 20 seconds gives way to the next copy of the same film or episode.
+  ranked by their seeders. *Films in 4K* is left out on a TV whose decoders cannot show 4K.
+- **A page for every title.** Its backdrop and poster, overview, genres, running time, rating
+  and cast; for a series, its seasons and episodes, with how far each was watched; and every
+  copy on the swarm, the ones this TV's decoders may not play marked. **Resume** when it was
+  watched before.
+- **Play starts a stream.** Switch copy tries another release of the same film or episode.
+  Undo switch returns to the previous copy at the current playback position.
 - **The TV's own player** (Media3 ExoPlayer), which handles Matroska and HEVC on the TV's
   hardware decoder, with subtitles from the torrent. **Dolby Digital, Dolby Digital Plus, TrueHD
   and DTS sound** plays even on boxes that give apps no decoder for it: FFmpeg's audio decoders
   are built into the app.
-- **Made for the remote.** The chosen card grows white-framed and its row slides to bring it to
-  the front; each row and set of buttons is entered where it was left (the hero and a title page
-  at Play); Up at the top shows the whole page from its top; every move answers within about a
-  tenth of a second. OK presses, Back goes back, and on the first page Back asks once before
-  leaving, since leaving stops the engine.
+- **Made for the remote.** A white frame moves from card to card and each row is entered where
+  it was left. OK opens, Back goes back, and on the first page Back asks once before leaving,
+  since leaving stops the engine. A game pad works too.
+- **On a phone or tablet** the same screens fit the window, held upright or sideways: tap to
+  open, drag rows and lists, and type in Search with the phone's own keyboard.
 - **Search** public torrent indexes at once, straight from the box, with one Best pick ranked
   for watching.
 - **Updates itself** from this repository's releases (below).
@@ -129,7 +132,7 @@ box). Download the APK for its processor family from the
 | File | For |
 | --- | --- |
 | `torflix-<version>-armeabi-v7a.apk` | most TV boxes and sticks (32-bit ARM; many 64-bit chips run 32-bit Android) |
-| `torflix-<version>-arm64-v8a.apk` | TVs and boxes running 64-bit ARM Android |
+| `torflix-<version>-arm64-v8a.apk` | TVs and boxes running 64-bit ARM Android, and most phones |
 | `torflix-<version>-x86_64.apk` | the Android TV emulator |
 
 `adb shell getprop ro.product.cpu.abi` names the TV's processor family. An APK for the wrong
@@ -340,33 +343,28 @@ fetched it keeps sharing, so the next tab finds it. The bridge is switched on on
 computer, with a notice saying so; its owner's connection downloads and uploads what other
 people chose, and the switch turns that off.
 
-A bridge can be reached two more ways, and in both the connection the tab asks on then becomes
-its connection to the torrent: the bridge copies it to and from its own engine's listening port
-(`src/main/pipes.js`), so the engine sees one more TCP peer.
+A bridge can also be reached over QUIC ("Also listen over QUIC"), and then the connection the
+tab asks on becomes its connection to the torrent: the bridge copies it to and from its own
+engine's listening port (`src/main/pipes.js`), so the engine sees one more TCP peer. The bridge
+listens for WebTransport on a UDP port (46881 unless changed) with a certificate it makes for
+itself and renews every few days (`src/main/cert.js`, `src/main/quic.js`). It asks the router to
+let that port through (UPnP or NAT-PMP), and only while the router does, tells Torflix Social
+its port and the certificate's hash. The service lists it under the address the request came
+from and gives members a few such bridges; a tab connects to them directly by that hash, with
+no tracker and no WebRTC signalling in between, and asks those first. The listener is a native
+module (`@fails-components/webtransport`); a build without it has no QUIC and is otherwise the
+same.
 
-- Over QUIC ("Also listen over QUIC", a computer only). The bridge listens for WebTransport on
-  a UDP port (46881 unless changed) with a certificate it makes for itself and renews every few
-  days (`src/main/cert.js`, `src/main/quic.js`). It asks the router to let that port through
-  (UPnP or NAT-PMP), and only while the router does, tells Torflix Social its port and the
-  certificate's hash. The service lists it under the address the request came from and gives
-  members a few such bridges; a tab connects to them directly by that hash, with no tracker and
-  no WebRTC signalling in between, and asks those first. The listener is a native module
-  (`@fails-components/webtransport`); a build without it has no QUIC and is otherwise the same.
-- On Android TV. The TV's engine has no WebRTC, but the app's WebView does: the page waits in
-  the bridge swarm, brings each ask to the engine, and copies the tab's connection to it
-  (`src/android/tv-bridge.js`, `src/android/pipe-server.js`). On a TV the bridge is switched on
-  once, with the same notice as on a computer (Settings → Bridge switches it off; a store's
-  edition leaves it off until its owner switches it on), and its allowances start smaller: 5 GB a day,
-  2 GB for one member, 2 GB of disk. While the TV's own player covers the page, Android slows
-  the page down, and new asks are answered late.
-
-A Raspberry Pi is not a bridge.
+Android (TVs, boxes and phones) and the Raspberry Pi are not bridges: their engines have no
+WebRTC to reach a tab with. An Android TV that was a bridge before version 0.37.0 stops being
+one when it updates.
 
 Seeder counts on the index can be stale, so a copy is judged by what arrives. If a torrent sends
 nothing within 20 seconds of Play (no peer sends its details, or no data before the first
 frame), the next copy of the same film or episode that Browse or a search found plays instead,
 and a toast offers to go back. Up to three copies are tried; it can be turned off in Settings →
-Playback.
+Playback. The Android and Raspberry Pi apps keep to the copy chosen: Other copies, on the
+title's page, lists the rest.
 
 ## What it talks to
 
@@ -402,11 +400,12 @@ FFmpeg, when used on the desktop, runs locally and reads only from the loopback 
 
 ## Building the Android TV app
 
-The same engine and pages run on Android TV. The app (`android/`) starts Node.js as a child
-process with the backend (`src/android/backend.js`), which runs the desktop's services and serves
-the pages and their commands to a full-screen WebView over a loopback bridge, behind a per-run
-token. Videos play in a native Media3 ExoPlayer activity, opened the moment Play is pressed.
-Peers are TCP only (no uTP or WebRTC).
+The same engine runs on Android TV. The app (`android/`) starts Node.js as a child process with
+the backend (`src/android/backend.js`), which runs the desktop's services and answers the app's
+commands over a loopback bridge, behind a per-run token. The screens are the Raspberry Pi's
+(`pi/torflix-tv.py`) ported to Kotlin: a view that draws itself (`TvShell.kt`, `TvScreens.kt`),
+with no WebView. Videos play in a native Media3 ExoPlayer activity, opened the moment Play is
+pressed. Peers are TCP only (no uTP or WebRTC).
 
 Building it takes three steps. Node.js for Android is built once from the official source in
 WSL (Ubuntu), with Node's own `android-configure`; it takes about an hour per processor family:
@@ -535,8 +534,8 @@ src/shared/      pure logic: release-name parsing, quality and ranking, other co
 src/shared/meta/ title information from Wikipedia, Wikidata and TVmaze (the app and the service share it)
 meta/            the metadata service on Vercel
 src/android/     the Android backend and its bridge, and the page's `window.tp` over it (tp-shim.js)
-android/         the Android TV app: WebView window, Node process, TV player, updater
-src/pi/          the Raspberry Pi backend: the Android bridge's commands and events, and a picture fetcher
+android/         the Android TV app: the Pi's screens in Kotlin, Node process, TV player, updater
+src/pi/          the Raspberry Pi backend: the Android bridge's commands and events, and pictures (src/android/images.js)
 pi/              the Raspberry Pi TV app (Python and pygame), its launcher and installer
 tools/pi/        the Raspberry Pi's Node runtime (Alpine, musl), the package, and its check without a Pi
 tools/make-icon.mjs  the icon generator
