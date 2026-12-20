@@ -45,14 +45,14 @@ import java.lang.ref.WeakReference
 import java.util.Locale
 
 /**
- * The TV's own player for a Torflix stream. It plays what the WebView's player cannot (Matroska,
- * HEVC, and Dolby or DTS audio: decoded by the TV, passed through to the receiver, or, on TVs with
- * no decoder an app may use, decoded by FFmpeg's, built by tools/android/build-ffmpeg.sh), reports
- * the position to the engine as the desktop player does, and tells the page when the first frame
- * shows, when the video ends, and when the viewer leaves.
+ * The TV's own player for a Torflix stream. It plays Matroska, HEVC, and Dolby or DTS audio
+ * (decoded by the TV, passed through to the receiver, or, on TVs with no decoder an app may use,
+ * decoded by FFmpeg's, built by tools/android/build-ffmpeg.sh), reports the position to the
+ * engine as the desktop player does, and tells the TV screens (TvShell's PlayerScreen) when the
+ * first frame shows, when the video ends, and when the viewer leaves.
  *
- * The request (EXTRA_SPEC), as MainActivity passes on the page's: `{ streamId, url, title,
- * resumePositionSecs, subtitles: [{ label, language, selected, file }] }`.
+ * The request (EXTRA_SPEC), as MainActivity passes on the screens': `{ playId, streamId, url,
+ * title, resumePositionSecs, subtitles: [{ label, language, selected, url | file }] }`.
  */
 class PlayerActivity : Activity() {
     companion object {
@@ -72,7 +72,7 @@ class PlayerActivity : Activity() {
         private var current: WeakReference<PlayerActivity>? = null
 
         /**
-         * The page stopped a stream (another video, or the torrent went away): its player closes,
+         * The screens stopped a stream (another video, or the torrent went away): its player closes,
          * not one already opening for the next video. Null: whatever it shows.
          */
         fun closeFromApp(streamId: Int?) {
@@ -89,7 +89,7 @@ class PlayerActivity : Activity() {
 
     private val main = Handler(Looper.getMainLooper())
     private lateinit var view: PlayerView
-    /** What the swarm is doing while the video starts or buffers: the page that says so is hidden. */
+    /** What the swarm is doing while the video starts or buffers: the screen that says so is hidden. */
     private lateinit var status: TextView
     /** Something the viewer should know while the video plays, such as sound the TV cannot play. */
     private lateinit var notice: TextView
@@ -314,7 +314,11 @@ class PlayerActivity : Activity() {
 
         override fun onPlayerError(error: PlaybackException) {
             Log.w(TAG, "playback failed", error)
-            emit("error", "The TV could not play this file (${error.errorCodeName}).")
+            val device = TvDevice.noun(this@PlayerActivity)
+            // 4001-4005: no decoder here takes this copy's video (often 10-bit HEVC); another copy may play.
+            val decoder = error.errorCode in PlaybackException.ERROR_CODE_DECODER_INIT_FAILED..PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
+            emit("error", if (decoder) "This $device could not decode this copy's video (${error.errorCodeName}). Another copy may play."
+                else "The $device could not play this file (${error.errorCodeName}).")
             finish()
         }
     }
@@ -340,7 +344,7 @@ class PlayerActivity : Activity() {
                     else -> "Buffering… · ↓ $rate · $peersText"
                 },
             )
-            // A copy that sends nothing: the page tries another copy of the same title.
+            // A copy that sends nothing: the screens say so, and the viewer picks another copy.
             if (firstFrameMs == null && !gaveUp && SystemClock.elapsedRealtime() - openedAt >= NO_DATA_MS && since < NO_DATA_BYTES) {
                 gaveUp = true
                 Log.i(TAG, "stream $streamId: nothing arrived in ${NO_DATA_MS / 1000} s ($since bytes, $peers peers)")

@@ -916,8 +916,10 @@ class TitleScreen(Screen):
         app.text(s, '  ·  '.join(f for f in facts if f), x, 166, 20, MUTED)
         if self.error:
             app.text(s, self.error, x, 220, 20, YELLOW)
-        elif not self.page:
-            draw_spinner(s, x + 20, 240)
+        if not self.page:
+            # Still loading, or it failed: there is no copy to show yet.
+            if not self.error:
+                draw_spinner(s, x + 20, 240)
             return
         copy = pick_copy(self.page)
         if copy:
