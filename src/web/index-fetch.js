@@ -29,6 +29,10 @@ export function indexFetch(serviceOf) {
       source = 'tpb';
       req = { q: u.searchParams.get('q') ?? '', cat: u.searchParams.get('cat') ?? '' };
     } else throw new Error(`${u.host} is not an index the service passes on`);
-    return fetch(`${service}/v1/index/${source}/${encodeRequest(req)}`, { headers: { Accept: 'application/json' }, signal: init.signal });
+    const response = await fetch(`${service}/v1/index/${source}/${encodeRequest(req)}`, { headers: { Accept: 'application/json' }, signal: init.signal });
+    if (source.endsWith('-chart') && [400, 404, 501].includes(response.status)) {
+      throw new Error('The metadata service does not support this Browse chart.');
+    }
+    return response;
   };
 }

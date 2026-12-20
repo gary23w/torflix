@@ -63,7 +63,7 @@ test('an old stats request cannot initialise the next stream or trigger a copy s
   let calls = 0;
   const player = Object.assign(Object.create(Player.prototype), {
     info: { streamId: 1 }, api: { streamStats: () => pending[calls++].promise },
-    loadedAt: performance.now(), receivedAtLoad: null, onNoData: assert.fail,
+    loadedAt: performance.now(), video: { currentTime: 0 }, receivedAtLoad: null, onNoData: assert.fail,
     downEwma: { next() {} }, upEwma: { next() {} },
     drawPieces() {}, renderStatus() {}, renderCenter() {},
   });
@@ -76,7 +76,7 @@ test('an old stats request cannot initialise the next stream or trigger a copy s
   pending[0].resolve({ receivedBytes: 50_000_000 });
   await first;
   assert.equal(player.receivedAtLoad, null);
-  pending[1].resolve({ receivedBytes: 2_000_000 });
+  pending[1].resolve({ receivedBytes: 80_000_000, fileDownloaded: 2_000_000 });
   await second;
   assert.equal(player.receivedAtLoad, 2_000_000);
 });
@@ -228,4 +228,30 @@ test('the browser converter provides audio through the shared track probe', asyn
   assert.equal(audio[0].codec, 'dts');
   assert.deepEqual(subtitles, []);
   assert.equal(stopped, true);
+});
+
+test('after the first frame only an active stalled player can trigger recovery', () => {
+  const video = { currentTime: 350, readyState: 2 };
+  let switches = 0;
+  const player = Object.assign(Object.create(Player.prototype), {
+    info: {}, video, firstFrameSeen: true, lastPosition: 350, onNoData: () => switches++,
+  });
+  const tick = () => {
+    player.lastMovement = performance.now() - 16_000;
+    player.checkNoData({ receivedBytes: 90_000_000, fileDownloaded: 0 });
+  };
+  for (const key of ['paused', 'seeking', 'ended']) {
+    video[key] = true;
+    tick();
+    video[key] = false;
+  }
+  player.info.offlineOnly = true;
+  tick();
+  player.info.offlineOnly = false;
+  video.currentTime++;
+  tick();
+  assert.equal(switches, 0);
+  tick();
+  tick();
+  assert.equal(switches, 1);
 });

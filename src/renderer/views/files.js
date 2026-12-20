@@ -264,6 +264,12 @@ export class FilesView {
     if (this.preview.offsetTop < this.main.offsetTop) this.preview.focus();
   }
 
+  returnToFile(index) {
+    // A refresh can replace the entire list while the preview holds focus.
+    const row = this.main.querySelector(`[data-file-index="${index}"]`) ?? this.main.querySelector('.file-row');
+    row?.focus();
+  }
+
   async renderPreview() {
     const token = ++this.previewToken;
     const t = this.torrent;
@@ -287,7 +293,8 @@ export class FilesView {
     );
     if (!file) return replace(this.preview, h('h3', null, 'About this torrent'), info);
     const body = h('div', null, h('p.note', null, 'Loading preview…'));
-    replace(this.preview, h('h3', null, fileName(file.path)), h('p.note', null, `${formatBytes(file.length)} · ${file.kind}`), body, h('h3', { style: { marginTop: '1.25rem' } }, 'About this torrent'), info);
+    const back = h('button.btn.secondary.small', { type: 'button', onclick: () => this.returnToFile(file.index) }, 'Back to file');
+    replace(this.preview, back, h('h3', null, fileName(file.path)), h('p.note', null, `${formatBytes(file.length)} · ${file.kind}`), body, h('h3', { style: { marginTop: '1.25rem' } }, 'About this torrent'), info);
     try {
       const p = await this.api.previewFile(t.id, file.index);
       if (token !== this.previewToken) return;

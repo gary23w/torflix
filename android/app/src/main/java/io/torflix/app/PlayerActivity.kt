@@ -66,10 +66,6 @@ class PlayerActivity : Activity() {
         private const val STATUS_MS = 1_500L
         private const val NOTICE_MS = 10_000L
         private const val CHOOSE_SUBTITLE_FILE = 3001
-        /** The desktop's rule (shared/copies.js): a copy that sends this little in this long is given up. */
-        private const val NO_DATA_MS = 20_000L
-        private const val NO_DATA_BYTES = 2L * 1024 * 1024
-
         /** How long a player opened at a Play press waits for its stream before giving up. */
         private const val PENDING_MS = 90_000L
 
@@ -180,9 +176,10 @@ class PlayerActivity : Activity() {
     private var lastSeekMs: Long? = null
     private var ended = false
     private var closedSent = false
-    /** Bytes received when this video opened, and whether the renderer was told it might be stuck. */
-    private var receivedAtOpen: Long? = null
-    private var noDataReported = false
+    private val health = PlaybackHealth()
+    private var smartPlayback = false
+    private var offline = false
+    private var video = false
     private val tick = object : Runnable {
         override fun run() {
             report()
@@ -208,7 +205,10 @@ class PlayerActivity : Activity() {
             setShowPreviousButton(false)
             setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
         }
-        trackControls = PlaybackTrackControls(this, view, ::chooseSubtitleFile)
+        trackControls = PlaybackTrackControls(this, view, ::chooseSubtitleFile) { action ->
+            report()
+            emit(action)
+        }
         status = TextView(this).apply {
             setTextColor(Color.WHITE)
             textSize = 18f
@@ -296,8 +296,11 @@ class PlayerActivity : Activity() {
         seekStartedAt = 0L
         ended = false
         closedSent = false
-        receivedAtOpen = null
-        noDataReported = false
+        health.reset()
+        smartPlayback = spec.optBoolean("smartPlayback")
+        offline = spec.optBoolean("offlineOnly")
+        video = spec.optBoolean("video", true)
+        trackControls.copyControls(video, offline, spec.optBoolean("canUndoCopy"))
         showStatus("Opening…")
         main.removeCallbacks(statusTick)
         main.post(statusTick)
@@ -431,6 +434,9 @@ class PlayerActivity : Activity() {
             if (streamId < 0) return
             Log.i(TAG, "stream $streamId: ${stateName(state)} at ${p.currentPosition / 1000} s, buffered to ${p.bufferedPosition / 1000} s")
             if (state == Player.STATE_READY) {
+                if (video && p.currentTracks.groups.none { it.type == C.TRACK_TYPE_AUDIO }) {
+                    showNotice("No audio track. Use Switch copy to try another version.")
+                }
                 // Audio alone has no frame to render: ready to play is its first frame.
                 if (!p.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) firstFrame()
                 if (seekStartedAt > 0) {
@@ -464,6 +470,7 @@ class PlayerActivity : Activity() {
 
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                health.clearWait()
                 seekStartedAt = SystemClock.elapsedRealtime()
                 report(seek = true)
             }
@@ -472,6 +479,18 @@ class PlayerActivity : Activity() {
         override fun onPlayerError(error: PlaybackException) {
             if (streamId < 0) return
             Log.w(TAG, "playback failed", error)
+            val p = player ?: return
+            val format = (error as? androidx.media3.exoplayer.ExoPlaybackException)?.rendererFormat
+            if (smartPlayback && format != null && MimeTypes.isAudio(format.sampleMimeType) && trackControls.retryAudio(p, format)) {
+                showNotice("Trying another audio track…")
+                return
+            }
+            if (video) {
+                showStatus(if (offline) "Cannot read this download. Check the storage device or stream another copy."
+                    else "Playback failed. Choose Switch copy to try another version.")
+                view.showController()
+                return
+            }
             emit("error", "The TV could not play this file (${error.errorCodeName}).")
             finish()
         }
@@ -480,14 +499,33 @@ class PlayerActivity : Activity() {
     /** Peers, speed and progress from the engine while the video starts or buffers. */
     private fun pollStatus() {
         val p = player ?: return
+        if (p.playerError != null || isFinishing || streamId < 0) return
         val starting = firstFrameMs == null
+        val active = video && smartPlayback && !offline && hasWindowFocus() && p.playWhenReady &&
+            p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+            (p.playbackState == Player.STATE_BUFFERING || p.playbackState == Player.STATE_READY) &&
+            (p.duration == C.TIME_UNSET || p.duration - p.currentPosition > 2_000)
+        val frames = p.videoDecoderCounters?.run { ensureUpdated(); renderedOutputBufferCount }
+        when (health.sample(SystemClock.elapsedRealtime(), active, starting, p.currentPosition, p.totalBufferedDuration, frames)) {
+            PlaybackHealth.Action.WARN -> showNotice("Playback is stuck. You can choose Switch copy.")
+            PlaybackHealth.Action.RETRY -> {
+                showNotice("Restarting playback here…")
+                val position = p.currentPosition
+                p.stop()
+                p.seekTo(position)
+                p.prepare()
+            }
+            PlaybackHealth.Action.SWITCH -> {
+                report()
+                emit("nodata")
+            }
+            null -> Unit
+        }
         if (!starting && p.playbackState != Player.STATE_BUFFERING) return hideStatus()
         val id = streamId
         Rpc.call("streamStats", JSONArray().put(id)) { value ->
             val s = value as? JSONObject ?: return@call
             if (id != streamId || isFinishing) return@call
-            val received = s.optLong("receivedBytes")
-            val since = received - (receivedAtOpen ?: received.also { receivedAtOpen = it })
             val peers = s.optInt("peersLive")
             val rate = rateText(s.optDouble("downloadBps"))
             val peersText = "$peers peer${if (peers == 1) "" else "s"}"
@@ -500,12 +538,6 @@ class PlayerActivity : Activity() {
                     else -> "Buffering… · ↓ $rate · $peersText"
                 },
             )
-            // Let the page choose whether to switch. Keep buffering if there is no replacement.
-            if (!offline && firstFrameMs == null && !noDataReported && SystemClock.elapsedRealtime() - openedAt >= NO_DATA_MS && since < NO_DATA_BYTES) {
-                noDataReported = true
-                Log.i(TAG, "stream $streamId: nothing arrived in ${NO_DATA_MS / 1000} s ($since bytes, $peers peers)")
-                emit("nodata", "Nothing arrived in ${NO_DATA_MS / 1000} seconds.")
-            }
         }
     }
 
@@ -564,6 +596,15 @@ class PlayerActivity : Activity() {
         if (!positionReady) return
         val p = player ?: return
         if (streamId < 0) return
+        val audio = p.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        val supported = audio.sumOf { group -> (0 until group.length).count { group.isTrackSupported(it) } }
+        val audioState = when {
+            supported > 1 -> "multiple"
+            supported == 1 -> "available"
+            audio.isNotEmpty() -> "unsupported"
+            p.currentTracks.groups.isEmpty() -> "loading"
+            else -> "missing"
+        }
         val r = JSONObject()
             .put("positionSecs", p.currentPosition / 1000.0)
             .put("durationSecs", durationSecs(p))
@@ -571,7 +612,8 @@ class PlayerActivity : Activity() {
             .put("playing", p.isPlaying)
             .put("playbackRate", p.playbackParameters.speed.toDouble())
             .put("sampledAtMs", SystemClock.elapsedRealtime())
-            .put("hasAudioTracks", p.currentTracks.groups.any { it.type == C.TRACK_TYPE_AUDIO })
+            .put("hasAudioTracks", supported > 0)
+            .put("audioState", audioState)
             .put("volume", p.volume.toDouble())
             .put("ended", ended)
             .put("seek", seek)

@@ -54,3 +54,18 @@ test('banner artwork follows the measured display size and falls back to the tit
   measure(1920);
   assert.equal(source(), base + 'large/tt7654321/img');
 });
+
+test('low memory devices request a bounded banner even on a large display', (t) => {
+  const prior = Object.getOwnPropertyDescriptor(navigator, 'deviceMemory');
+  Object.defineProperty(navigator, 'deviceMemory', { configurable: true, value: 2 });
+  t.after(() => {
+    if (prior) Object.defineProperty(navigator, 'deviceMemory', prior);
+    else delete navigator.deviceMemory;
+  });
+  const art = new BannerArt('hero-back');
+  art.pixels = 7680;
+  art.set({ imdbId: 'tt1234567', backdrop: 'wide', backdropWidth: 3840, poster: 'poster' });
+  assert.match(art.element.firstChild.getAttribute('src'), /background\/large\//);
+  art.element.firstChild.events.error();
+  assert.equal(art.element.firstChild.getAttribute('src'), 'poster');
+});

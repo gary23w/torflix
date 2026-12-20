@@ -158,7 +158,9 @@ function clock(total) {
 function paintPlayer() {
   void showArtwork(now?.artwork ? now.id : null);
   const playing = Boolean(now && !now.paused);
-  const detail = now ? [now.detail, playing ? 'Playing' : 'Paused'].filter(Boolean).join(' · ') : '';
+  const transport = playing ? (now.playing === false ? 'Buffering' : 'Playing') : 'Paused';
+  const audio = { missing: 'No audio track', unsupported: 'Unsupported audio', multiple: 'Multiple audio tracks' };
+  const detail = now ? [now.detail, transport, audio[now.audioState]].filter(Boolean).join(' · ') : '';
   document.body.classList.toggle('idle', !now);
   get('now-title').textContent = now?.title || 'Nothing playing';
   get('mini-title').textContent = now?.title || 'Remote control';
