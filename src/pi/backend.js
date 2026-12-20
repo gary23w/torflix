@@ -2,7 +2,7 @@
 //
 // Torflix on a Raspberry Pi's console (no desktop, e.g. RetroPie): the backend. The TV shell
 // (pi/torflix-tv.py) starts it with Torflix's own Node and talks to it over the same loopback
-// bridge as the Android app (src/android/backend.js), without the page's files:
+// bridge as the Android app (src/android/backend.js):
 //
 //   POST /rpc/<command>   a JSON array of arguments → { ok, value } or { ok: false, error }
 //   GET  /events          Server-Sent Events, one { name, payload } per message
