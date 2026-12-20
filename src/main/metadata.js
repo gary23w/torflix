@@ -14,8 +14,8 @@ import { JsonStore } from './store.js';
 import { parseRelease, titleKey } from '../shared/release.js';
 import { MetaError, userAgent } from '../shared/meta/util.js';
 import { httpGet } from '../shared/meta/http.js';
-import { META_VERSION, resolveTitle, filmById, showEpisodes, servicePath, episodesPath, filmByIdPath } from '../shared/meta/resolve.js';
-import { normalizeTvmaze, isRunning } from '../shared/meta/tvmaze.js';
+import { META_VERSION, resolveTitle, filmById, showById, showEpisodes, servicePath, episodesPath, filmByIdPath } from '../shared/meta/resolve.js';
+import { normalizeTvmaze, isRunning, tvmazeIdOf, editionMeta, hasSeasonYear } from '../shared/meta/tvmaze.js';
 
 export { MetaError as MetadataError };
 export { normalizeTvmaze } from '../shared/meta/tvmaze.js';
@@ -35,10 +35,11 @@ const SERVICE_CONCURRENCY = 6;
 /** Gaps between direct requests to one host, so no source is hammered. */
 const PACE_MS = { 'api.tvmaze.com': 500, 'en.wikipedia.org': 250, 'www.wikidata.org': 250 };
 
-function titleCacheKey({ kind, title, year }) {
+function titleCacheKey({ kind, title, year, season }) {
   const k = kind === 'movie' || kind === 'tv' ? kind : 'unknown';
   const y = Number.isInteger(year) ? year : null;
-  return { k, y, key: `title:${k}:${titleKey(String(title ?? '').trim())}:${y ?? ''}` };
+  const seasonKey = k === 'tv' && hasSeasonYear({ year, season }) ? `:s${season}` : '';
+  return { k, y, key: `title:${k}:${titleKey(String(title ?? '').trim())}:${y ?? ''}${seasonKey}` };
 }
 
 const ttlFor = (info) =>(!info ? TTL_MS.missing : info.kind === 'tv' ? (isRunning(info) ? TTL_MS.running : TTL_MS.ended) : TTL_MS.film);
@@ -183,10 +184,10 @@ export class Metadata extends EventEmitter {
    * Runs one lookup: from the service when there is one (falling back to the sources if it
    * fails), else from the sources. `viaService` returns the answer from the service's body.
    */
-  async #lookup(lane, servicePaths, viaService, viaSources) {
+  async #lookup(lane, servicePaths, viaService, viaSources, { fallbackOnMissing = false } = {}) {
     if (this.service) {
       try {
-        return await this.lanes.run(lane, async () => {
+        const result = await this.lanes.run(lane, async () => {
           for (const p of servicePaths) {
             const body = await this.#ask(p);
             const value = body ? viaService(body) : null;
@@ -194,6 +195,7 @@ export class Metadata extends EventEmitter {
           }
           return null;
         });
+        if (result || !fallbackOnMissing) return result;
       } catch (err) {
         if (!(err instanceof MetaError)) throw err;
         console.warn(`[metadata] ${err.message} Asking the sources directly.`);
@@ -225,25 +227,38 @@ export class Metadata extends EventEmitter {
    * and TVmaze knows the name), or null when nothing fits. Rejects (with a MetaError) when the
    * sources could not be asked: try again later.
    */
-  title({ kind, title, year = null }, { lane = 'card' } = {}) {
+  title(want, { lane = 'card' } = {}) {
     if (!this.enabled) return Promise.resolve(null);
+    const { kind, title, year = null, season = null } = want;
     const name = String(title ?? '').trim();
     if (name.length < 2) return Promise.resolve(null);
-    const { k, y, key } = titleCacheKey({ kind, title: name, year });
+    const { k, y, key: nameKey } = titleCacheKey({ kind, title: name, year, season });
+    const id = k === 'tv' ? tvmazeIdOf(want) : null;
+    const key = id ? `tvmaze:show:${id}` : nameKey;
+    const old = this.#fresh(key)?.value;
+    if (old && !editionMeta(want, old)) delete this.entries[key];
     const paths = (k === 'unknown' ? ['tv', 'movie'] : [k]).map((kk) => servicePath(kk, name, y)).filter(Boolean);
     return this.#once(key, ttlFor, () =>
       this.#lookup(
         lane,
         paths,
-        (body) => (body.found ? body.info : null),
-        (get) => resolveTitle(get, { kind: k, title: name, year: y }),
+        (body) => {
+          if (!body.found) return null;
+          if (!editionMeta(want, body.info)) throw new MetaError('wrongEdition', 'The metadata service returned a different edition.');
+          return body.info;
+        },
+        async (get) => editionMeta(want, id ? await showById(get, id) : await resolveTitle(get, { kind: k, title: name, year: y, season })),
+        { fallbackOnMissing: Boolean(id || (k === 'tv' && hasSeasonYear(want))) },
       ),
     );
   }
 
   /** What is already known about a title, asking no one: the information, null, or undefined. */
-  peek({ kind, title, year = null }) {
-    return this.#fresh(titleCacheKey({ kind, title, year }).key)?.value;
+  peek(want) {
+    const id = want.kind === 'tv' ? tvmazeIdOf(want) : null;
+    const byId = id ? this.#fresh(`tvmaze:show:${id}`) : null;
+    const hit = byId ?? this.#fresh(titleCacheKey(want).key);
+    return hit ? editionMeta(want, hit.value) : undefined;
   }
 
   /** A film by its Wikidata item (the titles a film page links to). */

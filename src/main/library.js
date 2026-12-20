@@ -7,6 +7,8 @@
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { JsonStore } from './store.js';
+import { watchedRelease } from '../shared/copies.js';
+import { seriesKey } from '../shared/release.js';
 
 export const QUEUE_VERSION = 2;
 /** A position this close to either end is not worth resuming. */
@@ -115,16 +117,22 @@ export class Library extends EventEmitter {
   }
 
   /** Records that a file was opened; keeps its progress. */
-  opened({ infoHash, fileIndex, source, title, torrentName, sizeBytes }) {
+  opened({ infoHash, fileIndex, source, title, torrentName, filePath, episode, sizeBytes }) {
     const key = Library.key(infoHash, fileIndex);
     const now = Math.floor(Date.now() / 1000);
     const prev = this.items[key];
+    const release = watchedRelease({ title, torrentName, filePath, episode: episode ?? prev?.episode });
     this.items[key] = {
       infoHash,
       fileIndex,
       source,
       title,
       torrentName,
+      ...(release?.kind === 'tv' && Number.isInteger(release.episode) ? {
+        episode: { series: release.title, seriesKey: release.seriesKey ?? seriesKey(release.title, release.year),
+          ...(Number.isInteger(release.tvmazeId) ? { tvmazeId: release.tvmazeId } : {}),
+          year: release.year, season: release.season, episode: release.episode },
+      } : {}),
       sizeBytes: sizeBytes ?? prev?.sizeBytes ?? null,
       positionSecs: prev?.positionSecs ?? 0,
       durationSecs: prev?.durationSecs ?? null,

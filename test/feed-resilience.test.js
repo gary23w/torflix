@@ -142,6 +142,22 @@ test('off screen it does not ask again, and does as soon as it is shown', async 
   browse.setVisible(false);
 });
 
+test('the previous Browse cache separates remakes even while the index is offline', async () => {
+  const dir = tmp();
+  const hits = ['Fixture.Show.1998.S01E01.WEB', 'Fixture.Show.2022.S01E01.WEB'].map((title, i) => result(title, 2 - i));
+  const group = { key: 'tv:fixtureshow', kind: 'tv', title: 'Fixture Show', year: 1998,
+    seeders: 3, torrents: hits, best: hits[0], meta: { source: 'tvmaze', sourceId: 1, year: 1998, v: 1 } };
+  fs.writeFileSync(path.join(dir, 'browse-cache.json'), JSON.stringify({ fetchedAt: Date.now(), error: null, hero: group,
+    rows: [{ id: 'top-series', title: 'TV', items: [group] }] }));
+  const state = { up: false, calls: 0 };
+  const browse = makeBrowse(dir, state);
+  const view = await browse.rows();
+  assert.equal(state.calls, 0);
+  assert.deepEqual(view.rows[0].items.map((t) => [t.key, t.torrents.length, t.meta?.sourceId]), [
+    ['tv:fixtureshow:1998', 1, 1], ['tv:fixtureshow:2022', 1, undefined],
+  ]);
+});
+
 test('the metadata service failing mid-answer is "could not be reached", not "another format"', async () => {
   const realFetch = globalThis.fetch;
   const realWarn = console.warn;

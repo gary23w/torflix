@@ -141,6 +141,7 @@ export class Streams {
       source: this.engine.magnetOf(entry),
       title,
       torrentName: entry.name,
+      filePath: target.path,
       sizeBytes: target.length,
     });
     if (positionSecs !== undefined) {
@@ -172,6 +173,7 @@ export class Streams {
       streamId: stream.id,
       url: this.server.url(stream.id, stream.title),
       fileName: stream.title,
+      filePath: target.path,
       length: target.length,
       resumePositionSecs: stream.resumeSecs ?? null,
       // The page chose where to start: the player does not ask again.
