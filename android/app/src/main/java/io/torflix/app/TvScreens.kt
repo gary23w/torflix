@@ -1,0 +1,1351 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//
+// The screens (TvShell), ported one for one from the Raspberry Pi shell (pi/torflix-tv.py): on a
+// TV the same layout on a 1280×720 frame, the same colours, the same engine commands. Where the
+// two differ it is for the device: the remote's OK and Back in the hints, TvDevice in place of
+// the Pi's fixed decoder, PlayerActivity (ExoPlayer) in place of omxplayer, and on a phone a frame
+// of the phone's own shape (taller than wide when held upright), taps and drags, and the phone's
+// keyboard.
+
+package io.torflix.app
+
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.RectF
+import android.os.SystemClock
+import org.json.JSONObject
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+
+// Torflix's colours (src/renderer/styles.css), as on the Pi.
+internal val BG = Color.rgb(20, 20, 20)
+internal val SURFACE = Color.rgb(31, 31, 31)
+internal val SURFACE_2 = Color.rgb(38, 38, 38)
+internal val SURFACE_3 = Color.rgb(48, 48, 48)
+internal val TEXT = Color.WHITE
+internal val MUTED = Color.rgb(179, 179, 179)
+internal val DIM = Color.rgb(128, 128, 128)
+internal val ACCENT = Color.rgb(229, 9, 20)
+internal val GREEN = Color.rgb(70, 211, 105)
+internal val YELLOW = Color.rgb(230, 184, 0)
+internal val BLACK = Color.BLACK
+/** A focused list entry's second line. */
+internal val ON_FOCUS_DETAIL = Color.rgb(60, 60, 60)
+/** The veil over a backdrop, and under a dialog. */
+internal val VEIL = Color.argb(200, 20, 20, 20)
+
+private const val POSTER_W = 144f
+private const val POSTER_H = 216f
+private const val CARD_GAP = 18f
+/** The remote's buttons, as the hints name them. */
+private const val OK = "OK"
+private const val BACK = "Back"
+
+/** The Pi's margin; a phone held upright has less room to spare. */
+private val TvShell.margin: Float get() = if (narrow) 28f else 64f
+private val TvShell.full: RectF get() = RectF(0f, 0f, w, h)
+private val TvShell.mayNotPlay: String get() = "  ·  may not play on this $device"
+
+// ---------------------------------------------------------------- helpers
+
+internal fun fmtTime(value: Double?): String {
+    val secs = max(0.0, value ?: 0.0).toInt()
+    return if (secs >= 3600) "%d:%02d:%02d".format(secs / 3600, secs / 60 % 60, secs % 60) else "%d:%02d".format(secs / 60, secs % 60)
+}
+
+internal fun fmtSize(value: Double?): String {
+    val n = value ?: 0.0
+    return if (n >= 1e9) "%.1f GB".format(n / 1e9) else "%d MB".format((n / 1e6).toInt())
+}
+
+/** The first of these that says something (Python's `a or b`). */
+private fun pick(vararg values: String?): String? = values.firstOrNull { !it.isNullOrEmpty() }
+
+/** The copy to play from a title page: the engine's best, or the best this device plays. */
+internal fun pickCopy(page: JSONObject): JSONObject? {
+    val best = page.obj("best")
+    if (best != null && TvDevice.plays(best.obj("quality"))) return best
+    return page.arr("torrents").objects().firstOrNull { TvDevice.plays(it.obj("quality")) } ?: best
+}
+
+internal fun copyLine(t: JSONObject): String {
+    val parts = mutableListOf(pick(t.obj("quality").str("label")) ?: "Video", "${t.int("seeders") ?: 0} seeders")
+    t.num("sizeBytes")?.takeIf { it > 0 }?.let { parts.add(fmtSize(it)) }
+    return parts.joinToString(" · ")
+}
+
+/** `{ season, episode }` of a copy or a saved place, or null if it is not one episode. */
+private fun episodeOf(t: JSONObject?): JSONObject? {
+    val season = t.int("season") ?: return null
+    val episode = t.int("episode") ?: return null
+    return JSONObject().put("season", season).put("episode", episode)
+}
+
+internal fun episodeLabel(t: JSONObject?): String = episodeOf(t)?.let { "S${it.getInt("season")} E${it.getInt("episode")}" } ?: ""
+
+/** A copy of `o` without its nulls, as the Pi sends a play request. */
+private fun withoutNulls(o: JSONObject): JSONObject = JSONObject().apply {
+    for (key in o.keys()) o.opt(key)?.takeUnless { it == JSONObject.NULL }?.let { put(key, it) }
+}
+
+private fun TvShell.header(c: Canvas, crumb: String = "") {
+    text(c, "TORFLIX", margin, 26f, 30, ACCENT, bold = true)
+    if (crumb.isNotEmpty()) text(c, fonts.fit(crumb, 20, w - 2 * margin - 170), margin + 170, 34f, 20, MUTED)
+}
+
+/** The keys that work here, right-aligned: a badge for the key, then what it does. None while the viewer uses touch. */
+private fun TvShell.hints(c: Canvas, hints: List<Pair<String, String>>, top: Float? = null) {
+    if (touch) return
+    val y = top ?: (h - 40f)
+    var x = w - margin
+    for ((key, label) in hints.asReversed()) {
+        x -= fonts.width(label, 16)
+        text(c, label, x, y, 16, MUTED)
+        val bw = fonts.width(key, 15, true) + 14
+        x -= bw + 8
+        rect(c, RectF(x, y - 3, x + bw, y + 21), SURFACE_3)
+        text(c, key, x + 7, y - 1, 15, TEXT, bold = true)
+        x -= 26
+    }
+}
+
+private fun TvShell.buttonWidth(label: String) = fonts.width(label, 22, true) + 48
+
+/** A button; returns where it is. */
+private fun TvShell.button(c: Canvas, x: Float, y: Float, label: String, focused: Boolean, primary: Boolean = false): RectF {
+    val r = RectF(x, y, x + buttonWidth(label), y + 52)
+    rect(c, r, if (focused) TEXT else if (primary) ACCENT else SURFACE_3)
+    text(c, label, x + 24, y + 13, 22, if (focused) BLACK else TEXT, bold = true)
+    return r
+}
+
+/** How many rows `labels` take as buttons from `x`, each row ending before `right`. */
+private fun TvShell.buttonRows(labels: List<String>, x: Float, right: Float): Int {
+    var rows = if (labels.isEmpty()) 0 else 1
+    var bx = x
+    for (label in labels) {
+        val width = buttonWidth(label)
+        if (bx > x && bx + width > right) {
+            rows++
+            bx = x
+        }
+        bx += width + 16
+    }
+    return rows
+}
+
+/** Buttons side by side from (x, y), onto a new row when the next would pass `right`; returns their bottom. */
+private fun TvShell.buttons(c: Canvas, x: Float, y: Float, right: Float, labels: List<String>, focus: Int, onTap: (Int) -> Unit): Float {
+    var bx = x
+    var by = y
+    for ((i, label) in labels.withIndex()) {
+        if (bx > x && bx + buttonWidth(label) > right) {
+            bx = x
+            by += 64
+        }
+        val r = button(c, bx, by, label, i == focus && !touch, i == 0)
+        target(r) { onTap(i) }
+        bx = r.right + 16
+    }
+    return by + 52
+}
+
+// ---------------------------------------------------------------- screens
+
+/** One page of the app (pi: Screen). Answers to `call` reach it only while it is open. */
+abstract class TvScreen(val app: TvShell) {
+    var closed = false
+    open val textInput: Boolean get() = false
+    /** The text a text screen holds, which the phone's keyboard edits. */
+    open val typedText: String? get() = null
+
+    open fun enter() {}
+    open fun resume() {}
+    /** Another screen opened on top of this one. */
+    open fun cover() {}
+    open fun leave() {}
+
+    open fun onAction(action: String) {
+        if (action == "b") app.pop()
+    }
+
+    open fun onText(char: Char) {}
+    /** The phone's keyboard changed the text to `text`. */
+    open fun onTyped(text: String) {}
+    open fun onEvent(name: String, payload: Any?) {}
+
+    /** How far a finger goes (in logical pixels) for one step of a drag `across` or down the page; 0 when a drag does nothing. */
+    open fun dragStep(across: Boolean): Float = 0f
+    /** Where a drag began, before its first step. */
+    open fun onDragStart(x: Float, y: Float) {}
+
+    /** One step of a drag; `forward` brings in what comes later (the finger moved left, or up). */
+    open fun onDrag(across: Boolean, forward: Boolean) {
+        onAction(if (across) (if (forward) "right" else "left") else (if (forward) "down" else "up"))
+    }
+
+    abstract fun draw(c: Canvas)
+
+    fun call(name: String, args: List<Any?>, then: ((Any?) -> Unit)? = null, fail: ((TvEngine.Failure) -> Unit)? = null) {
+        app.call(name, args, { if (!closed) then?.invoke(it) }, { if (!closed) fail?.invoke(it) })
+    }
+}
+
+/** Rows of what performs best on the swarm, with the focused title shown large above them. */
+class BrowseScreen(app: TvShell) : TvScreen(app) {
+    private class Row(val id: String, val title: String, val items: List<JSONObject>)
+
+    private var rows: List<Row> = emptyList()
+    /** The focused row; -1 is the bar at the top (Search, Continue watching, Settings). */
+    private var row = 0
+    private val cols = HashMap<String, Int>()
+    /** The first card shown in each row a finger moved; a row the keys move follows its focus, as on the Pi. */
+    private val scrolled = HashMap<String, Int>()
+    private val nav: List<Pair<String, () -> Unit>> = listOf(
+        "Search" to { app.push(SearchScreen(app)) },
+        "Continue watching" to { app.push(LibraryScreen(app)) },
+        "Settings" to { app.push(SettingsScreen(app)) },
+    )
+    private var navCol = 0
+    private var loading = true
+    private var error: String? = null
+    // From the last frame: where each row was, how many cards fit, and how far apart cards and rows are.
+    private val shownRows = ArrayList<Pair<Int, RectF>>()
+    private var visibleCards = 7
+    private var cardPitch = POSTER_W + CARD_GAP
+    private var rowPitch = 270f
+    private var dragRow = 0
+
+    override fun enter() = load()
+
+    override fun resume() = call("browseVisible", listOf(true))
+
+    // After an error the engine asks the indexes again only while Browse is on screen.
+    override fun cover() = call("browseVisible", listOf(false))
+
+    override fun leave() = app.call("browseVisible", listOf(false))
+
+    private fun load(refresh: Boolean = false) {
+        loading = true
+        call("browseRows", listOf(JSONObject().put("refresh", refresh)), ::gotRows, ::failed)
+        call("browseVisible", listOf(true))
+    }
+
+    private fun failed(e: TvEngine.Failure) {
+        loading = false
+        error = e.message
+        app.redraw()
+    }
+
+    private fun gotRows(value: Any?) {
+        val v = value as? JSONObject ?: return
+        val focused = focused()
+        val focusedRow = rows.getOrNull(row)?.id
+        // Rows this device cannot play: a 4K row without a 4K decoder.
+        val hidden = if (TvDevice.shows4k) emptySet() else setOf("films-4k")
+        rows = v.arr("rows").objects()
+            .map { Row(it.str("id") ?: "", it.str("title") ?: "", it.arr("items").objects()) }
+            .filter { it.id !in hidden && it.items.isNotEmpty() }
+        loading = false
+        // With rows, an error means they could not be brought up to date (the engine keeps trying).
+        error = v.str("error")
+        if (v.yes("disabled")) error = "Browse is turned off in Settings."
+        // Keep the focus on the same title when rows are rebuilt: in the same row if it is still
+        // there (a film can be in several rows), else in the first row that has it.
+        val key = focused.str("key")
+        if (key != null) {
+            val order = rows.indices.sortedBy { if (rows[it].id == focusedRow) 0 else 1 }
+            found@ for (ri in order) for ((ci, item) in rows[ri].items.withIndex()) {
+                if (item.str("key") == key) {
+                    row = ri
+                    cols[rows[ri].id] = ci
+                    break@found
+                }
+            }
+        }
+        row = if (rows.isEmpty()) 0 else min(row, rows.size - 1)
+        app.redraw()
+    }
+
+    override fun onEvent(name: String, payload: Any?) {
+        if (name == "browse-rows") gotRows(payload)
+        else if (name == "title-meta" && payload is JSONObject) {
+            val key = payload.str("key")
+            for (r in rows) for (item in r.items) if (item.str("key") == key) item.put("meta", payload.opt("meta"))
+            app.redraw()
+        }
+    }
+
+    private fun col(r: Int = row): Int {
+        if (rows.isEmpty() || r < 0) return 0
+        return min(cols[rows[r].id] ?: 0, rows[r].items.size - 1)
+    }
+
+    private fun focused(): JSONObject? = if (row < 0 || rows.isEmpty()) null else rows[row].items[col()]
+
+    private fun shown(): JSONObject? {
+        if (rows.isEmpty()) return null
+        val r = max(row, 0)
+        return rows[r].items[col(r)]
+    }
+
+    /** The first card shown in row `ri`, with `visible` cards across. */
+    private fun firstCard(ri: Int, visible: Int): Int {
+        val r = rows[ri]
+        scrolled[r.id]?.let { return it.coerceIn(0, max(0, r.items.size - visible)) }
+        return if (ri == row) max(0, min(col(ri) - 2, r.items.size - visible)) else 0
+    }
+
+    /** In a row a finger moved, the focus stays on a card it shows. */
+    private fun keepInView() {
+        if (row < 0 || row >= rows.size) return
+        val r = rows[row]
+        val first = scrolled[r.id] ?: return
+        cols[r.id] = col().coerceIn(first, min(r.items.size - 1, first + visibleCards - 1))
+    }
+
+    override fun onAction(action: String) {
+        val step = mapOf("left" to -1, "right" to 1, "pageup" to -6, "pagedown" to 6)[action]
+        when {
+            action == "b" -> app.push(QuitScreen(app))
+            action == "start" -> app.push(SettingsScreen(app))
+            action == "x" -> app.push(SearchScreen(app))
+            row < 0 -> when {
+                action == "left" -> navCol = max(0, navCol - 1)
+                action == "right" -> navCol = min(nav.size - 1, navCol + 1)
+                action == "down" && rows.isNotEmpty() -> row = 0
+                action == "a" -> nav[navCol].second()
+            }
+            action == "up" -> {
+                row -= 1
+                keepInView()
+            }
+            action == "down" -> {
+                row = min(rows.size - 1, row + 1)
+                keepInView()
+            }
+            step != null && rows.isNotEmpty() -> {
+                val r = rows[row]
+                cols[r.id] = (col() + step).coerceIn(0, r.items.size - 1)
+                scrolled.remove(r.id)
+            }
+            action == "a" && focused() != null -> app.push(TitleScreen(app, focused()!!))
+            action == "a" && rows.isEmpty() && !loading -> load(refresh = true)
+        }
+    }
+
+    override fun dragStep(across: Boolean) = if (rows.isEmpty()) 0f else if (across) cardPitch else rowPitch
+
+    override fun onDragStart(x: Float, y: Float) {
+        dragRow = shownRows.firstOrNull { it.second.contains(x, y) }?.first ?: max(row, 0)
+    }
+
+    /** Across, the row under the finger moves a card at a time; down the page, a row at a time. */
+    override fun onDrag(across: Boolean, forward: Boolean) {
+        // Down the page a finger stops at the first row: the bar above is for taps.
+        if (!across) {
+            if (forward) onAction("down") else if (row > 0) onAction("up")
+            return
+        }
+        if (rows.isEmpty()) return
+        val ri = dragRow.coerceIn(0, rows.size - 1)
+        val r = rows[ri]
+        scrolled[r.id] = (firstCard(ri, visibleCards) + if (forward) 1 else -1).coerceIn(0, max(0, r.items.size - visibleCards))
+        if (ri == row) keepInView()
+    }
+
+    override fun draw(c: Canvas) {
+        shownRows.clear()
+        val narrow = app.narrow
+        val m = app.margin
+        val item = shown()
+        val meta = item.obj("meta")
+        val backdrop = pick(meta.str("backdrop"), meta.str("image"))
+        // Where the focused title's lines start, where the rows start, and the cards' height.
+        val infoTop: Float
+        val rowsTop: Float
+        val cardH: Float
+        if (narrow) {
+            // Held upright: the picture across the top, the title under it, the rows below.
+            val bottom = app.w * 9 / 16
+            if (app.picture(c, backdrop, RectF(0f, 0f, app.w, bottom))) app.fadeBackdrop(c, 0f, bottom, side = false)
+            app.fadeTop(c)
+            infoTop = bottom - 24
+            rowsTop = infoTop + 214
+            cardH = 180f
+        } else {
+            // The focused title, large, with its picture behind the right side.
+            if (app.picture(c, backdrop, RectF(app.w - 860f, 0f, app.w, 400f))) app.fadeBackdrop(c, app.w - 860f, 400f)
+            infoTop = 104f
+            rowsTop = (app.h - 330f).coerceIn(236f, 390f)
+            cardH = min(POSTER_H, app.h - rowsTop - 60).coerceAtLeast(120f)
+        }
+        app.header(c)
+        drawNav(c, narrow)
+        if (item != null) {
+            val title = pick(meta.str("title"), item.str("title")) ?: ""
+            val facts = mutableListOf(pick(meta.str("year"), item.str("year")) ?: "")
+            facts.add(if (item.str("kind") == "tv") "Series" else "Film")
+            meta.arr("genres")?.let { g -> for (i in 0 until min(3, g.length())) facts.add(g.optString(i)) }
+            meta.num("rating")?.takeIf { it > 0 }?.let { facts.add("★ ${meta.str("rating")}") }
+            val factLine = facts.filter { it.isNotEmpty() }.joinToString("  ·  ")
+            var line = "${item.int("seeders") ?: 0} seeders"
+            pick(item.obj("best").obj("quality").str("label"))?.let { line = "$it  ·  $line" }
+            if (narrow) {
+                val width = app.w - 2 * m
+                app.text(c, app.fonts.fit(title, 32, width, true), m, infoTop, 32, TEXT, bold = true)
+                app.text(c, app.fonts.fit(factLine, 18, width), m, infoTop + 46, 18, MUTED)
+                app.text(c, app.fonts.fit(line, 18, width), m, infoTop + 72, 18, GREEN)
+                for ((i, t) in app.fonts.wrap(meta.str("overview"), 19, width, 3).withIndex()) app.text(c, t, m, infoTop + 104 + i * 26, 19, TEXT)
+            } else {
+                app.text(c, app.fonts.fit(title, 40, 640f, true), m, infoTop, 40, TEXT, bold = true)
+                app.text(c, factLine, m, 160f, 20, MUTED)
+                app.text(c, line, m, 192f, 20, GREEN)
+                val lines = ((rowsTop - 30 - 236) / 28).toInt().coerceIn(0, 4)
+                for ((i, t) in app.fonts.wrap(meta.str("overview"), 20, 600f, lines).withIndex()) app.text(c, t, m, 236f + i * 28, 20, TEXT)
+            }
+        }
+        val problem = error
+        val messageTop = rowsTop + 80
+        if (loading && rows.isEmpty()) {
+            app.spinner(c, app.w / 2, messageTop + 50)
+            app.text(c, "Finding what the swarm has…", app.w / 2, messageTop + 90, 20, MUTED, center = true)
+        } else if (!problem.isNullOrEmpty() && rows.isEmpty()) {
+            for ((i, t) in app.fonts.wrap(problem, 20, min(900f, app.w - 2 * m), 3).withIndex()) app.text(c, t, m, messageTop + i * 28, 20, YELLOW)
+            app.text(c, if (app.touch) "Tap to try again." else "Press $OK to try again.", m, messageTop + 90, 20, MUTED)
+            app.target(RectF(m, messageTop - 10, app.w - m, messageTop + 130)) { if (!loading) load(refresh = true) }
+        } else if (!problem.isNullOrEmpty()) {
+            app.text(c, app.fonts.fit(problem, 16, app.w - 2 * m), m, if (narrow) infoTop + 186 else rowsTop - 34, 16, YELLOW)
+        }
+        // The focused row, then as many of the next as the frame holds (on a TV, the top of one more).
+        cardPitch = cardH * 2 / 3 + CARD_GAP
+        rowPitch = 36 + cardH + if (narrow) 20f else 18f
+        var y = rowsTop
+        var ri = max(row, 0)
+        while (ri < rows.size && y < app.h) {
+            drawRow(c, ri, y, cardH)
+            y += rowPitch
+            ri++
+        }
+        app.hints(c, listOf(OK to "Open", BACK to "Quit"), top = if (narrow) null else 36f)
+    }
+
+    /** Search, Continue watching and Settings: beside the name, or under it on a phone held upright. */
+    private fun drawNav(c: Canvas, narrow: Boolean) {
+        var x = if (narrow) app.margin + 14 else app.margin + 220
+        val y = if (narrow) 76f else 33f
+        for ((i, entry) in nav.withIndex()) {
+            // Only the keys' focus lights a pill; a tap opens it and leaves the focus where it was.
+            val on = row < 0 && i == navCol && !app.touch
+            val width = app.fonts.width(entry.first, 20, on)
+            val pill = RectF(x - 14, y - 7, x + width + 14, y + 29)
+            if (on) app.rect(c, pill, TEXT)
+            app.text(c, entry.first, x, y, 20, if (on) BLACK else MUTED, bold = on)
+            app.target(pill) { entry.second() }
+            x += width + if (narrow) 36 else 44
+        }
+    }
+
+    private fun drawRow(c: Canvas, ri: Int, y: Float, cardH: Float) {
+        val m = app.margin
+        val r = rows[ri]
+        val cardW = cardH * 2 / 3
+        app.text(c, r.title, m, y, 22, TEXT, bold = true)
+        val col = col(ri)
+        val visible = max(1, ((app.w - m) / (cardW + CARD_GAP)).toInt())
+        visibleCards = visible
+        val first = firstCard(ri, visible)
+        var x = m
+        for (ci in first until min(r.items.size, first + visible + 1)) {
+            val item = r.items[ci]
+            val rect = RectF(x, y + 36, x + cardW, y + 36 + cardH)
+            val meta = item.obj("meta")
+            if (!app.picture(c, pick(meta.str("poster"), meta.str("image")), rect)) {
+                app.rect(c, rect, SURFACE_2)
+                val lines = app.fonts.wrap(pick(meta.str("title"), item.str("title")), 17, cardW - 20, min(5, ((cardH - 28) / 22).toInt()), true)
+                for ((i, t) in lines.withIndex()) app.text(c, t, x + 10, y + 50 + i * 22, 17, TEXT, bold = true)
+            }
+            if (ri == row && ci == col) app.focus(c, rect)
+            app.target(rect) {
+                row = ri
+                cols[r.id] = ci
+                onAction("a")
+            }
+            x += cardW + CARD_GAP
+        }
+        shownRows.add(ri to RectF(0f, y, app.w, y + 36 + cardH))
+    }
+}
+
+/** A film or series: its picture, facts and overview; Play, Episodes and other copies. */
+class TitleScreen(app: TvShell, private val item: JSONObject) : TvScreen(app) {
+    private val req = JSONObject()
+        .put("key", item.opt("key"))
+        .put("kind", item.str("kind") ?: "movie")
+        .put("title", item.opt("title"))
+        .put("year", item.opt("year") ?: JSONObject.NULL)
+    private var page: JSONObject? = null
+    private var error: String? = null
+    private val buttons = ArrayList<Pair<String, () -> Unit>>()
+    private var focus = 0
+    private var warm = false
+
+    override fun enter() = call("titlePage", listOf(req), ::gotPage, ::failed)
+
+    // Back from playing: the resume point and watched state have changed.
+    override fun resume() = call("titlePage", listOf(req), ::gotPage)
+
+    override fun leave() {
+        if (warm) app.call("coolDownTitle", listOf(req.opt("key")))
+    }
+
+    private fun failed(e: TvEngine.Failure) {
+        error = e.message
+        app.redraw()
+    }
+
+    private fun gotPage(value: Any?) {
+        val p = value as? JSONObject ?: return
+        page = p
+        buttons.clear()
+        val resume = p.obj("progress").obj("resume")
+        val copy = pickCopy(p)
+        if (resume != null && !resume.str("source").isNullOrEmpty()) {
+            var label = "Resume ${fmtTime(resume.num("positionSecs"))}"
+            if (episodeLabel(resume).isNotEmpty()) label += " · " + episodeLabel(resume)
+            buttons.add(label to { playRequest(resume, resume.str("title")) })
+        }
+        if (copy != null) {
+            val episode = episodeLabel(copy)
+            buttons.add((if (episode.isEmpty()) "Play" else "Play $episode") to { playCopy(copy) })
+        }
+        if (p.str("kind") == "tv" && (p.obj("info").arr("seasons")?.length() ?: 0) > 0) {
+            buttons.add("Episodes" to { app.push(EpisodesScreen(app, req, p)) })
+        }
+        if ((p.arr("torrents")?.length() ?: 0) > 1) buttons.add("Other copies" to { app.push(CopiesScreen(app, p)) })
+        focus = min(focus, max(0, buttons.size - 1))
+        // Get the copy ready while the viewer reads, as the other apps do (Settings → Playback).
+        val warmUp = app.settings.obj("playback")?.opt("warmUp") != false
+        if (copy != null && !warm && warmUp) {
+            warm = true
+            val ask = JSONObject()
+                .put("title", req)
+                .put("link", copy.opt("link") ?: JSONObject.NULL)
+                .put("infoHash", copy.opt("infoHash") ?: JSONObject.NULL)
+                .put("pick", episodeOf(copy) ?: JSONObject.NULL)
+            call("warmUpTitle", listOf(ask))
+        }
+        app.redraw()
+    }
+
+    private fun playCopy(copy: JSONObject) {
+        val r = JSONObject().put("source", copy.opt("link")).put("infoHash", copy.opt("infoHash"))
+        episodeOf(copy)?.let { r.put("pick", it) }
+        app.push(PlayerScreen(app, r, titleText(), copyLine(copy)))
+    }
+
+    private fun playRequest(saved: JSONObject, name: String?) {
+        val r = JSONObject().put("source", saved.opt("source")).put("infoHash", saved.opt("infoHash")).put("fileIndex", saved.opt("fileIndex"))
+        app.push(PlayerScreen(app, r, titleText(), name ?: ""))
+    }
+
+    private fun titleText(): String = pick(page.obj("info").str("title"), item.str("title")) ?: ""
+
+    override fun onAction(action: String) {
+        when {
+            action == "b" -> app.pop()
+            action == "left" -> focus = max(0, focus - 1)
+            action == "right" -> focus = min(buttons.size - 1, focus + 1)
+            action == "a" && buttons.isNotEmpty() -> buttons[focus].second()
+        }
+    }
+
+    private fun facts(info: JSONObject?): String {
+        val facts = mutableListOf(pick(info.str("year"), item.str("year")) ?: "")
+        info.num("runtimeMins")?.takeIf { it > 0 }?.let { facts.add("${it.toInt()} min") }
+        info.arr("genres")?.let { g -> for (i in 0 until min(3, g.length())) facts.add(g.optString(i)) }
+        info.num("rating")?.takeIf { it > 0 }?.let { facts.add("★ ${info.str("rating")}") }
+        pick(info.str("network"))?.let { facts.add(it) }
+        return facts.filter { it.isNotEmpty() }.joinToString("  ·  ")
+    }
+
+    /** The copy that Play plays, and whether this device plays it. */
+    private fun copyText(p: JSONObject): Pair<String, Int> {
+        val copy = pickCopy(p) ?: return "No copy found on the swarm right now." to YELLOW
+        val plays = TvDevice.plays(copy.obj("quality"))
+        return copyLine(copy) + (if (plays) "" else app.mayNotPlay) to (if (plays) GREEN else YELLOW)
+    }
+
+    private fun cast(info: JSONObject?) = info.arr("cast").objects().take(5).mapNotNull { pick(it.str("name")) }.joinToString(", ")
+
+    private fun drawButtons(c: Canvas, x: Float, y: Float) = app.buttons(c, x, y, app.w - app.margin, buttons.map { it.first }, focus) { i ->
+        focus = i
+        onAction("a")
+    }
+
+    override fun draw(c: Canvas) {
+        val info = page.obj("info") ?: item.obj("meta")
+        val full = app.full
+        if (app.picture(c, pick(info.str("backdrop"), info.str("image")), full)) app.rect(c, full, VEIL)
+        app.header(c, if (req.str("kind") == "tv") "Series" else "Film")
+        if (app.narrow) drawUpright(c, info) else drawSideways(c, info)
+    }
+
+    /** The poster at the left, everything else beside it (the Pi's layout). */
+    private fun drawSideways(c: Canvas, info: JSONObject?) {
+        val m = app.margin
+        val posterH = min(390f, app.h - 134)
+        val poster = RectF(m, 110f, m + posterH * 2 / 3, 110 + posterH)
+        if (!app.picture(c, pick(info.str("poster"), info.str("image")), poster)) app.rect(c, poster, SURFACE_2)
+        val x = poster.right + 40
+        val width = app.w - x - m
+        app.text(c, app.fonts.fit(pick(info.str("title"), item.str("title")), 40, width, true), x, 110f, 40, TEXT, bold = true)
+        app.text(c, app.fonts.fit(facts(info), 20, width), x, 166f, 20, MUTED)
+        error?.let { app.text(c, it, x, 220f, 20, YELLOW) }
+        val p = page
+        if (p == null) {
+            // Still loading, or it failed: there is no copy to show yet.
+            if (error == null) app.spinner(c, x + 20, 240f)
+            app.hints(c, listOf(BACK to "Back"))
+            return
+        }
+        val (line, color) = copyText(p)
+        app.text(c, app.fonts.fit(line, 20, width), x, 200f, 20, color)
+        val buttonsTop = min(520f, app.h - 52 - if (app.touch) 24f else 76f)
+        val lines = ((buttonsTop - 20 - 246) / 30).toInt().coerceIn(0, 7)
+        for ((i, t) in app.fonts.wrap(pick(info.str("overview"), info.str("description")), 21, width, lines).withIndex()) {
+            app.text(c, t, x, 246f + i * 30, 21, TEXT)
+        }
+        val bottom = drawButtons(c, x, buttonsTop)
+        val cast = cast(info)
+        if (cast.isNotEmpty() && bottom + 52 <= app.h - if (app.touch) 8f else 50f) {
+            app.text(c, app.fonts.fit("With $cast", 18, width), x, bottom + 28, 18, DIM)
+        }
+        app.hints(c, listOf(OK to "Choose", BACK to "Back"))
+    }
+
+    /** A phone held upright: the poster with the title beside it, the rest below. */
+    private fun drawUpright(c: Canvas, info: JSONObject?) {
+        val m = app.margin
+        val poster = RectF(m, 96f, m + 150, 321f)
+        if (!app.picture(c, pick(info.str("poster"), info.str("image")), poster)) app.rect(c, poster, SURFACE_2)
+        val x = poster.right + 20
+        val beside = app.w - x - m
+        var y = 96f
+        for (t in app.fonts.wrap(pick(info.str("title"), item.str("title")), 28, beside, 3, bold = true)) {
+            app.text(c, t, x, y, 28, TEXT, bold = true)
+            y += 34
+        }
+        y += 6
+        for (t in app.fonts.wrap(facts(info), 18, beside, 4)) {
+            app.text(c, t, x, y, 18, MUTED)
+            y += 24
+        }
+        y = max(y, poster.bottom) + 24
+        val width = app.w - 2 * m
+        error?.let { e ->
+            for (t in app.fonts.wrap(e, 19, width, 3)) {
+                app.text(c, t, m, y, 19, YELLOW)
+                y += 26
+            }
+            y += 8
+        }
+        val p = page
+        if (p == null) {
+            if (error == null) app.spinner(c, m + 20, y + 20)
+            app.hints(c, listOf(BACK to "Back"))
+            return
+        }
+        val (line, color) = copyText(p)
+        for (t in app.fonts.wrap(line, 19, width, 2)) {
+            app.text(c, t, m, y, 19, color)
+            y += 26
+        }
+        y += 12
+        val cast = cast(info)
+        val castLines = if (cast.isEmpty()) emptyList() else app.fonts.wrap("With $cast", 17, width, 2)
+        // The overview takes the room the buttons and the cast leave.
+        val below = 16 + app.buttonRows(buttons.map { it.first }, m, app.w - m) * 64 + 20 + castLines.size * 23 + 24
+        val lines = ((app.h - y - below) / 29).toInt().coerceIn(0, 8)
+        for (t in app.fonts.wrap(pick(info.str("overview"), info.str("description")), 20, width, lines)) {
+            app.text(c, t, m, y, 20, TEXT)
+            y += 29
+        }
+        y = drawButtons(c, m, y + 16) + 20
+        for (t in castLines) {
+            app.text(c, t, m, y, 17, DIM)
+            y += 23
+        }
+        app.hints(c, listOf(OK to "Choose", BACK to "Back"))
+    }
+}
+
+/** A list to pick from. */
+open class ListScreen(app: TvShell) : TvScreen(app) {
+    class Entry(val title: String, val detail: String, val tone: String?, val onPick: () -> Unit)
+
+    open val crumb = ""
+    open val empty = "Nothing here yet."
+    val entries = ArrayList<Entry>()
+    var focus = 0
+    var loading = false
+    var message: String? = null
+    /** The first entry shown: it follows the focus, unless a finger moved the list. */
+    private var first = 0
+    private var follow = true
+    private var shown = 10
+
+    override fun onAction(action: String) {
+        val step = mapOf("up" to -1, "down" to 1, "pageup" to -8, "pagedown" to 8)[action]
+        when {
+            action == "b" -> app.pop()
+            step != null && entries.isNotEmpty() -> {
+                focus = (focus + step).coerceIn(0, entries.size - 1)
+                follow = true
+            }
+            action == "a" && entries.isNotEmpty() -> entries[focus].onPick()
+            else -> otherAction(action)
+        }
+    }
+
+    open fun otherAction(action: String) {}
+
+    override fun dragStep(across: Boolean) = if (across) 0f else 60f
+
+    override fun onDrag(across: Boolean, forward: Boolean) {
+        if (across || entries.isEmpty()) return
+        follow = false
+        first = (first + if (forward) 1 else -1).coerceIn(0, max(0, entries.size - shown))
+        focus = focus.coerceIn(first, min(entries.size - 1, first + shown - 1))
+    }
+
+    override fun draw(c: Canvas) {
+        app.header(c, crumb)
+        drawList(c, app.margin, 100f, app.w - 2 * app.margin, app.h - 20)
+        app.hints(c, listOf(OK to "Choose", BACK to "Back"))
+    }
+
+    /** The entries from `top`, as many as fit before `bottom`. */
+    fun drawList(c: Canvas, x: Float, top: Float, width: Float, bottom: Float) {
+        val rows = max(1, ((bottom - top) / 60).toInt())
+        shown = rows
+        var y = top
+        if (loading) app.spinner(c, x + 20, y + 30)
+        message?.let { m ->
+            for ((i, t) in app.fonts.wrap(m, 20, width - 50, 3).withIndex()) app.text(c, t, x + (if (loading) 50 else 0), y + 18 + i * 28, 20, MUTED)
+            y += 100
+        }
+        if (entries.isEmpty()) {
+            if (!loading && message == null) {
+                for ((i, t) in app.fonts.wrap(empty, 20, width, 4).withIndex()) app.text(c, t, x, y + 18 + i * 28, 20, MUTED)
+            }
+            return
+        }
+        first = if (follow) max(0, min(focus - rows / 2, entries.size - rows)) else first.coerceIn(0, max(0, entries.size - rows))
+        for (i in first until min(entries.size, first + rows)) {
+            val e = entries[i]
+            val rect = RectF(x, y, x + width, y + 54)
+            val on = i == focus && !app.touch
+            app.rect(c, rect, if (on) TEXT else SURFACE)
+            app.text(c, app.fonts.fit(e.title, 21, width - 40, true), x + 20, y + 6, 21, if (on) BLACK else TEXT, bold = true)
+            if (e.detail.isNotEmpty()) {
+                val color = if (on) ON_FOCUS_DETAIL else when (e.tone) {
+                    "ok" -> GREEN
+                    "warn" -> YELLOW
+                    else -> MUTED
+                }
+                app.text(c, app.fonts.fit(e.detail, 16, width - 40), x + 20, y + 32, 16, color)
+            }
+            app.target(rect) {
+                focus = i
+                onAction("a")
+            }
+            y += 60
+        }
+    }
+}
+
+class CopiesScreen(app: TvShell, page: JSONObject) : ListScreen(app) {
+    override val crumb = "Copies on the swarm"
+
+    init {
+        val title = pick(page.obj("info").str("title"), page.str("title")) ?: ""
+        for (t in page.arr("torrents").objects()) {
+            val plays = TvDevice.plays(t.obj("quality"))
+            val detail = copyLine(t) + if (plays) "" else app.mayNotPlay
+            entries.add(Entry(t.str("title") ?: "", detail, if (plays) "ok" else "warn") {
+                val r = JSONObject().put("source", t.opt("link")).put("infoHash", t.opt("infoHash"))
+                episodeOf(t)?.let { r.put("pick", it) }
+                app.push(PlayerScreen(app, r, title, copyLine(t)))
+            })
+        }
+    }
+}
+
+class EpisodesScreen(app: TvShell, private val req: JSONObject, private val page: JSONObject) : ListScreen(app) {
+    override val crumb = "Episodes"
+    private val seasons = page.obj("info").arr("seasons").objects().filter { it.int("number") != null }
+    private var season = max(0, seasons.size - 1)
+    private val watched = page.obj("progress").obj("episodes") ?: JSONObject()
+
+    init {
+        build()
+    }
+
+    private fun build() {
+        entries.clear()
+        val s = seasons.getOrNull(season) ?: return
+        val number = s.getInt("number")
+        for (e in 1..(s.int("episodeCount") ?: 0)) {
+            val state = watched.opt("$number:$e") ?: watched.opt("s${number}e$e")
+            val seen = state == true || (state is JSONObject && state.yes("watched"))
+            entries.add(Entry("Episode $e", if (seen) "Watched" else "", if (seen) "ok" else null) { find(number, e) })
+        }
+        focus = min(focus, max(0, entries.size - 1))
+    }
+
+    private fun find(season: Int, episode: Int) {
+        loading = true
+        message = "Finding season $season, episode $episode on the swarm…"
+        call("titleEpisode", listOf(req, season, episode), { found(it, season, episode) }, { missing(it) })
+    }
+
+    private fun found(value: Any?, season: Int, episode: Int) {
+        loading = false
+        message = null
+        val v = value as? JSONObject
+        if (v == null || v.str("source").isNullOrEmpty()) return missing(null)
+        val r = JSONObject().put("source", v.opt("source")).put("infoHash", v.opt("infoHash")).put("fileIndex", v.opt("fileIndex")).put("pick", v.opt("pick"))
+        val title = pick(page.obj("info").str("title"), req.str("title")) ?: ""
+        app.push(PlayerScreen(app, r, title, "S$season E$episode · ${v.str("title") ?: ""}"))
+    }
+
+    private fun missing(error: TvEngine.Failure?) {
+        loading = false
+        message = error?.message ?: "No copy of that episode on the swarm right now."
+        app.redraw()
+    }
+
+    override fun otherAction(action: String) {
+        if ((action == "left" || action == "right") && seasons.isNotEmpty()) {
+            season = (season + if (action == "right") 1 else -1).coerceIn(0, seasons.size - 1)
+            focus = 0
+            message = null
+            build()
+        }
+    }
+
+    // A drag across turns to the next or the previous season.
+    override fun dragStep(across: Boolean) = if (across) 160f else super.dragStep(false)
+
+    override fun onDrag(across: Boolean, forward: Boolean) {
+        if (across) otherAction(if (forward) "right" else "left") else super.onDrag(false, forward)
+    }
+
+    override fun draw(c: Canvas) {
+        val m = app.margin
+        app.header(c, "Episodes")
+        seasons.getOrNull(season)?.let { s ->
+            val name = s.str("name") ?: ""
+            var label = "Season ${s.getInt("number")}"
+            if (name.isNotEmpty() && !name.startsWith("Season")) label += "  ·  $name"
+            val before = if (season > 0) "◀  " else "    "
+            val after = if (season < seasons.size - 1) "  ▶" else ""
+            app.text(c, app.fonts.fit(before + label + after, 24, app.w - 2 * m, true), m, 100f, 24, TEXT, bold = true)
+            app.target(RectF(m, 92f, app.w / 2f, 140f)) { onAction("left") }
+            app.target(RectF(app.w / 2f, 92f, app.w - m, 140f)) { onAction("right") }
+        }
+        drawList(c, m, 150f, app.w - 2 * m, app.h - 70)
+        app.hints(c, listOf("◀▶" to "Season", OK to "Play", BACK to "Back"))
+    }
+}
+
+class LibraryScreen(app: TvShell) : ListScreen(app) {
+    override val crumb = "Continue watching"
+    override val empty = "Nothing watched yet. What you play shows up here, to pick up where you left off."
+
+    override fun enter() {
+        loading = true
+        call("libraryItems", emptyList(), ::got)
+    }
+
+    override fun resume() = enter()
+
+    private fun got(value: Any?) {
+        loading = false
+        entries.clear()
+        val items = (value as? org.json.JSONArray).objects().sortedByDescending { it.num("updatedAtSecs") ?: 0.0 }
+        for (item in items) {
+            val duration = item.num("durationSecs")?.takeIf { it > 0 }
+            val done = item.yes("completed") || (duration != null && (item.num("positionSecs") ?: 0.0) >= duration - 60)
+            val detail = when {
+                duration == null -> ""
+                done -> "Watched"
+                else -> "${fmtTime(item.num("positionSecs"))} of ${fmtTime(duration)}"
+            }
+            val title = pick(item.str("title"), item.str("torrentName")) ?: ""
+            entries.add(Entry(title, detail, if (done) "ok" else null) {
+                val r = JSONObject().put("source", item.opt("source")).put("infoHash", item.opt("infoHash")).put("fileIndex", item.opt("fileIndex"))
+                app.push(PlayerScreen(app, r, title, item.str("torrentName") ?: ""))
+            })
+        }
+        focus = min(focus, max(0, entries.size - 1))
+        app.redraw()
+    }
+}
+
+/**
+ * Type a title (with the on-screen keys and a remote, a keyboard, or on a phone its own keyboard);
+ * results play directly.
+ */
+class SearchScreen(app: TvShell) : TvScreen(app) {
+    private var query = ""
+    private var zone = "keys"
+    private var kx = 0
+    private var ky = 0
+    private var results: List<JSONObject> = emptyList()
+    private var focus = 0
+    private var searchId: Any? = null
+    private var status = "Type what you want to watch."
+    private var searching = false
+    /** The first result shown: it follows the focus, unless a finger moved the list. */
+    private var first = 0
+    private var follow = true
+    private var shown = 8
+
+    override val textInput get() = true
+    override val typedText get() = query
+
+    override fun enter() = app.showKeyboard(query)
+
+    override fun cover() = app.hideKeyboard()
+
+    override fun leave() {
+        if (searching) app.call("cancelSearch", emptyList())
+        app.hideKeyboard()
+    }
+
+    private fun run() {
+        if (query.isBlank()) return
+        // The results need the room the phone's keyboard takes.
+        if (app.touch) app.hideKeyboard()
+        results = emptyList()
+        focus = 0
+        follow = true
+        searching = true
+        status = "Searching…"
+        call("searchTorrents", listOf(query.trim()), { searchId = it }, { e ->
+            searching = false
+            status = e.message ?: "The search failed."
+            app.redraw()
+        })
+    }
+
+    override fun onEvent(name: String, payload: Any?) {
+        val p = payload as? JSONObject ?: return
+        if (name != "search-progress" || p.opt("searchId") != searchId) return
+        val progress = p.obj("progress")
+        results = progress.obj("response").arr("results").objects()
+        if (progress.yes("done")) {
+            searching = false
+            val failure = progress.str("error")
+            status = when {
+                !failure.isNullOrEmpty() && results.isEmpty() -> failure
+                results.isNotEmpty() -> "${results.size} results"
+                else -> "Nothing found."
+            }
+            if (results.isNotEmpty() && zone == "keys") zone = "results"
+        } else {
+            status = "Searching… ${progress.int("completed") ?: 0} of ${progress.int("total") ?: 0} sources"
+        }
+        focus = min(focus, max(0, results.size - 1))
+        app.redraw()
+    }
+
+    private fun keys(): List<List<String>> = KEYBOARD.map { row -> row.map { it.toString() } } + listOf(listOf("space", "delete", "search"))
+
+    override fun onText(char: Char) {
+        when {
+            // The phone keyboard's Search key always searches; Enter on a keyboard plays a focused result.
+            char == '\n' -> if (zone == "results" && !app.touch) onAction("a") else run()
+            char == '\b' -> query = query.dropLast(1)
+            !char.isISOControl() && query.length < 80 -> query += char
+        }
+    }
+
+    override fun onTyped(text: String) {
+        query = text.replace('\n', ' ').take(80)
+    }
+
+    override fun onAction(action: String) {
+        val rows = keys()
+        when {
+            action == "b" -> app.pop()
+            action == "y" -> query = query.dropLast(1)
+            action == "start" -> run()
+            zone == "keys" -> {
+                when (action) {
+                    "up" -> ky = max(0, ky - 1)
+                    "down" -> ky = min(rows.size - 1, ky + 1)
+                    "left" -> kx = max(0, kx - 1)
+                    "right" -> if (kx >= rows[ky].size - 1 && results.isNotEmpty()) zone = "results" else kx = min(rows[ky].size - 1, kx + 1)
+                    "a" -> when (val key = rows[ky][min(kx, rows[ky].size - 1)]) {
+                        "space" -> query += " "
+                        "delete" -> query = query.dropLast(1)
+                        "search" -> run()
+                        else -> query += key
+                    }
+                }
+                kx = min(kx, rows[ky].size - 1)
+            }
+            else -> {
+                val step = mapOf("up" to -1, "down" to 1, "pageup" to -6, "pagedown" to 6)[action]
+                when {
+                    action == "left" -> zone = "keys"
+                    step != null -> {
+                        focus = (focus + step).coerceIn(0, max(0, results.size - 1))
+                        follow = true
+                    }
+                    action == "a" && results.isNotEmpty() -> play(results[focus])
+                }
+            }
+        }
+    }
+
+    private fun play(r: JSONObject) {
+        val req = JSONObject().put("source", r.opt("link")).put("infoHash", r.opt("infoHash"))
+        app.push(PlayerScreen(app, req, r.str("title") ?: "", copyLine(r)))
+    }
+
+    override fun dragStep(across: Boolean) = if (across || results.isEmpty()) 0f else 62f
+
+    override fun onDrag(across: Boolean, forward: Boolean) {
+        if (across || results.isEmpty()) return
+        follow = false
+        first = (first + if (forward) 1 else -1).coerceIn(0, max(0, results.size - shown))
+        focus = focus.coerceIn(first, min(results.size - 1, first + shown - 1))
+    }
+
+    /** The caret, which blinks twice a second. */
+    private fun caret(): String {
+        val now = SystemClock.uptimeMillis()
+        app.animate(500 - now % 500)
+        return if (now / 500 % 2 == 0L) "|" else ""
+    }
+
+    override fun draw(c: Canvas) {
+        app.header(c, "Search")
+        if (app.touch) drawForTouch(c) else drawWithKeys(c)
+        app.hints(c, listOf(OK to "Choose", BACK to "Back"))
+    }
+
+    /** The Pi's screen: the box and the on-screen keys at the left, results beside them (or below, on a narrow frame). */
+    private fun drawWithKeys(c: Canvas) {
+        val m = app.margin
+        app.rect(c, RectF(m, 96f, m + 430, 152f), SURFACE_2)
+        app.text(c, app.fonts.fit(query, 26, 380f) + caret(), m + 18, 108f, 26, TEXT)
+        val rows = keys()
+        for ((y, row) in rows.withIndex()) {
+            var x = m
+            for ((i, key) in row.withIndex()) {
+                val wide = key.length > 1
+                val kw = if (wide) 136f else 40f
+                val rect = RectF(x, 176f + y * 54, x + kw, 222f + y * 54)
+                val on = zone == "keys" && y == ky && i == kx
+                app.rect(c, rect, if (on) TEXT else SURFACE_2)
+                val size = if (wide) 20 else 22
+                val ascent = app.fonts.paint(size, true).let { it.descent() - it.ascent() }
+                app.text(c, key, rect.centerX(), rect.centerY() - ascent / 2, size, if (on) BLACK else TEXT, bold = true, center = true)
+                app.target(rect) {
+                    zone = "keys"
+                    ky = y
+                    kx = i
+                    onAction("a")
+                }
+                x += kw + 7
+            }
+        }
+        val narrow = app.narrow
+        if (!narrow) app.text(c, "A keyboard works too: type, then Enter.", m, 470f, 17, DIM)
+        val rx = if (narrow) m else m + 470
+        val statusTop = if (narrow) 470f else 108f
+        if (searching) app.spinner(c, rx + 18, statusTop + 12)
+        app.text(c, app.fonts.fit(status, 20, app.w - rx - m - 46), rx + (if (searching) 46 else 0), statusTop, 20, MUTED)
+        drawResults(c, rx, if (narrow) 512f else 150f)
+    }
+
+    /** A phone: the box across the top (a tap opens the phone's keyboard), the results under it. */
+    private fun drawForTouch(c: Canvas) {
+        val m = app.margin
+        val box = RectF(m, 92f, app.w - m, 148f)
+        app.rect(c, box, SURFACE_2)
+        val typedWidth = app.text(c, app.fonts.fit(query, 24, box.width() - 40) + caret(), m + 18, 106f, 24, TEXT)
+        if (query.isEmpty()) app.text(c, "Films, series, anything", m + 18 + max(typedWidth, 10f), 106f, 24, DIM)
+        app.target(box) { app.showKeyboard(query) }
+        if (searching) app.spinner(c, m + 18, 174f)
+        app.text(c, app.fonts.fit(status, 20, app.w - 2 * m - 46), m + (if (searching) 46 else 0), 162f, 20, MUTED)
+        drawResults(c, m, 200f)
+    }
+
+    private fun drawResults(c: Canvas, rx: Float, top: Float) {
+        val rows = max(1, ((app.h - top - if (app.touch) 12f else 74f) / 62).toInt())
+        shown = rows
+        first = if (follow) max(0, min(focus - rows / 2, results.size - rows)) else first.coerceIn(0, max(0, results.size - rows))
+        var y = top
+        for (i in first until min(results.size, first + rows)) {
+            val r = results[i]
+            val on = zone == "results" && i == focus && !app.touch
+            val rect = RectF(rx, y, app.w - app.margin, y + 56)
+            app.rect(c, rect, if (on) TEXT else SURFACE)
+            val title = (if (r.yes("bestPick")) "★ " else "") + (r.str("title") ?: "")
+            app.text(c, app.fonts.fit(title, 19, rect.width() - 30, true), rx + 14, y + 6, 19, if (on) BLACK else TEXT, bold = true)
+            val plays = TvDevice.plays(r.obj("quality"))
+            val detail = copyLine(r) + if (plays) "" else app.mayNotPlay
+            app.text(c, app.fonts.fit(detail, 16, rect.width() - 30), rx + 14, y + 32, 16, if (on) ON_FOCUS_DETAIL else if (plays) GREEN else YELLOW)
+            app.target(rect) {
+                zone = "results"
+                focus = i
+                onAction("a")
+            }
+            y += 62
+        }
+    }
+
+    companion object {
+        private val KEYBOARD = listOf("abcdefghi", "jklmnopqr", "stuvwxyz0", "123456789")
+    }
+}
+
+class SettingsScreen(app: TvShell) : ListScreen(app) {
+    override val crumb = "Settings"
+    /** Whether the entries were last written for touch ("Tap to change") or for keys. */
+    private var builtForTouch: Boolean? = null
+
+    override fun enter() = build()
+
+    private fun build() {
+        builtForTouch = app.touch
+        val s = app.settings
+        val limit = s.obj("bandwidth").int("downloadLimitKib") ?: 0
+        val cache = s.obj("storage").int("cacheLimitGb")
+        val mb = limit / 1024.0
+        val speed = if (limit == 0) "no limit" else (if (mb == floor(mb)) "${mb.toInt()}" else "$mb") + " MB/s"
+        val change = if (app.touch) "Tap to change." else "◀ ▶ to change."
+        val processor = if (app.isTv) "the TV box's processor" else "the processor"
+        entries.clear()
+        entries.add(Entry("Download speed: $speed", "$change A limit leaves $processor more time for the video.", null) { cycle("speed", 1) })
+        entries.add(Entry("Space for videos: ${if (cache == null) "no limit" else "$cache GB"}", "$change Older videos are deleted to stay under it.", null) { cycle("cache", 1) })
+        entries.add(Entry("Subtitles: ${if (s.obj("playback").yes("subtitlesByDefault")) "on" else "off"}", "Whether a film starts with subtitles shown. The player's subtitle button turns them on and off.", null) { cycle("subs", 1) })
+        entries.add(Entry("Check for updates", "Torflix ${BuildConfig.VERSION_NAME} for Android · github.com/gary23w/torflix", null) { app.checkForUpdates() })
+        app.redraw()
+    }
+
+    override fun otherAction(action: String) {
+        if (action == "left" || action == "right") cycle(listOf("speed", "cache", "subs", null)[focus], if (action == "right") 1 else -1)
+    }
+
+    private fun cycle(which: String?, step: Int) {
+        val s = app.settings
+        val patch = when (which) {
+            "speed" -> {
+                val now = s.obj("bandwidth").int("downloadLimitKib") ?: 0
+                val i = SPEEDS.indexOf(now).takeIf { it >= 0 } ?: 2
+                JSONObject().put("bandwidth", JSONObject().put("downloadLimitKib", SPEEDS[Math.floorMod(i + step, SPEEDS.size)]))
+            }
+            "cache" -> {
+                val now = s.obj("storage").int("cacheLimitGb")
+                val i = CACHES.indexOf(now).takeIf { it >= 0 } ?: 1
+                JSONObject().put("storage", JSONObject().put("cacheLimitGb", CACHES[Math.floorMod(i + step, CACHES.size)] ?: JSONObject.NULL))
+            }
+            "subs" -> JSONObject().put("playback", JSONObject().put("subtitlesByDefault", !s.obj("playback").yes("subtitlesByDefault")))
+            else -> return
+        }
+        call("updateSettings", listOf(patch), { app.gotSettingsUpdate(it as? JSONObject) }, { e ->
+            message = e.message
+            app.redraw()
+        })
+    }
+
+    override fun onEvent(name: String, payload: Any?) {
+        if (name == "settings-changed") build()
+    }
+
+    override fun draw(c: Canvas) {
+        if (builtForTouch != app.touch) build()
+        val m = app.margin
+        val width = app.w - 2 * m
+        app.header(c, crumb)
+        var y = 110f
+        for ((i, e) in entries.withIndex()) {
+            val on = i == focus && !app.touch
+            // On a TV one line each, as on the Pi; held upright, they wrap.
+            val titles = if (app.narrow) app.fonts.wrap(e.title, 23, width - 44, 2, bold = true) else listOf(e.title)
+            val details = if (app.narrow) app.fonts.wrap(e.detail, 17, width - 44, 3) else listOf(app.fonts.fit(e.detail, 17, width - 44))
+            val rect = RectF(m, y, app.w - m, y + 24 + titles.size * 30 + details.size * 22)
+            app.rect(c, rect, if (on) TEXT else SURFACE)
+            var ty = y + 10
+            for (t in titles) {
+                app.text(c, t, m + 22, ty, 23, if (on) BLACK else TEXT, bold = true)
+                ty += 30
+            }
+            ty += 4
+            for (t in details) {
+                app.text(c, t, m + 22, ty, 17, if (on) ON_FOCUS_DETAIL else MUTED)
+                ty += 22
+            }
+            app.target(rect) {
+                focus = i
+                onAction("a")
+            }
+            y = rect.bottom + 12
+        }
+        message?.let { app.text(c, it, m, y + 10, 20, YELLOW) }
+        app.hints(c, listOf("◀▶" to "Change", BACK to "Back"))
+    }
+
+    companion object {
+        private val SPEEDS = listOf(0, 1024, 2048, 4096, 8192)
+        private val CACHES = listOf(2, 4, 8, 16, 32, null)
+    }
+}
+
+class QuitScreen(app: TvShell) : TvScreen(app) {
+    override fun onAction(action: String) {
+        when (action) {
+            "a" -> app.quit()
+            "b" -> app.pop()
+        }
+    }
+
+    override fun draw(c: Canvas) {
+        val full = app.full
+        val cx = app.w / 2
+        val cy = app.h / 2
+        app.rect(c, full, VEIL)
+        app.text(c, "Quit Torflix?", cx, cy - 60, 36, TEXT, bold = true, center = true)
+        if (!app.touch) {
+            app.text(c, "$OK to quit, $BACK to stay.", cx, cy, 22, MUTED, center = true)
+            app.target(full) { onAction("a") }
+            return
+        }
+        // A tap beside the buttons stays.
+        app.target(full) { onAction("b") }
+        val left = cx - (app.buttonWidth("Quit") + 16 + app.buttonWidth("Stay")) / 2
+        app.buttons(c, left, cy - 4, app.w, listOf("Quit", "Stay"), -1) { i -> onAction(if (i == 0) "a" else "b") }
+    }
+}
+
+/**
+ * Starts the stream and plays it in the device's player (PlayerActivity), which opens at once
+ * and takes the video when the stream is ready; this screen is what shows under it, and the error
+ * if it could not play. Back on the player, or the video's end, brings the viewer back here, and
+ * the stream stops.
+ */
+class PlayerScreen(app: TvShell, req: JSONObject, private val title: String, private val detail: String) : TvScreen(app) {
+    private val req = withoutNulls(req)
+    private val playId = ++lastPlayId
+    private var info: JSONObject? = null
+    private var error: String? = null
+    private var stopped = false
+
+    override fun enter() {
+        app.preparePlayer(playId, title)
+        // Not through `call`: a stream that starts after the viewer left is stopped at once.
+        app.call("startStream", listOf(req), { value ->
+            val v = value as? JSONObject
+            when {
+                closed -> v?.int("streamId")?.let { app.call("stopStream", listOf(it)) }
+                v == null -> failed("This video would not start.")
+                else -> gotStream(v)
+            }
+        }, { e -> if (!closed) failed(e.message ?: "This video would not start.") })
+    }
+
+    private fun failed(message: String) {
+        error = message
+        app.cancelPlayer(playId)
+        app.redraw()
+    }
+
+    private fun gotStream(v: JSONObject) {
+        info = v
+        val kind = v.str("kind")
+        if (kind != null && kind != "video") return failed("${v.str("fileName")} is not a video Torflix can play.")
+        val start = v.num("resumePositionSecs") ?: 0.0
+        val spec = JSONObject()
+            .put("playId", playId)
+            .put("streamId", v.int("streamId") ?: -1)
+            .put("url", v.str("url"))
+            .put("title", v.str("fileName") ?: title)
+            .put("resumePositionSecs", if (start > 5) start else 0.0)
+            .put("subtitlesByDefault", app.settings.obj("playback").yes("subtitlesByDefault"))
+            .put("defaultSpeed", app.settings.obj("playback").num("defaultSpeed") ?: 1.0)
+            .put("audioLanguage", app.settings.obj("search").str("audioLanguage"))
+            .put("subtitles", subtitles(v))
+        app.playVideo(spec)
+        app.redraw()
+    }
+
+    /** The video's own subtitle files (the ones that match it first), the first shown if Settings say so. */
+    private fun subtitles(v: JSONObject): org.json.JSONArray {
+        val show = app.settings.obj("playback").yes("subtitlesByDefault")
+        val out = org.json.JSONArray()
+        for ((i, f) in v.arr("subtitles").objects().filter { !it.str("url").isNullOrEmpty() }.take(MAX_SUBTITLES).withIndex()) {
+            val s = JSONObject().put("url", f.str("url")).put("label", f.str("label") ?: "Subtitles ${i + 1}").put("selected", show && i == 0)
+            f.str("language")?.let { s.put("language", it) }
+            out.put(s)
+        }
+        return out
+    }
+
+    /** What the device's player reports about this video. */
+    fun onPlayer(p: JSONObject) {
+        val mine = p.int("playId") == playId || (info != null && p.int("streamId") == info.int("streamId"))
+        if (!mine || closed) return
+        when (p.str("type")) {
+            "error" -> failed(p.str("message") ?: "The ${app.device} could not play this file.")
+            "nodata" -> failed("${p.str("message") ?: "Nothing arrived."} No peer is sending this copy right now: try another one.")
+            // Back on the player, or the end of the video.
+            "closed" -> if (error == null) app.pop()
+        }
+    }
+
+    override fun onAction(action: String) {
+        if (action == "a" || action == "b") app.pop()
+    }
+
+    override fun leave() {
+        app.cancelPlayer(playId)
+        val id = info.int("streamId") ?: return
+        if (stopped) return
+        stopped = true
+        app.call("stopStream", listOf(id))
+        app.closePlayer(id)
+    }
+
+    override fun draw(c: Canvas) {
+        val m = app.margin
+        val width = app.w - 2 * m
+        app.header(c, "Playing")
+        app.text(c, app.fonts.fit(title, 40, width, true), m, 150f, 40, TEXT, bold = true)
+        app.text(c, app.fonts.fit(detail, 20, width), m, 206f, 20, MUTED)
+        val problem = error
+        if (problem != null) {
+            val lines = app.fonts.wrap(problem, 22, width, 4)
+            for ((i, t) in lines.withIndex()) app.text(c, t, m, 280f + i * 32, 22, YELLOW)
+            app.text(c, if (app.touch) "Tap to go back." else "Press $OK or $BACK to go back.", m, max(420f, 300f + lines.size * 32), 20, MUTED)
+            app.target(app.full) { onAction("b") }
+            return
+        }
+        app.spinner(c, m + 20, 300f)
+        val line = info?.let { "Getting ${it.str("fileName") ?: "the video"} ready" } ?: "Connecting to peers…"
+        app.text(c, app.fonts.fit(line, 22, width - 60), m + 56, 286f, 22, TEXT)
+    }
+
+    companion object {
+        /** As the web player hands the device's player at most. */
+        private const val MAX_SUBTITLES = 4
+        private var lastPlayId = 0
+    }
+}
