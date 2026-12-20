@@ -80,12 +80,16 @@ const rank = (list) => [...list].sort((a, b) => (pickable(b) ? 1 : 0) - (pickabl
  */
 export function episodeChoice(torrents, season, episode) {
   const own = rank(torrents.filter((t) => t.season === season && t.episode === episode && t.link));
-  if (own.length > 0) return { torrent: own[0], pick: null, via: 'episode' };
   const pack = rank(torrents.filter((t) => t.season === season && t.episode === null && t.link));
-  if (pack.length > 0) return { torrent: pack[0], pick: { season, episode }, via: 'pack' };
   const all = rank(torrents.filter((t) => t.season === null && t.episode === null && t.link));
-  if (all.length > 0) return { torrent: all[0], pick: { season, episode }, via: 'completePack' };
-  return null;
+  // Keep the preference for a single episode among usable releases. A dead
+  // individual listing should not hide an available pack.
+  const options = [
+    { torrent: own[0], pick: null, via: 'episode' },
+    { torrent: pack[0], pick: { season, episode }, via: 'pack' },
+    { torrent: all[0], pick: { season, episode }, via: 'completePack' },
+  ].filter((choice) => choice.torrent);
+  return options.find(({ torrent }) => pickable(torrent)) ?? options[0] ?? null;
 }
 
 /** Torrents of several lists, each once (one torrent listed by several indexers is one), best seeded first. */

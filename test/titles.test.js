@@ -241,3 +241,13 @@ test('an answer every index gave is trusted: nothing there is "no copy", asked o
   assert.equal(await titles.episode(SHOW, 8, 4), null);
   assert.equal(calls.length, 1);
 });
+
+test('a usable season wins over a dead or incompatible single episode', () => {
+  const pack = { season: 2, episode: null, link: 'pack', quality: { kind: 'video' }, seeders: 12 };
+  const single = { ...pack, episode: 4, link: 'single', seeders: 0 };
+  assert.deepEqual(episodeChoice([single, pack], 2, 4), { torrent: pack, pick: { season: 2, episode: 4 }, via: 'pack' });
+  single.seeders = 30;
+  single.quality = { kind: 'video', playable: 'needsFullPlayer' };
+  assert.equal(episodeChoice([single, pack], 2, 4).torrent, pack);
+  assert.equal(episodeChoice([single], 2, 4).torrent, single);
+});
