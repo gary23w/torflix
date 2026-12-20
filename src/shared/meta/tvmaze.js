@@ -112,12 +112,14 @@ export function pickShow(results, want) {
   return candidates.sort((a, b) => (num(b.weight) ?? 0) - (num(a.weight) ?? 0))[0] ?? null;
 }
 
-function pickImage(images, type, maxWidth) {
-  const list = (Array.isArray(images) ? images : []).filter((i) => i?.type === type && i.resolutions?.original?.url);
-  if (list.length === 0) return null;
-  list.sort((a, b) => Number(Boolean(b.main)) - Number(Boolean(a.main)));
-  const fits = list.find((i) => (i.resolutions.original.width ?? 0) <= maxWidth) ?? list[0];
-  return str(fits.resolutions.original.url, 500);
+/** The highest-resolution landscape background TVmaze lists, up to 8K. */
+function pickBackdrop(images) {
+  const list = (Array.isArray(images) ? images : []).filter((i) => {
+    const original = i?.resolutions?.original;
+    return i?.type === 'background' && original?.url && original.width <= 7680 && original.width > original.height;
+  });
+  list.sort((a, b) => b.resolutions.original.width - a.resolutions.original.width || Number(Boolean(b.main)) - Number(Boolean(a.main)));
+  return list[0]?.resolutions.original;
 }
 
 /** A show from `/shows/:id` with seasons, cast and images embedded, as title information. */
@@ -125,6 +127,7 @@ export function showInfo(raw) {
   const t = normalizeTvmaze(raw);
   if (!t) return null;
   const e = raw._embedded ?? {};
+  const backdrop = pickBackdrop(e.images);
   const seasons = (Array.isArray(e.seasons) ? e.seasons : [])
     .filter((s) => Number.isInteger(s?.number) && s.number > 0)
     .map((s) => ({
@@ -137,7 +140,8 @@ export function showInfo(raw) {
     }));
   return {
     ...t,
-    backdrop: pickImage(e.images, 'background', 2000),
+    backdrop: str(backdrop?.url, 500),
+    backdropWidth: num(backdrop?.width),
     premiered: str(raw.premiered, 10),
     ended: str(raw.ended, 10),
     ids: { tvmaze: raw.id, imdb: t.imdbId, wikidata: null },

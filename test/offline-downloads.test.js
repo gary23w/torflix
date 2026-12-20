@@ -464,7 +464,8 @@ test('recovery honours free space, playback pressure and the active torrent limi
   assert.ok(downloads.offlineItems().every((row) => row.progress.waitReason === 'storage'));
   assert.deepEqual(started, []);
   space = true;
-  playing = { entry: { infoHash: 'f'.repeat(40) }, file: { length: 100, downloaded: 0 },
+  // The first download belongs to the same pack, but it is a different episode.
+  playing = { entry: { infoHash: items[0].infoHash }, fileIndex: 1, file: { length: 100, downloaded: 0 },
     startedAt: Date.now(), firstFrameMs: null };
   t.mock.timers.tick(1000);
   assert.ok(downloads.offlineItems().every((row) => row.progress.waitReason === 'playback'));

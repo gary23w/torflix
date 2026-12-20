@@ -176,7 +176,7 @@ export class Downloads {
       else if (storageHold) decision = { download: false, state: 'queued', waitReason: storageWait };
       else if (!explicit) decision = { download: false, state: 'queued' };
       else if (backingOff) decision = { download: false, state: 'failed', error: failure.error };
-      else if (pressure === 'starving' && (!watchingKey || key !== watchingKey)) decision = { download: false, state: 'queued', waitReason: 'playback' };
+      else if (pressure === 'starving' && !isWatching) decision = { download: false, state: 'queued', waitReason: 'playback' };
       else if (maxActive !== null && !activeTorrents.has(key) && activeTorrents.size >= maxActive) decision = { download: false, state: 'queued', waitReason: 'limit' };
       else {
         activeTorrents.add(key);

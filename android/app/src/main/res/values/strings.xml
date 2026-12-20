@@ -85,4 +85,11 @@
     <string name="update_open_settings">Open settings</string>
     <string name="update_current">You have the latest stable Torflix release.</string>
     <string name="update_check_failed">Could not check for a compatible GitHub update. Try again later.</string>
+    <string name="player_missing_audio">This copy has no audio track.</string>
+    <string name="player_unsupported_audio">This device cannot play the available audio tracks.</string>
+    <string name="player_loading_tracks">Checking audio tracks…</string>
+    <string name="player_switch_copy">Switch copy</string>
+    <string name="player_stream_copy">Stream another copy</string>
+    <string name="player_undo_copy">Undo switch</string>
+    <string name="player_no_sound">No sound?</string>
 </resources>

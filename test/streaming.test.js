@@ -407,3 +407,20 @@ test('an open-ended reader at its first missing piece holds competing downloads 
   assert.equal((await internal.arrayBuffer()).byteLength, 3);
   assert.equal(streams.stats(1).positionBytes, 1);
 });
+
+test('a replacement must contain the right episode before the current stream closes', async () => {
+  const { streams, resolve } = fakeStreams({ path: 'Fixture.S01E09.mkv' });
+  const playing = streams.start({ source: 'magnet:?a', infoHash: 'a' });
+  resolve('a');
+  const before = await playing;
+  for (const options of [{ pick: { season: 1, episode: 3 } }, { expectedEpisode: { season: 1, episode: 3 } }]) {
+    const opening = streams.start({ source: 'magnet:?b', infoHash: 'b', replacing: true, ...options });
+    assert.equal(streams.active().id, before.streamId);
+    resolve('b');
+    await assert.rejects(opening, (err) => err.kind === 'noEpisode');
+    assert.equal(streams.active().id, before.streamId);
+  }
+  const next = streams.start({ source: 'magnet:?c', infoHash: 'c', replacing: true, pick: { season: 1, episode: 9 }, positionSecs: 840 });
+  resolve('c');
+  assert.equal((await next).resumePositionSecs, 840);
+});
