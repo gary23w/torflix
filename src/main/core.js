@@ -51,17 +51,15 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   // switched on once, with a notice where it was off (settings.js). The TV and the Pi, which
   // have no WebRTC to share with a tab over, keep what they had.
   const onComputer = platform !== 'android-tv' && platform !== 'raspberry-pi';
-  const onTv = platform === 'android-tv';
   // Settings are saved only once changed: a library, a queue or Browse rows show Torflix ran here.
   const usedBefore = ['library.json', 'queue.json', 'browse-cache.json'].some((name) => fs.existsSync(path.join(dataDir, name)));
   // A store edition fixes some settings (STORE_LOCKS in settings.js). Its bridge, which fetches
-  // what strangers chose, stays an ordinary setting that starts off. Everywhere else that can
-  // be a bridge (a computer, a TV) it is switched on once, with a notice.
+  // what strangers chose, stays an ordinary setting that starts off. On a computer outside a
+  // store it is switched on once, with a notice. Android and the Pi are not bridges.
   const settings = new SettingsStore(dataDir, defaultDownloadDir, {
     shareAfterWatching: onComputer,
     usedBefore,
-    bridge: (onComputer || onTv) && !storeEdition,
-    smallBridge: onTv,
+    bridge: onComputer && !storeEdition,
     locks: storeEdition ? STORE_LOCKS : {},
   });
   const downloadDir = settings.activeDownloadDir;
@@ -122,12 +120,13 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   share.on('status', () => share.status().then((status) => send('share-status', status)));
 
   // The bridge (bridge.js): fetches for members watching in a browser tab, while switched on.
-  // On a TV the engine has no WebRTC, but the app's WebView does: it joins the bridge swarm and
-  // brings asks here (android/tv-bridge.js), and the tab's connection reaches the engine
-  // through a pipe (pipes.js). On a computer, tabs can also come in over QUIC (quic.js).
+  // Only a computer is one: its engine has WebRTC, and tabs can also come in over QUIC
+  // (quic.js), through a pipe (pipes.js). Android's native shell has no WebView to lend it
+  // WebRTC, and the Pi has none either; there the bridge is never started, so a TV that was one
+  // before neither waits for asks nor adds back what it fetched for others.
   const serviceOf = () => settings.settings.community.service;
-  const pipes = onComputer || onTv ? new Pipes({ portOf: () => engine.client?.torrentPort ?? 0 }) : null;
-  const bridge = new Bridge({ engine, settings, store: new JsonStore(path.join(dataDir, 'bridge.json'), () => ({})), serviceOf, trackers: WEB_TRACKERS, pipes, remote: onTv });
+  const pipes = onComputer ? new Pipes({ portOf: () => engine.client?.torrentPort ?? 0 }) : null;
+  const bridge = new Bridge({ engine, settings, store: new JsonStore(path.join(dataDir, 'bridge.json'), () => ({})), serviceOf, trackers: WEB_TRACKERS, pipes });
   const quic = onComputer ? new Quic({ bridge, settings, serviceOf }) : null;
 
   const ctx = { engine, server, streams, search, preloader, prefetch, library, downloads, settings, cache, downloadDir, browse, titles, metadata, media, share, social, bridge, pipes, quic };
@@ -135,7 +134,7 @@ export async function createCore({ dataDir, defaultDownloadDir, send, version = 
   ctx.startBackground = () => {
     downloads.start();
     cache.start();
-    if (onComputer || onTv) bridge.start();
+    if (onComputer) bridge.start();
     quic?.start();
   };
 
