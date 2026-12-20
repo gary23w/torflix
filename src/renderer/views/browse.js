@@ -521,7 +521,8 @@ export class BrowseView {
     const c = this.catalogue;
     const count = titles.length ? `${titles.length} matching ${titles.length === 1 ? 'title' : 'titles'}` : '';
     const state = !this.hasIndexes ? 'Enable a search index in Settings to browse titles.' :
-      c?.loading ? 'Searching the index…' : c?.error ? 'The index could not be reached.' :
+      c?.loading ? 'Searching the index…' : c?.error ?
+        (this.api.platform === 'web' ? 'Browse charts are unavailable. Try Search or retry later.' : 'The index could not be reached.') :
       c?.partial ? 'Some results could not be checked.' :
       genre.value && this.fetchInfo === false && !this.indexOptions?.genres?.some((g) => genreKey(g) === genre.value)
         ? 'Turn on title information in Settings to check this genre.' : '';

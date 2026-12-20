@@ -100,10 +100,10 @@ export function syncedWatchHistory(items, remote, preferRemoteOnTie, downloads =
   for (const record of remote) {
     const id = key(record.release);
     const group = shared.get(id);
-    if (!group) shared.set(id, { best: record, source: null, at: -1, remote: true, completed: record.completed });
+    if (!group) shared.set(id, { best: record, peer: record, source: null, at: -1, remote: true, completed: record.completed });
     else {
       group.completed ||= record.completed;
-      if (record.at > group.best.at) group.best = record;
+      if (record.at > group.best.at) group.best = group.peer = record;
     }
   }
   const history = [];
@@ -120,7 +120,10 @@ export function syncedWatchHistory(items, remote, preferRemoteOnTie, downloads =
       group.at = at;
     }
     const best = group.best;
-    if (checkpoint && (at > best.at || (at === best.at && group.remote && !preferRemoteOnTie))) {
+    // Keep a credible local position when a peer reports activity in the future.
+    // Ordinary rewinds still follow the newest checkpoint, not the furthest.
+    const ahead = group.remote && best.at > Date.now() + 120_000;
+    if (checkpoint && (ahead || at > best.at || (at === best.at && group.remote && !preferRemoteOnTie))) {
       group.best = { ...checkpoint, release };
       group.remote = false;
     }
@@ -129,13 +132,14 @@ export function syncedWatchHistory(items, remote, preferRemoteOnTie, downloads =
     const group = shared.get(key(row.release));
     if (group && !group.source?.offlineOnly) group.source = row;
   }
-  for (const { best, source, completed } of shared.values()) {
+  for (const { best, peer, source, completed } of shared.values()) {
     const { release, at, ...progress } = best;
     const identity = { ...release, year: release.year ?? source?.release.year ?? null };
     if (identity.kind === 'tv') identity.tvmazeId ??= source?.release.tvmazeId ?? null;
     history.push({
       ...source?.item, ...progress, title: source?.item.title ?? release.title,
       completed, replaying: progress.replaying === true || (completed && !progress.completed),
+      peerPositionSecs: peer.completed && !peer.replaying ? null : peer.positionSecs,
       watchRelease: identity, syncedAt: at, canReopen: Boolean(source),
       offlineOnly: source?.offlineOnly === true,
       updatedAtSecs: Math.floor(at / 1000), lastPlayedAtSecs: Math.floor(at / 1000),

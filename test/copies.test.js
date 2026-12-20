@@ -135,3 +135,39 @@ test('automatic pack switches and Undo retain the episode across different file 
   switchCopy(first, 'timeout');
   assert.equal(plays.length, 3);
 });
+
+test('an exact episode can switch between a pack and a single, never a remake or another episode', () => {
+  const pick = { season: 2, episode: 4 };
+  const single = copy('Fixture.2018.S02E04.1080p.x264', 40);
+  const pack = copy('Fixture.2018.S02.720p.x264', 20);
+  const wrong = [copy('Fixture.2018.S02E05.1080p.x264', 90), copy('Fixture.2022.S02.1080p.x264', 80)];
+  assert.deepEqual(otherCopies(pack.title, [single, ...wrong], new Set(), 2018, '', pick), [single]);
+  assert.deepEqual(otherCopies(single.title, [pack, ...wrong], new Set(), 2018, '', pick), [pack]);
+  assert.deepEqual(otherCopies(single.title, [pack], new Set([pack.infoHash]), 2018, '', pick), []);
+  assert.deepEqual(otherCopies('Film.2024.1080p', [copy('Film.2024.Extended.1080p', 50)]), []);
+});
+
+test('manual switching keeps the live timestamp and leaves the queue alone on a failed open', async () => {
+  const app = readFileSync(new URL('../src/renderer/app.js', import.meta.url), 'utf8');
+  const first = { ...Q.makeItem({ ...Q.torrentSpec(copy('Fixture.S02.1080p.x264', 30)), fileIndex: 7 }), playbackOnly: true };
+  const alternate = copy('Fixture.S02E04.720p.x264', 20);
+  const info = { filePath: 'Season 2/04 - Fourth.mkv', offlineOnly: true };
+  const queue = Q.queueForPlayback({ items: [] }, first);
+  const state = { playing: { itemId: first.id, info }, queue, torrents: [] };
+  const run = { tried: new Set(), switches: 0, keep: true, start: { positionSecs: 10, offlineOnly: true } };
+  let request;
+  const switchCopy = runInNewContext(app.slice(app.indexOf('function switchCopy('), app.indexOf('function seriesNext(')) + '\nswitchCopy', {
+    Q, parseRelease, episodeOf, otherCopies, MAX_SWITCHES: 3, state, copyRun: run,
+    settings: () => ({ playback: { switchDeadCopies: false } }), copyNotice() {},
+    browseView: { knownTorrents: () => [alternate] }, titleView: { knownTorrents: () => [] }, searchView: { knownResults: () => [] },
+    playItem: async (item, _, options) => { request = { item, ...options }; return { state: 'failed' }; },
+  });
+  assert.equal(switchCopy(first, 'stall'), false);
+  await switchCopy(first, 'manual', queue, { manual: true, positionSecs: 986.5 });
+  assert.equal(request.start.positionSecs, 986.5);
+  assert.equal(request.start.expectedEpisode.episode, 4);
+  assert.equal(request.start.offlineOnly, false);
+  assert.equal(request.item.playbackOnly, true);
+  assert.equal(run.start.offlineOnly, true);
+  assert.equal(state.queue, queue);
+});

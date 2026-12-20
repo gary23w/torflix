@@ -434,7 +434,7 @@ export class SettingsView {
             s.playback.prebufferTitles,
             (v) => this.update({ playback: { prebufferTitles: v } }),
           ),
-          toggle('playback.switchDeadCopies', 'Switch to another copy when one sends nothing', 'If a torrent sends no data within 20 seconds of Play, the next copy of the same film or episode plays instead. A toast offers to go back.', s.playback.switchDeadCopies, (v) => this.update({ playback: { switchDeadCopies: v } })),
+          toggle('playback.switchDeadCopies', 'Smart Playback', 'Try another copy after prolonged buffering or freezing. For sound problems, use Audio tracks or Switch copy in the player. Offline playback stays local.', s.playback.switchDeadCopies, (v) => this.update({ playback: { switchDeadCopies: v } })),
         ),
         this.watchSync && section('Continue watching sync', this.watchSync.el),
         section(

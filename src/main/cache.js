@@ -490,6 +490,7 @@ export class Cache {
           if (entry.infoHash && !(await fsp.lstat(path.dirname(entry.path))).isDirectory()) continue;
           const stat = await fsp.lstat(entry.path);
           if (entry.directory ? !stat.isDirectory() : !stat.isFile()) continue;
+          if (!await verify() || !this.#inactiveReclaimable([entry]).length) break;
           await fsp.rm(entry.path, { recursive: entry.directory });
           removedBytes += entry.bytes;
           removedDownloads++;

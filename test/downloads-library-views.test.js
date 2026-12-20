@@ -305,3 +305,18 @@ test('finished downloads open Library, where playlist controls never create tran
   assert.deepEqual(legacy, ['old']);
   assert.deepEqual([...page.rows.keys()], ['ready']);
 });
+
+test('Library offers both positions without turning an offline choice into a stream', async () => {
+  const item = { infoHash: 'a'.repeat(40), fileIndex: 0, title: 'Film', source: 'cached', positionSecs: 900, durationSecs: 2400 };
+  const plays = [];
+  const view = new LibraryView(new Element('main'), {
+    api: { libraryItems: async () => [item], continueHistory: async () => [{ ...item, peerPositionSecs: 15 }],
+      offlineItems: async () => [{ ...item, progress: { state: 'complete' } }] },
+    onPlay: (file, offline) => plays.push([file.positionSecs, offline]), onError: assert.fail,
+  });
+  await view.refresh();
+  const buttons = view.list.querySelectorAll('button');
+  buttons[0].events.click();
+  buttons[1].events.click();
+  assert.deepEqual(plays, [[900, true], [15, true]]);
+});

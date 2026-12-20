@@ -18,6 +18,8 @@ const ASSETS = new Map([
 ]);
 const NAVIGATION = new Set(['up', 'down', 'left', 'right', 'select', 'back', 'browse']);
 const TRANSPORT = new Set(['play', 'pause', 'playPause', 'rewind10', 'forward10', 'seek', 'setVolume', 'volumeUp', 'volumeDown', 'audioTracks', 'subtitles']);
+const audioAvailable = (stream) => !['missing', 'unsupported'].includes(stream.audioState) &&
+  (stream.kind === 'audio' || stream.kind === 'video' || stream.hasAudioTracks === true);
 const digest = (s) => createHash('sha256').update(s).digest('hex');
 const KEY_HASH = /^[a-f0-9]{64}$/;
 const MAX_REMOTES = 32;
@@ -383,7 +385,8 @@ export class PhoneRemote {
       device: this.device, offlineDownloads: typeof this.downloads?.offlineItems === 'function',
       nowPlaying: stream ? { id: stream.id, ...this.describe(stream, this.library.get(stream.infoHash, stream.fileIndex)?.episode).display, position: stream.positionSecs,
         duration: stream.durationSecs, paused: stream.paused ?? true, volume: stream.playerVolume ?? null,
-        audioTracks: stream.kind === 'audio' || stream.kind === 'video' || stream.hasAudioTracks === true,
+        audioTracks: audioAvailable(stream), audioState: stream.audioState ?? 'loading',
+        playing: stream.paused !== true && stream.watchSample?.playing === true,
         subtitles: stream.kind === 'video' } : null,
     });
     if (req.method === 'GET' && route === '/api/library') return reply(res, 200,
@@ -403,6 +406,7 @@ export class PhoneRemote {
       args = { item: entry.item, offline: entry.offline };
     } else if (TRANSPORT.has(command)) {
       if (!stream) throw issue(409, 'Start a video on the player first.');
+      if (command === 'audioTracks' && !audioAvailable(stream)) throw issue(409, 'No playable audio tracks on this copy.');
       args.streamId = stream.id;
       if (command === 'setVolume') {
         const { volume, streamId } = await jsonBody(req);

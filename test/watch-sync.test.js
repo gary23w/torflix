@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Library } from '../src/main/library.js';
 import { createCommands } from '../src/main/commands.js';
 import { identityOf, progressFor, Titles } from '../src/main/titles.js';
-import { localWatchSnapshot, MAX_WATCH_RECORDS } from '../src/main/watch-history.js';
+import { localWatchSnapshot, MAX_WATCH_RECORDS, syncedWatchHistory } from '../src/main/watch-history.js';
 import { WatchSync } from '../src/main/watch-sync.js';
 import { titleActions } from '../src/renderer/lib/title-actions.js';
 import { continueWatching } from '../src/renderer/views/browse.js';
@@ -267,4 +267,16 @@ test('disconnect reports failed history removal, revokes the link and retries cl
   pc = client();
   assert.equal(pc.status().paired, false);
   assert.deepEqual(JSON.parse(await readFile(path.join(dataDir, 'watch-sync-peer.json'), 'utf8')), {});
+});
+
+test('a peer clock ahead of this device cannot silently replace a local checkpoint', () => {
+  const now = Date.now();
+  const local = { ...tvFilm, watchCheckpoint: { at: now - 5000, positionSecs: 900, durationSecs: 2400 } };
+  const remote = { release: film, at: now + 600_000, positionSecs: 15, durationSecs: 2400 };
+  const [skewed] = syncedWatchHistory([local], [remote], true);
+  assert.equal(skewed.positionSecs, 900);
+  assert.equal(skewed.peerPositionSecs, 15);
+  const [rewound] = syncedWatchHistory([local], [{ ...remote, at: now }], true);
+  assert.equal(rewound.positionSecs, 15);
+  assert.equal(local.watchCheckpoint.positionSecs, 900);
 });

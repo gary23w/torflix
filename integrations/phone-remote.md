@@ -12,6 +12,12 @@ Use **Library**, **Films**, **Series** or **Offline** along the bottom to browse
 
 Tap the player name at the top to open **Connection**. Each TV or computer has its own address and pairing code.
 
+## Playback status
+
+A successful Play response means the player accepted the command. Opening a stream can still take time or fail. Follow the returned operation ID and check `GET /api/state`. While `nowPlaying.paused` is false and `nowPlaying.playing` is false the player may still be preparing or buffering. Avoid sending a second play/pause toggle while waiting.
+
+Use `nowPlaying.audioTracks` to enable the audio menu. `audioState` distinguishes loading, unknown, missing, unsupported, available and multiple supported tracks. A missing or unsupported track returns HTTP 409 for the audio menu. After HTTP 401, pair again before sending further commands.
+
 ## Unified Remote
 
 Copy the supplied `Torflix` folder (or extract it from the ZIP) into the Unified Remote Server custom remotes folder. On Windows this is `%ProgramData%\Unified Remote\Remotes\Custom`. Restart Unified Remote Server through its manager. [Unified Remote installation guide](https://www.unifiedremote.com/tutorials/how-to-install-a-custom-remote)

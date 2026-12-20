@@ -108,7 +108,7 @@ test('the paired library projects titles and progress, prefers finished offline 
   await state.remote.apply(true);
   const key = await pair();
   const info = await (await call('/api/state', { key })).json();
-  assert.deepEqual(info.nowPlaying, { id: 17, title: 'Fixture Show', kind: 'tv', detail: 'S2 E3', position: 42, duration: 600, paused: false, artwork: true, volume: null, audioTracks: false, subtitles: false });
+  assert.deepEqual(info.nowPlaying, { id: 17, title: 'Fixture Show', kind: 'tv', detail: 'S2 E3', position: 42, duration: 600, paused: false, artwork: true, volume: null, audioTracks: false, audioState: 'loading', playing: false, subtitles: false });
   const res = await call('/api/artwork/17', { key });
   assert.equal(res.headers.get('content-type'), 'image/png');
   assert.equal(await res.text(), 'cover');
@@ -136,6 +136,21 @@ test('the phone can open the audio menu before track discovery has finished', as
   assert.equal(status.nowPlaying.audioTracks, true);
   assert.equal((await call('/api/command/audioTracks', { key, method: 'POST' })).status, 200);
   assert.equal(state.events.at(-1).command, 'audioTracks');
+  assert.equal(status.nowPlaying.audioState, 'loading');
+  const count = state.events.length;
+  for (const audioState of ['missing', 'unsupported']) {
+    state.stream.audioState = audioState;
+    assert.equal((await (await call('/api/state', { key })).json()).nowPlaying.audioTracks, false);
+    assert.equal((await call('/api/command/audioTracks', { key, method: 'POST' })).status, 409);
+  }
+  assert.equal(state.events.length, count);
+  state.stream.audioState = 'multiple';
+  state.stream.watchSample = { playing: true };
+  state.stream.paused = false;
+  const ready = (await (await call('/api/state', { key })).json()).nowPlaying;
+  assert.equal(ready.playing, true);
+  assert.equal(ready.audioTracks, true);
+  assert.equal(ready.audioState, 'multiple');
 });
 
 test('the phone sees playback state reported by the player while a video is loading', async (t) => {
@@ -144,7 +159,7 @@ test('the phone sees playback state reported by the player while a video is load
   const commands = createCommands({ streams }, {});
   const player = Object.assign(Object.create(Player.prototype), {
     info: { streamId: 17 }, video: { paused: false, ended: false }, positionReady: false,
-    volume: 0.35, muted: false, audioInfo: { tracks: [{}] },
+    volume: 0.35, muted: false, audioInfo: { tracks: [{ decodes: true }] },
     api: { reportPlayback: async (id, report) => commands.reportPlayback(id, report) },
   });
   const { state, call, pair } = await fixture(t, { streams });
@@ -154,6 +169,8 @@ test('the phone sees playback state reported by the player while a video is load
   let current = (await (await call('/api/state', { key })).json()).nowPlaying;
   assert.equal(current.paused, false);
   assert.equal(current.volume, 0.35);
+  assert.equal(current.playing, false);
+  assert.equal(current.audioState, 'available');
   assert.equal(current.audioTracks, true);
   player.video.paused = true;
   player.muted = true;

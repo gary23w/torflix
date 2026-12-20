@@ -649,3 +649,12 @@ test('web charts reject non-video categories, invalid years and unbounded offset
   }
   assert.equal((await handleIndex('/v1/index/tpb-chart/' + encodeRequest({ category: '501' }), {})).status, 400);
 });
+
+test('an older web service cannot turn an unsupported chart into an empty page', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json([], { status: 404 }));
+  const request = indexFetch(() => 'https://metadata.invalid');
+  await assert.rejects(request('https://apibay.org/precompiled/data_top100_207.json'), /does not support this Browse chart/);
+  const search = new SearchService({ settings: { settings: defaultSettings() }, platform: 'web',
+    sources: SOURCES.map((s) => ({ ...s, gapMs: 0 })), fetchImpl: request });
+  await assert.rejects(search.catalogue({ categories: [2000], category: 3001000, year: '', genre: '', page: 0 }), /chart/);
+});
