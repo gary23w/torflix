@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import * as Q from '../src/renderer/lib/queue.js';
 import { episodeFile, episodeOf } from '../src/shared/episodes.js';
+import { tvCopies } from '../src/android/tv-copies.js';
 import { parseRelease } from '../src/shared/release.js';
 import { rememberPlayback, recentPlayback, retryChoice } from '../src/renderer/lib/recent-playback.js';
 import { parseQuality } from '../src/shared/quality.js';
@@ -236,4 +237,23 @@ test('a failed film choice cannot change edition or replace a manual offline fil
   const next = copy('Fixture.2024.1080p.x264', 30);
   assert.equal(retryChoice(spec, null, () => [copy('Fixture.2020.1080p.x264', 90), copy('Fixture.1080p.x264', 80)]), null);
   assert.equal(retryChoice(spec, null, () => [next]), next);
+});
+
+test('native TV switches stay on the selected episode and only a manual retry searches', async () => {
+  const next = copy('Fixture.S01E03.480p.x264', 20);
+  let searches = 0;
+  const ctx = { settings: { settings: { search: {} } }, search: { async quick(query) {
+    searches++;
+    assert.equal(query, 'Fixture S01E03');
+    return { results: [next] };
+  } } };
+  const req = { name: 'Fixture.S01E03.720p.x264', tried: [], candidates: [copy('Fixture.S01E04.1080p.x264', 99)] };
+  assert.deepEqual(await tvCopies(ctx, req), []);
+  assert.equal(searches, 0);
+  const [match] = await tvCopies(ctx, { ...req, manual: true });
+  assert.equal(match.source, next.link);
+  assert.deepEqual(match.pick, { season: 1, episode: 3 });
+  assert.equal(searches, 1);
+  assert.deepEqual(await tvCopies(ctx, { ...req, tried: [next.infoHash], candidates: [next] }), []);
+  assert.deepEqual(await tvCopies(ctx, { ...req, tried: ['a', 'b', 'c', 'd'], candidates: [next] }), []);
 });
