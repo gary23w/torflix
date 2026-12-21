@@ -7,17 +7,15 @@
 //   POST /rpc/<command>   a JSON array of arguments → { ok, value } or { ok: false, error }
 //   GET  /events          Server-Sent Events, one { name, payload } per message
 //   GET  /image?url=…     a poster or picture, fetched and kept here (images.js)
-//   GET  /renderer/…, /shared/…, /assets/…, /android/tp-shim.js   the desktop pages' files
-//   GET  /pipe            a WebSocket: one tab's connection to a torrent, for the bridge
-//                         (pipe-server.js)
 //
 // Every request must carry the `tp` cookie, which the app sets from the token it passed in.
 // Bytes travel as { $bytes } (bridge.js). Video goes through the stream server as on the
 // desktop, with its own per-run token in every URL.
 //
 // Environment: TORFLIX_TOKEN (32 hex characters), TORFLIX_DATA, TORFLIX_DOWNLOADS, and
-// TORFLIX_STATIC (the folder holding renderer/, shared/, android/ and assets/; by default the
-// source tree). When the bridge listens it prints `TORFLIX_READY {"port":P}`.
+// TORFLIX_STATIC (the folder holding assets/icon.png, the picture TVs list this box with when it
+// shares to them; by default the source tree). When the bridge listens it prints
+// `TORFLIX_READY {"port":P}`.
 
 import '../main/threadpool.js';
 import './rejections.js';
@@ -29,8 +27,7 @@ import { Buffer } from 'node:buffer';
 import { fileURLToPath } from 'node:url';
 import { createCore } from '../main/core.js';
 import { createCommands, invokeCommand } from '../main/commands.js';
-import { toWire, fromWire, adaptIndex, hasToken } from './bridge.js';
-import { servePipes } from './pipe-server.js';
+import { toWire, fromWire, hasToken } from './bridge.js';
 import { AUDIO_LANGUAGE_CHOICES } from '../shared/languages.js';
 import { INDEX_PROVIDERS } from '../shared/index-providers.js';
 import { tvCopies } from './tv-copies.js';
@@ -39,11 +36,10 @@ import { createImages } from './images.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 16 * 1024 * 1024;
 const HEARTBEAT_MS = 25_000;
-/** Events kept for a page that has not connected yet. */
+/** Events kept for the app's screens while they are not listening yet. */
 const MAX_WAITING_EVENTS = 1000;
 /** Storage on TV boxes is small: a first run starts with this cache limit (changeable in Settings). */
 const DEFAULT_CACHE_LIMIT_GB = 4;
-const MIME = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', ico: 'image/x-icon', json: 'application/json', woff2: 'font/woff2' };
 
 const token = process.env.TORFLIX_TOKEN ?? '';
 if (!/^[0-9a-f]{32}$/.test(token)) {
@@ -56,7 +52,7 @@ if (!dataDir || !downloadDir) {
   console.error('[backend] TORFLIX_DATA and TORFLIX_DOWNLOADS are required.');
   process.exit(2);
 }
-const SERVED = servedDirs(process.env.TORFLIX_STATIC);
+const ICON = path.join(process.env.TORFLIX_STATIC || path.resolve(here, '..', '..'), 'assets', 'icon.png');
 
 main().catch((err) => {
   console.error('[backend] start-up failed:', err?.stack ?? err);
@@ -72,9 +68,9 @@ async function main() {
 
   const clients = new Set();
   /**
-   * Events sent while no page listens yet (it is still loading, or reloading): they are handed
-   * over when it connects. Information found from the cache arrives within moments of the page
-   * asking for Browse, before its event stream is open.
+   * Events sent while the app's screens do not listen (still starting, or reconnecting): they
+   * are handed over when they connect. Information found from the cache arrives within moments
+   * of the screens asking for Browse, before their event stream is open.
    */
   let waiting = [];
   const send = (name, payload) => {
@@ -102,7 +98,7 @@ async function main() {
     share: {
       // The box's name as its owner set it (NodeBackend), else its model.
       deviceName: process.env.TORFLIX_DEVICE_NAME || 'Android TV',
-      iconPath: path.join(SERVED.assets, 'icon.png'),
+      iconPath: ICON,
       // Android drops multicast on Wi-Fi unless the app holds a lock: NodeBackend takes it.
       onMulticast: (on) => console.log(`TORFLIX_MULTICAST ${on ? 'on' : 'off'}`),
     },
@@ -111,10 +107,9 @@ async function main() {
   const commands = createCommands(ctx, {
     // The bundle has the package version built in (tools/android/build.mjs).
     version: process.env.TORFLIX_VERSION ?? '0.0.0',
-    // No folder pickers or file manager on a TV: the renderer hides these.
+    // No folder pickers, file manager or links: the app's screens offer none of them.
     chooseFolder: async () => null,
     openPath: async () => false,
-    // Links open through the app (tpNative.openLink); nothing to do here.
     openExternal: async () => {},
   });
   commands.tvSearchOptions = () => ({ languages: AUDIO_LANGUAGE_CHOICES, providers: INDEX_PROVIDERS });
@@ -131,14 +126,11 @@ async function main() {
     });
   });
   server.on('clientError', (_err, socket) => socket.destroy());
-  // A tab's connection to the torrent, brought by the page (tv-bridge.js): the same checks as
-  // any request, and a WebSocket's origin is always sent.
-  if (ctx.pipes) servePipes(server, { pipes: ctx.pipes, allowed: (req) => req.headers.host === `127.0.0.1:${port}` && hasToken(req.headers.cookie, token) && req.headers.origin === `http://127.0.0.1:${port}` });
 
   async function handle(req, res) {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    // Only the app's client, which holds the cookie, on the address it was given.
+    // Only the app (TvEngine.kt), which holds the cookie, on the address it was given.
     if (req.headers.host !== `127.0.0.1:${port}` || !hasToken(req.headers.cookie, token)) return end(res, 403);
     const origin = req.headers.origin;
     if (origin && origin !== `http://127.0.0.1:${port}`) return end(res, 403);
@@ -164,8 +156,7 @@ async function main() {
 
     if (url.pathname === '/events') return req.method === 'GET' ? events(req, res) : end(res, 405);
     if (url.pathname === '/image') return req.method === 'GET' ? images.serve(url.searchParams.get('url'), res) : end(res, 405);
-    if (req.method !== 'GET' && req.method !== 'HEAD') return end(res, 405);
-    return serveFile(url.pathname, req, res);
+    return end(res, 404);
   }
 
   function events(req, res) {
@@ -189,9 +180,6 @@ async function main() {
     });
   });
 
-  ctx.onRendererReady = () => {
-    ctx.rendererReady = true;
-  };
   ctx.startBackground();
   console.log(`TORFLIX_READY ${JSON.stringify({ port })}`);
 
@@ -237,40 +225,4 @@ function readBody(req) {
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
     req.on('error', reject);
   });
-}
-
-/** Where each top-level folder is served from: the app's copy, or the source tree. */
-function servedDirs(root) {
-  if (root) return { renderer: path.join(root, 'renderer'), shared: path.join(root, 'shared'), assets: path.join(root, 'assets'), android: path.join(root, 'android') };
-  const repo = path.resolve(here, '..', '..');
-  return { renderer: path.join(repo, 'src', 'renderer'), shared: path.join(repo, 'src', 'shared'), assets: path.join(repo, 'assets'), android: path.join(repo, 'src', 'android') };
-}
-
-/** The same files the desktop serves on `tp://app/`, plus the bridge shim. */
-async function serveFile(pathname, req, res) {
-  let parts;
-  try {
-    parts = decodeURIComponent(pathname).split('/').filter(Boolean);
-  } catch {
-    return end(res, 400);
-  }
-  const base = SERVED[parts[0]];
-  if (!base || parts.length < 2 || parts.slice(1).some((p) => p === '..' || p === '.' || p.includes('\\'))) return end(res, 404);
-  // Of the Android folder, only the shim and the bridge's page half are for the page.
-  if (parts[0] === 'android' && !(parts.length === 2 && (parts[1] === 'tp-shim.js' || parts[1] === 'tv-bridge.js'))) return end(res, 404);
-  const file = path.join(base, ...parts.slice(1));
-  if (!file.startsWith(base + path.sep)) return end(res, 404);
-  let body;
-  try {
-    body = await fsp.readFile(file);
-  } catch {
-    return end(res, 404);
-  }
-  if (parts[0] === 'renderer' && parts.length === 2 && parts[1] === 'index.html') {
-    body = Buffer.from(adaptIndex(body.toString('utf8')));
-  }
-  res.setHeader('Content-Type', MIME[path.extname(file).slice(1).toLowerCase()] ?? 'application/octet-stream');
-  res.setHeader('Content-Length', String(body.length));
-  if (req.method === 'HEAD') return res.end();
-  res.end(body);
 }
