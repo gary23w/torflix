@@ -12,7 +12,11 @@ export class WatchSyncView {
       'aria-describedby': 'watch-sync-code-help',
     });
     this.routed = h('input', { type: 'checkbox' });
-    this.network = h('label.settings-help', null, this.routed, ' Pair across trusted private subnets. Enable on both devices only if your router allows direct connections.');
+    this.network = h('label.watch-sync-route', null,
+      h('span', null, 'Pair across trusted subnets',
+        h('span.settings-help', null, 'Enable on both devices only if your router allows direct connections.')),
+      h('span.toggle', null, this.routed, h('span.track')),
+    );
     this.port = h('input', { type: 'text', inputmode: 'numeric', maxlength: 5, placeholder: 'Automatic' });
     this.peer = h('input', { type: 'text', maxlength: 15, placeholder: 'First device to pair', autocomplete: 'off' });
     const restriction = h('label', { hidden: true }, 'Allowed private IPv4 address', this.peer);
