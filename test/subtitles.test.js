@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseSubtitles, describeSubtitle } from '../src/shared/subtitles.js';
+import { parseSubtitles, describeSubtitle, cuesToSrt } from '../src/shared/subtitles.js';
 import { playTarget, lectureOrder, fileKind } from '../src/shared/files.js';
 
 test('parses SRT with tags stripped', () => {
@@ -32,6 +32,14 @@ test('describes subtitle files by language and match', () => {
   const other = describeSubtitle({ index: 4, path: 'Subs/Spanish.srt', length: 10 }, 'Film.mkv', 1);
   assert.equal(other.label, 'Spanish');
   assert.equal(other.matched, true);
+});
+
+test('cues become an SRT file the TV player reads, with markup escaped', () => {
+  const srt = cuesToSrt([
+    { startMs: 1000, endMs: 2500, text: 'Hello <there> & you' },
+    { startMs: 3_723_004, endMs: 3_725_000, text: 'Two\nlines' },
+  ]);
+  assert.equal(srt, '1\n00:00:01,000 --> 00:00:02,500\nHello &lt;there&gt; &amp; you\n\n2\n01:02:03,004 --> 01:02:05,000\nTwo\nlines\n');
 });
 
 test('picks the main video and orders lectures naturally', () => {
