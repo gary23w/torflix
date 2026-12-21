@@ -386,9 +386,9 @@ export class SearchView {
   }
 
   /**
-   * Draws the results. Replacing the list can take focus from a row, and older Chromium (the
-   * WebView of many Android TV boxes) fires focusout right then, in the middle of the
-   * replace: a render asked for from there runs once this one is done, not inside it.
+   * Draws the results. Replacing the list can take focus from a row, and older Chromium fires
+   * focusout right then, in the middle of the replace: a render asked for from there runs once
+   * this one is done, not inside it.
    */
   renderResults(soft = false) {
     if (this.rendering) {
@@ -459,7 +459,7 @@ export class SearchView {
     const shown = new Set(rows.map((r) => r.key));
     for (const key of [...this.rowCache.keys()]) if (!shown.has(key)) this.rowCache.delete(key);
     // Rows are reused, but moving them into the new list takes focus from the one that had it
-    // (a keyboard or TV remote would be left on nothing as results stream in): it goes back.
+    // (a keyboard would be left on nothing as results stream in): it goes back.
     const focused = this.results.contains(document.activeElement) ? document.activeElement : null;
     replace(this.results, counts, all.length > 0 ? this.renderFilters(s, bestHidden) : null, list);
     if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
@@ -643,7 +643,7 @@ export class SearchView {
     const row = (label, value) => (value === null || value === undefined || value === '' ? null : [h('dt', null, label), h('dd', null, value)]);
     const copyBtn = (text) =>
       h(
-        'button.btn.icon-btn.desktop-only',
+        'button.btn.icon-btn',
         {
           type: 'button',
           title: 'Copy',

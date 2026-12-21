@@ -284,7 +284,7 @@ export class BrowseView {
       return replace(
         this.rowsEl,
         h('p.empty', { style: { padding: '2rem 2rem 1rem' } }, v.error ? `Nothing to show: ${v.error}` : v.limited ? 'Nothing on Browse can play in this browser right now.' : 'Nothing to show yet.'),
-        h('div', { style: { padding: '0 2rem' } }, h('button.btn', { type: 'button', dataset: { key: 'browse-retry', autofocus: '' }, onclick: () => this.load({ refresh: true }) }, 'Try again')),
+        h('div', { style: { padding: '0 2rem' } }, h('button.btn', { type: 'button', dataset: { key: 'browse-retry' }, onclick: () => this.load({ refresh: true }) }, 'Try again')),
       );
     }
     if (v.hero) {
@@ -320,7 +320,7 @@ export class BrowseView {
         h(
           'div.hero-actions',
           null,
-          t.best ? h('button.btn.primary', { type: 'button', dataset: { key: 'hero-play', autofocus: '' }, onclick: () => this.onPlay(t.best, t) }, icon(ICONS.play, { size: 16, cls: 'fill' }), 'Play') : null,
+          t.best ? h('button.btn.primary', { type: 'button', dataset: { key: 'hero-play' }, onclick: () => this.onPlay(t.best, t) }, icon(ICONS.play, { size: 16, cls: 'fill' }), 'Play') : null,
           h('button.btn', { type: 'button', dataset: { key: 'hero-info' }, onclick: () => this.onOpenTitle(this.titles.get(t.key) ?? t) }, icon(ICONS.info, { size: 16 }), 'More info'),
           h('button.btn.secondary', { type: 'button', dataset: { key: 'hero-search' }, onclick: () => this.onSearch(searchQuery(t)) }, 'Search'),
         ),

@@ -6,8 +6,8 @@
 // when it was watched before, and gets its first choice ready to play as it opens, so Play
 // starts at once. Below: the films before and after it, and more like it on the swarm.
 //
-// It is drawn once per title and then filled in place: on a TV, a control redrawn under the
-// remote's focus would leave it on nothing (see lib/tv.js).
+// It is drawn once per title and then filled in place: a control redrawn under the keyboard's
+// focus would leave it on nothing.
 
 import { h, icon, ICONS, replace } from '../lib/dom.js';
 import { BannerArt } from '../lib/banner-art.js';
@@ -192,7 +192,7 @@ export class TitleView {
     e.people = h('p.title-people.muted');
     e.reviews = h('p.title-reviews.muted');
     e.primaryLabel = h('span.label', null, 'Play');
-    e.primary = h('button.btn.primary', { type: 'button', dataset: { key: 'title-play', autofocus: '' }, onclick: () => this.#press('primary') }, icon(ICONS.play, { size: 16, cls: 'fill' }), e.primaryLabel);
+    e.primary = h('button.btn.primary', { type: 'button', dataset: { key: 'title-play' }, onclick: () => this.#press('primary') }, icon(ICONS.play, { size: 16, cls: 'fill' }), e.primaryLabel);
     e.secondaryLabel = h('span.label');
     e.secondary = h('button.btn', { type: 'button', hidden: true, dataset: { key: 'title-play-2' }, onclick: () => this.#press('secondary') }, e.secondaryLabel);
     e.search = h('button.btn.secondary', { type: 'button', dataset: { key: 'title-search' }, onclick: () => this.onSearch(searchQuery(p.req ?? entry)) }, 'Search the index');
