@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseSubtitles, describeSubtitle } from '../src/shared/subtitles.js';
+import { parseSubtitles, describeSubtitle, cuesToSrt } from '../src/shared/subtitles.js';
 import { playTarget, lectureOrder, fileKind } from '../src/shared/files.js';
 import { initialSubtitle, toggledSubtitle, subtitleGroups, subtitleOptions, subtitleStyle } from '../src/renderer/lib/subtitles.js';
 import { Player } from '../src/renderer/views/player.js';
@@ -107,33 +107,12 @@ test('an obsolete embedded subtitle failure cannot turn off a newer selection', 
   assert.equal(loaded.mode, 'hidden');
 });
 
-test('a matched torrent sidecar reaches the native player source list', () => {
-  const sidecar = describeSubtitle({ index: 7, path: 'Film.en.srt', length: 42 }, 'Film.mkv');
-  const player = { options: Player.prototype.options, locals: [], settings: () => ({ playback: { subtitlesByDefault: false } }) };
-  const url = 'http://127.0.0.1:8000/subtitle.srt';
-  assert.deepEqual(Player.prototype.nativeSubtitles.call(player, { subtitles: [{ ...sidecar, url }] }), [
-    { label: 'English', language: 'en', selected: false, forced: false, url },
+test('cues become an SRT file the TV player reads, with markup escaped', () => {
+  const srt = cuesToSrt([
+    { startMs: 1000, endMs: 2500, text: 'Hello <there> & you' },
+    { startMs: 3_723_004, endMs: 3_725_000, text: 'Two\nlines' },
   ]);
-});
-
-test('TV receives speed, embedded caption preferences and matched forced subtitle flags', () => {
-  const requests = [];
-  const player = Object.assign(Object.create(Player.prototype), {
-    locals: [], renderCenter() {}, native: { play: (json) => requests.push(JSON.parse(json)) },
-  });
-  const sidecar = describeSubtitle({ index: 7, path: 'Film.en.forced.srt', length: 42 }, 'Film.mkv');
-  for (const [defaultSpeed, subtitlesByDefault] of [[1, false], [1.75, true]]) {
-    player.settings = () => ({ playback: { defaultSpeed, subtitlesByDefault } });
-    player.playNative({ streamId: 3, url: 'http://127.0.0.1/video', subtitles: [] }, 0);
-  }
-  assert.deepEqual(requests.map((r) => [r.defaultSpeed, r.subtitlesByDefault]), [[1, false], [1.75, true]]);
-  assert.deepEqual(requests[1].subtitleLanguages, navigator.languages);
-  const url = 'http://127.0.0.1/captions';
-  const [matched, unrelated] = player.nativeSubtitles({ subtitles: [
-    { ...sidecar, url }, { ...sidecar, matched: false, fileIndex: 8, url },
-  ] });
-  assert.equal(matched.forced, true);
-  assert.equal(unrelated.forced, false);
+  assert.equal(srt, '1\n00:00:01,000 --> 00:00:02,500\nHello &lt;there&gt; &amp; you\n\n2\n01:02:03,004 --> 01:02:05,000\nTwo\nlines\n');
 });
 
 test('picks the main video and orders lectures naturally', () => {

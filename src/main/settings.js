@@ -75,10 +75,9 @@ export function defaultSettings() {
       metaService: 'https://torflix-meta.vercel.app',
     },
     // The bridge (bridge.js): this computer fetches torrents for members watching in a browser
-    // tab, within these allowances. On a computer and on a TV it is switched on once, with a
-    // notice (`switchedOn` records it); a TV starts with smaller allowances (a TV box has little
-    // storage). A Raspberry Pi has no WebRTC to serve a tab over, and a store's edition waits
-    // for its owner to switch it on.
+    // tab, within these allowances. On a computer it is switched on once, with a notice
+    // (`switchedOn` records it). Android and the Raspberry Pi are not bridges, and a store's
+    // edition waits for its owner to switch it on.
     bridge: {
       enabled: false,
       switchedOn: false,
@@ -90,7 +89,8 @@ export function defaultSettings() {
       // Also listen for tabs over QUIC (quic.js), on this UDP port. A computer only.
       quic: true,
       quicPort: 46881,
-      // On a TV: the allowances were made small once (SMALL_BRIDGE); after that they are the owner's.
+      // Set by Torflix for Android before 0.37.0, which made a TV's allowances small once. Nothing
+      // reads it now; it stays so that saved settings keep it.
       sized: false,
     },
     community: {
@@ -257,9 +257,6 @@ function sanitize(s) {
   return fixes;
 }
 
-/** A TV's bridge, until its owner chooses otherwise: a box has a few GB to spare, not twenty. */
-export const SMALL_BRIDGE = { dailyGb: 5, memberGb: 2, diskGb: 2 };
-
 export class SettingsStore extends EventEmitter {
   /**
    * @param {string} dataDir the app's data folder
@@ -268,13 +265,12 @@ export class SettingsStore extends EventEmitter {
    * @param {boolean} [opts.shareAfterWatching] on a computer: sharing after watching is
    *   switched on, once. An installation that had it off is told so at this start.
    * @param {boolean} [opts.usedBefore] Torflix ran here before, though it saved no settings
-   * @param {boolean} [opts.bridge] on a computer or a TV: the bridge is switched on, once, and says so
-   * @param {boolean} [opts.smallBridge] on a TV: the bridge's allowances start small
+   * @param {boolean} [opts.bridge] on a computer: the bridge is switched on, once, and says so
    * @param {boolean} [opts.managedVolume] use the Android volume selected for this run
    * @param {Record<string, {value: any, reason: string}>} [opts.locks] settings this edition
    *   fixes (STORE_LOCKS): they hold `value` whatever the file says, and a change is refused
    */
-  constructor(dataDir, defaultDownloadDir, { shareAfterWatching = false, usedBefore = false, bridge = false, smallBridge = false, managedVolume = false, locks = {} } = {}) {
+  constructor(dataDir, defaultDownloadDir, { shareAfterWatching = false, usedBefore = false, bridge = false, managedVolume = false, locks = {} } = {}) {
     super();
     this.store = new JsonStore(path.join(dataDir, 'settings.json'), defaultSettings);
     this.defaultDownloadDir = defaultDownloadDir;
@@ -292,10 +288,6 @@ export class SettingsStore extends EventEmitter {
       }
       b.seedAfterWatching = true;
       b.sharingSwitchedOn = true;
-      migrated = true;
-    }
-    if (smallBridge && !this.settings.bridge.sized) {
-      Object.assign(this.settings.bridge, SMALL_BRIDGE, { sized: true });
       migrated = true;
     }
     if (bridge && !this.settings.bridge.switchedOn) {

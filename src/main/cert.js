@@ -22,7 +22,12 @@ const seq = (...parts) => tlv(0x30, ...parts);
 const oid = (...bytes) => tlv(0x06, bytes);
 const utcTime = (ms) => tlv(0x17, Buffer.from(`${new Date(ms).toISOString().replace(/[-:T]/g, '').slice(2, 14)}Z`));
 /** A positive INTEGER: a leading zero where the first bit is set. */
-const integer = (bytes) => tlv(0x02, bytes[0] & 0x80 ? Buffer.concat([Buffer.from([0]), bytes]) : bytes);
+function integer(bytes) {
+  // DER rejects redundant leading zeroes. The serial must also be non-zero.
+  const first = bytes.findIndex((byte) => byte !== 0);
+  const value = first < 0 ? Buffer.from([1]) : bytes.subarray(first);
+  return tlv(0x02, value[0] & 0x80 ? Buffer.concat([Buffer.from([0]), value]) : value);
+}
 
 const ECDSA_SHA256 = seq(oid(0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02));
 const NAME = seq(tlv(0x31, seq(oid(0x55, 0x04, 0x03), tlv(0x0c, Buffer.from('Torflix bridge')))));

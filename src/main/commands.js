@@ -363,16 +363,12 @@ export function createCommands(ctx, platform) {
     return ctx.social.call(action, args ?? {});
   });
 
-  // The bridge (bridge.js): its state for Settings, and, on a TV, the asks the app's WebView
-  // brings from the bridge swarm (android/tv-bridge.js).
-  handle('bridge', async (action, arg) => {
+  // The bridge (bridge.js): its state, for Settings.
+  handle('bridge', async (action) => {
     const { bridge, quic } = ctx;
     if (!bridge) throw fail('badRequest', 'This Torflix has no bridge.');
-    if (action === 'status') return { ...bridge.status(), remote: bridge.remote, trackers: bridge.trackers, pipes: bridge.pipes?.ports.size ?? 0, quic: quic?.status() ?? null };
-    if (!bridge.remote) throw fail('badRequest', 'That is not a bridge request.');
-    if (action === 'answer' && arg && typeof arg === 'object') return bridge.answer(arg);
-    if (action === 'fetch' && typeof arg === 'string' && arg.length <= 40) return bridge.fetchAccepted(arg);
-    throw fail('badRequest', 'That is not a bridge request.');
+    if (action !== 'status') throw fail('badRequest', 'That is not a bridge request.');
+    return { ...bridge.status(), trackers: bridge.trackers, pipes: bridge.pipes?.ports.size ?? 0, quic: quic?.status() ?? null };
   });
 
   handle('previewFile', async (id, fileIndex) => {
