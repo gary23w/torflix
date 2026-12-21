@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Torflix choice fields use a button and an HTML dialog so Android WebView does
-// not send the options to its system picker. Arrow movement matches the TV rail.
+// Keep the themed picker and directional controls consistent across renderers.
 
 import { h, icon, ICONS, replace, setIfChanged } from './dom.js';
-import { pickNext } from './tv.js';
+import { pickNext } from './focus.js';
 
 let openMenu = null;
 const heldActivation = (event) => event.repeat && (event.key === 'Enter' || event.key === ' ');
