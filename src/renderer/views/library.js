@@ -58,7 +58,7 @@ export class LibraryView {
             'Clear history',
           ),
         ),
-        h('p.lead', null, `Watch progress is saved on this ${this.api.platform === 'android-tv' ? 'TV' : 'computer'} only. Reopening an unfinished video offers to continue where it stopped.`),
+        h('p.lead', null, 'Watch progress is saved on this computer only. Reopening an unfinished video offers to continue where it stopped.'),
         this.list,
       ),
     );

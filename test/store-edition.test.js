@@ -77,15 +77,15 @@ test('the direct download keeps Social, the adult filter and the bridge as ordin
   assert.equal(view.settings.bridge.enabled, false);
 }));
 
-test('a TV is a bridge from its first start, with small allowances and a notice that says so', withDir(async (dir) => {
-  // What core.js passes on a TV.
-  const s = new SettingsStore(dir, dir, { bridge: true, smallBridge: true });
+test('a computer is a bridge from its first start, with a notice that says so', withDir(async (dir) => {
+  // What core.js passes on a computer outside a store.
+  const s = new SettingsStore(dir, dir, { bridge: true });
   assert.equal(s.settings.bridge.enabled, true);
-  assert.deepEqual([s.settings.bridge.dailyGb, s.settings.bridge.memberGb, s.settings.bridge.diskGb], [5, 2, 2]);
-  assert.ok(s.view().warnings.some((w) => w.includes('now a bridge') && w.includes('5 GB a day')), 'the notice names the TV allowance');
+  assert.deepEqual([s.settings.bridge.dailyGb, s.settings.bridge.memberGb, s.settings.bridge.diskGb], [20, 4, 20]);
+  assert.ok(s.view().warnings.some((w) => w.includes('now a bridge') && w.includes('20 GB a day')), 'the notice names the allowance');
   // Switched off by its owner, it stays off at the next start.
   s.update({ bridge: { enabled: false } });
   await s.flush();
-  const again = new SettingsStore(dir, dir, { bridge: true, smallBridge: true });
+  const again = new SettingsStore(dir, dir, { bridge: true });
   assert.equal(again.settings.bridge.enabled, false);
 }));
