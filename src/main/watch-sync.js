@@ -180,7 +180,10 @@ export class WatchSync extends EventEmitter {
   }
 
   status() {
+    const connection = this.link ?? this.invite;
     return {
+      port: connection?.port ?? null, routed: connection?.routed === true,
+      peer: connection?.host ?? connection?.peer ?? null,
       revision: this.revision, paired: Boolean(this.link), role: this.link?.role ?? null,
       online: Boolean(this.lastSync && Date.now() - this.lastSync <= POLL_MS * 3),
       lastSync: this.lastSync, issue: this.issue,
@@ -218,21 +221,27 @@ export class WatchSync extends EventEmitter {
     this.timer.unref?.();
   }
 
-  async makeInvite(routed = false) {
+  async makeInvite(routed = false, requestedPort = 0, peer = null) {
     routed = routed === true;
-    if (this.link) throw new Error('Disconnect the current device before pairing again.');
+    if (this.link || this.invite) throw new Error('Disconnect or cancel the current pairing first.');
+    if (!Number.isInteger(requestedPort) || (requestedPort !== 0 && (requestedPort < 1024 || requestedPort > 65535))) {
+      throw new Error('Choose a TCP port from 1024 to 65535 or leave it blank for automatic selection.');
+    }
+    if (peer !== null && (!routed || !privateAddress(peer))) {
+      throw new Error('Enter the other device’s private IPv4 address or leave it blank.');
+    }
     if (this.busy || this.closing) throw new Error('Watch sync is already changing.');
     this.busy = true;
     try {
       const networks = await this.networks();
       const addresses = [...new Set(networks.map((net) => net.address).filter(routed ? privateAddress : isIPv4))];
       if (!addresses.length) throw new Error('Connect to your local network to get a pairing code.');
-      const port = (this.server ?? await this.#listen()).address().port;
+      const port = (await this.#listen(requestedPort)).address().port;
       if (this.closing) throw new Error('Torflix is closing.');
       const secret = newToken();
       const grouped = secret.match(/.{8}/g).join('-').toUpperCase();
       this.invite = {
-        secret, port, routed, expires: Date.now() + INVITE_MS,
+        secret, port, routed, peer, expires: Date.now() + INVITE_MS,
         codes: addresses.slice(0, 6).map((ip) => ip + ':' + port + '/' + grouped),
       };
       clearTimeout(this.inviteTimer);
@@ -349,6 +358,7 @@ export class WatchSync extends EventEmitter {
       if (this.closing) throw new Error('Torflix is closing.');
     } catch (err) {
       server.close();
+      if (err.code === 'EADDRINUSE') throw new Error('This TCP port is in use. Choose a different port or use automatic selection.');
       throw err;
     }
     server.removeAllListeners('error');
@@ -443,6 +453,7 @@ export class WatchSync extends EventEmitter {
       const data = open(key, 'response:' + challenge + ':' + packet.subarray(0, 12).toString('hex'), await readBody(reply.body, MAX_PACKET));
       return { remote: data?.rows === undefined ? null : snapshot(data.rows), seen: DIGEST.test(data?.seen) ? data.seen : null };
     } catch {
+      if (link.routed) throw new Error('Check the code and allowed device address. Your router must allow this device to reach ' + link.host + ' on TCP port ' + link.port + '.');
       throw new Error('Could not sync. Check the pairing code and keep Torflix open on both devices.');
     } finally {
       if (this.controller === controller) this.controller = null;

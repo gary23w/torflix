@@ -296,7 +296,7 @@ export function createCommands(ctx, platform) {
   if (ctx.watchSync) {
     handle('continueHistory', () => ctx.watchSync.history());
     handle('watchSyncStatus', () => ctx.watchSync.status());
-    handle('watchSyncInvite', (routed) => ctx.watchSync.makeInvite(routed));
+    handle('watchSyncInvite', (routed, port, peer) => ctx.watchSync.makeInvite(routed, port, peer));
     handle('watchSyncConnect', (code, routed) => ctx.watchSync.connect(code, routed));
     handle('watchSyncDisconnect', () => ctx.watchSync.disconnect());
   }

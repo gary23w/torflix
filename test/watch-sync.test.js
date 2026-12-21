@@ -296,3 +296,36 @@ test('routed watch sync requires opt-in and pins the authenticated private peer'
     assert.equal(allowsWatchPeer(address, [], { routed: true }), false);
   }
 });
+
+test('sync settings validate the port and restrict routed invitations before pairing', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'torflix-network-'));
+  const devices = ['host', 'other'].map((name) => {
+    const dataDir = path.join(root, name);
+    return new WatchSync({ dataDir, library: new Library(dataDir), networks });
+  });
+  const [host, other] = devices;
+  t.after(async () => {
+    await Promise.all(devices.map((sync) => sync.close()));
+    await rm(root, { recursive: true, force: true });
+  });
+  for (const port of [1, 1023, 65536, -1, 5555.5, '5555']) {
+    await assert.rejects(host.makeInvite(false, port), /TCP port/);
+  }
+  await assert.rejects(host.makeInvite(false, 0, '10.1.2.3'), /private IPv4/);
+  await assert.rejects(host.makeInvite(true, 0, '203.0.113.2'), /private IPv4/);
+  const { port } = await host.makeInvite();
+  await assert.rejects(other.makeInvite(false, port), /in use/);
+  assert.equal(other.status().invite, null);
+  await host.disconnect();
+  other.networks = async () => [{ address: '192.168.1.2', netmask: '255.255.255.0' }];
+  const status = await other.makeInvite(true, port, '10.1.2.3');
+  assert.equal(status.port, port);
+  assert.equal(status.peer, '10.1.2.3');
+  assert.equal(status.routed, true);
+  assert.ok(status.invite.codes[0].startsWith('192.168.1.2:' + port + '/'));
+  assert.equal(allowsWatchPeer('10.1.2.4', [], status), false);
+  assert.equal(allowsWatchPeer('10.1.2.3', [], status), true);
+  await other.disconnect();
+  assert.equal(other.status().port, null);
+  assert.equal(other.status().peer, null);
+});

@@ -9,10 +9,13 @@
 
 package io.torflix.app
 
+import android.app.AlertDialog
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.RectF
 import android.os.SystemClock
+import android.text.InputType
+import android.widget.EditText
 import org.json.JSONObject
 import kotlin.math.floor
 import kotlin.math.max
@@ -675,6 +678,35 @@ private class SearchOptionsScreen(app: TvShell) : ListScreen(app) {
 
 private class SyncScreen(app: TvShell) : ListScreen(app) {
     override val crumb = "Continue watching sync"
+    private var port = 0
+    private var peer = ""
+
+    private fun editNetwork(title: String, value: String, hint: String, numeric: Boolean, save: (String) -> Boolean) {
+        val field = EditText(app.context).apply {
+            inputType = if (numeric) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            setText(value)
+            selectAll()
+            this.hint = hint
+            setTextColor(TEXT)
+            setHintTextColor(MUTED)
+        }
+        val dialog = AlertDialog.Builder(app.context, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle(title)
+            .setView(field)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save", null)
+            .create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if (save(field.text.toString().trim())) {
+                dialog.dismiss()
+                enter()
+            } else {
+                field.error = hint
+            }
+        }
+    }
+
     override fun enter() = call("watchSyncStatus", emptyList(), ::build, ::failed)
 
     override fun onEvent(name: String, payload: Any?) {
@@ -699,7 +731,10 @@ private class SyncScreen(app: TvShell) : ListScreen(app) {
             for (i in 0 until codes.length()) entries.add(Entry(codes.getString(i), "", null) {})
         }
         if (paired || codes != null) {
-            val state = if (status.yes("online")) "Connected" else "Waiting for the other device"
+            val mode = if (status.yes("routed")) "Trusted subnets" else "Same subnet"
+            val address = status.optString("peer").takeUnless { status.isNull("peer") } ?: ""
+            entries.add(Entry("$mode · TCP ${status.optInt("port")}", address, null) {})
+            val state = if (!paired) "Stop showing this code" else if (status.yes("online")) "Connected" else "Waiting for the other device"
             entries.add(Entry(if (paired) "Disconnect" else "Cancel pairing", state, null) {
                 call("watchSyncDisconnect", emptyList(), ::build, ::failed)
             })
@@ -708,12 +743,29 @@ private class SyncScreen(app: TvShell) : ListScreen(app) {
                 entries.add(Entry(title, detail, null) {
                     if (!loading) {
                         loading = true
-                        call("watchSyncInvite", listOf(routed), ::build, ::failed)
+                        val allowed = peer.takeIf { routed && it.isNotBlank() }
+                        call("watchSyncInvite", listOf(routed, port, allowed), ::build, ::failed)
                     }
                 })
             }
             invite("Pair with computer", "Share titles and watch progress on the same subnet.", false)
-            invite("Pair across trusted subnets", "Enable on both devices. Your router must allow direct connections.", true)
+            invite("Pair across trusted subnets", "Enable on both devices. Allow the computer to reach this TV on the sync port.", true)
+            val selected = if (port == 0) "" else port.toString()
+            entries.add(Entry("TCP port · " + selected.ifEmpty { "Automatic" }, "Kept while paired. Never forward this port from the internet.", null) {
+                editNetwork("Sync port", selected, "1024–65535 or blank for automatic", true) { text ->
+                    val number = if (text.isBlank()) 0 else text.toIntOrNull() ?: return@editNetwork false
+                    if (number != 0 && number !in 1024..65535) return@editNetwork false
+                    port = number
+                    true
+                }
+            })
+            entries.add(Entry("Allowed computer · " + peer.ifEmpty { "First to pair" }, "For trusted subnets only. Leave blank to remember the first authenticated computer.", null) {
+                editNetwork("Computer IPv4 address", peer, "Private IPv4 address or blank", false) { text ->
+                    if (text.isNotEmpty() && !android.util.Patterns.IP_ADDRESS.matcher(text).matches()) return@editNetwork false
+                    peer = text
+                    true
+                }
+            })
         }
         focus = min(focus, entries.lastIndex)
         app.redraw()
