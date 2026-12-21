@@ -28,7 +28,6 @@ import { UpdateNotice } from './views/updates.js';
 import { BridgePrompt } from './views/bridge-prompt.js';
 import { PrototypeNotice } from './views/prototype-notice.js';
 import { APP_URL, appLink } from '../shared/app-link.js';
-import { isTv, startTv } from './lib/tv.js';
 
 const api = window.tp;
 const updates = api.platform !== 'web' && api.checkForUpdates ? new UpdateNotice(api) : null;
@@ -36,8 +35,6 @@ const updates = api.platform !== 'web' && api.checkForUpdates ? new UpdateNotice
 const bridgePrompt = api.platform === 'web' ? new BridgePrompt(api, { onJoin: () => navigate('community') }) : null;
 // In a browser tab, Torflix says it is an experimental prototype: a notice and a tag in the rail.
 const prototypeNotice = api.platform === 'web' ? new PrototypeNotice(api) : null;
-/** On Android TV, the TV's own player plays the video (see player.js). */
-const native = isTv(api) ? (window.tpNative ?? null) : null;
 const DOWNLOADS_POLL_MS = 2000;
 const READINESS_POLL_MS = 4000;
 
@@ -166,7 +163,7 @@ const titleView = new TitleView(views.title, {
   onError,
   onDiscussion: (el, name) => {
     // Without Social the "Members' reviews" section goes too: the stylesheet hides it with
-    // :has(), which TV WebViews older than 105 lack.
+    // :has(), which older browsers lack.
     const section = el.closest('.title-social');
     if (section) section.hidden = !settings().community?.service;
     if (!settings().community?.service) return;
@@ -286,11 +283,6 @@ const player = new Player(stage, {
   },
   onError,
   nextItem: () => Q.nextItem(state.queue),
-  native,
-  // Back out of the TV's player: back to where Play was pressed; the stream stays open.
-  onLeave: () => {
-    if (currentView === 'player') nav.back();
-  },
 });
 
 function itemFor(torrent, file) {
@@ -324,9 +316,7 @@ function showView(entry) {
   if (entry.view === 'community') communityView.show();
   if (entry.view === 'settings') settingsView.refresh();
   if (entry.view === 'open') setTimeout(() => openView.focus(), 0);
-  // Not on a TV: there, focusing the box brings up the on-screen keyboard over the page; it
-  // waits for OK on the box.
-  if (entry.view === 'search' && !entry.searchId && !isTv(api)) setTimeout(() => searchView.focus(), 0);
+  if (entry.view === 'search' && !entry.searchId) setTimeout(() => searchView.focus(), 0);
   bottomBar.classList.toggle('hidden', entry.view === 'player');
   updateRail();
 }
@@ -486,8 +476,6 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
   markBusy([item.source, item.infoHash], true);
   stage.classList.remove('idle');
   nav.go({ view: 'player' });
-  // On a TV its own player opens now, while the torrent is found.
-  if (native) player.prepareNative(seq, item.title);
   state.opening = item.title;
   showLoadingStage(item.title);
   // No peer sending even the torrent's details in time: another copy may have live peers.
@@ -516,7 +504,6 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
       await saveQueue(Q.setCurrent(queue, item.id));
       queuePanel.renderList();
       replace(stage, player.el);
-      if (native) player.resumeNative();
       return;
     }
     // The file is known now: remember it so the item always plays the same file.
@@ -544,7 +531,6 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
   } catch (err) {
     // Overtaken by a newer Play: not an error, and not this press's to show.
     if (seq !== playSeq || err.kind === 'superseded') return;
-    if (native) player.cancelNative(seq);
     state.playing = null;
     queuePanel.renderList();
     // In a browser tab, what a tab could not start may play in the app, which reaches the whole swarm.
@@ -776,10 +762,6 @@ api.on('open-torrent', (req) => {
   else if (req.kind === 'file' && req.value instanceof Uint8Array) openFile(req.value, req.name ?? '');
 });
 
-// Android TV: what the TV's player reports, and the remote.
-if (native) api.on('native-player', (ev) => player.handleNative(ev));
-const tv = isTv(api) ? startTv({ api, nav, exit: () => window.tpNative?.exit() }) : null;
-
 // ----- keyboard, mouse, drag and drop -----
 
 document.addEventListener('keydown', (e) => {
@@ -853,10 +835,9 @@ window.addEventListener('drop', async (e) => {
   showIdleStage();
   await refreshTorrents();
   showView(nav.current);
-  tv?.ensureFocus();
   api.rendererReady().catch(() => {});
   prototypeNotice?.offer();
-  if (updates && !native) {
+  if (updates) {
     void updates.check();
     setInterval(() => { if (!document.hidden) void updates.check(); }, 24 * 60 * 60 * 1000);
   }
