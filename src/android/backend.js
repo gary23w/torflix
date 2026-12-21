@@ -55,7 +55,8 @@ if (!dataDir || !downloadDir) {
   console.error('[backend] TORFLIX_DATA and TORFLIX_DOWNLOADS are required.');
   process.exit(2);
 }
-const ICON = path.join(process.env.TORFLIX_STATIC || path.resolve(here, '..', '..'), 'assets', 'icon.png');
+const ASSETS = path.join(process.env.TORFLIX_STATIC || path.resolve(here, '..', '..'), 'assets');
+const ICON = path.join(ASSETS, 'icon.png');
 
 main().catch((err) => {
   console.error('[backend] start-up failed:', err?.stack ?? err);
@@ -106,7 +107,7 @@ async function main() {
       volumeId = 'private';
       return privateDownloads;
     },
-    phoneAssets: path.join(SERVED.renderer, 'phone'),
+    phoneAssets: path.join(ASSETS, 'phone'),
     share: {
       // The box's name as its owner set it (NodeBackend), else its model.
       deviceName: process.env.TORFLIX_DEVICE_NAME || 'Android TV',
