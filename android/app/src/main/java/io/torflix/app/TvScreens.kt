@@ -654,8 +654,8 @@ private class SearchOptionsScreen(app: TvShell) : ListScreen(app, settingsList =
         }
         entries.clear()
         val selected = search.str("audioLanguage") ?: ""
-        entries.add(Entry("Preferred audio language", choices[selected] ?: selected, null) {
-            app.push(object : ListScreen(app) {
+        entries.add(Entry("Preferred audio language", "Choose which audio languages to include in Search.", null, choices[selected] ?: selected, submenu = true) {
+            app.push(object : ListScreen(app, settingsList = true) {
                 override val crumb = "Preferred audio language"
                 init {
                     for ((code, name) in choices) {
@@ -671,10 +671,67 @@ private class SearchOptionsScreen(app: TvShell) : ListScreen(app, settingsList =
         for (provider in options.arr("providers").objects()) {
             val key = provider.str("key") ?: continue
             val enabled = search.yes(key)
-            val label = provider.str("name") + if (enabled) " · on" else " · off"
-            entries.add(Entry(label, provider.str("location") ?: "", null) { changeSetting("search", key, !enabled) })
+            val label = provider.str("name") ?: key
+            entries.add(Entry(label, provider.str("location") ?: "", null, if (enabled) "On" else "Off") { changeSetting("search", key, !enabled) })
         }
         app.redraw()
+    }
+}
+
+private fun TvScreen.editSetting(title: String, value: String, hint: String, numeric: Boolean, confirm: String = "Save", save: (String) -> Boolean) {
+    val density = app.resources.displayMetrics.density
+    val space = (20 * density).toInt()
+    val field = EditText(app.context).apply {
+        setSingleLine()
+        setPadding(space, space / 2, space, space / 2)
+        background = GradientDrawable().apply {
+            cornerRadius = 10 * density
+            setColor(BG)
+            setStroke(max(2, (2 * density).toInt()), ACCENT)
+        }
+        inputType = if (numeric) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        setText(value)
+        selectAll()
+        this.hint = hint
+        setTextColor(TEXT)
+        setHintTextColor(MUTED)
+    }
+    val dialog = AlertDialog.Builder(app.context, android.R.style.Theme_Material_Dialog_Alert)
+        .setTitle(title)
+        .setMessage(hint)
+        .setView(android.widget.FrameLayout(app.context).apply {
+            setPadding(space, space / 2, space, 0)
+            addView(field)
+        })
+        .setNegativeButton("Cancel", null)
+        .setPositiveButton(confirm, null)
+        .create()
+    dialog.show()
+    dialog.window?.setBackgroundDrawable(GradientDrawable().apply {
+        setColor(SURFACE)
+        cornerRadius = 16 * density
+    })
+    for (id in listOf(AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_POSITIVE)) {
+        dialog.getButton(id).apply {
+            isAllCaps = false
+            setTextColor(TEXT)
+            background = android.graphics.drawable.StateListDrawable().apply {
+                for (state in listOf(intArrayOf(android.R.attr.state_focused), intArrayOf(android.R.attr.state_pressed), intArrayOf())) {
+                    addState(state, GradientDrawable().apply {
+                        setColor(if (state.isEmpty()) SURFACE_2 else ACCENT)
+                        cornerRadius = 8 * density
+                    })
+                }
+            }
+        }
+    }
+    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        if (save(field.text.toString().trim())) {
+            dialog.dismiss()
+            enter()
+        } else {
+            field.error = hint
+        }
     }
 }
 
@@ -682,63 +739,6 @@ private class SyncScreen(app: TvShell) : ListScreen(app, settingsList = true) {
     override val crumb = "Continue watching sync"
     private var port = 0
     private var peer = ""
-
-    private fun editNetwork(title: String, value: String, hint: String, numeric: Boolean, save: (String) -> Boolean) {
-        val density = app.resources.displayMetrics.density
-        val space = (20 * density).toInt()
-        val field = EditText(app.context).apply {
-            setSingleLine()
-            setPadding(space, space / 2, space, space / 2)
-            background = GradientDrawable().apply {
-                cornerRadius = 10 * density
-                setColor(BG)
-                setStroke(max(2, (2 * density).toInt()), ACCENT)
-            }
-            inputType = if (numeric) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-            setText(value)
-            selectAll()
-            this.hint = hint
-            setTextColor(TEXT)
-            setHintTextColor(MUTED)
-        }
-        val dialog = AlertDialog.Builder(app.context, android.R.style.Theme_Material_Dialog_Alert)
-            .setTitle(title)
-            .setMessage(hint)
-            .setView(android.widget.FrameLayout(app.context).apply {
-                setPadding(space, space / 2, space, 0)
-                addView(field)
-            })
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Save", null)
-            .create()
-        dialog.show()
-        dialog.window?.setBackgroundDrawable(GradientDrawable().apply {
-            setColor(SURFACE)
-            cornerRadius = 16 * density
-        })
-        for (id in listOf(AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_POSITIVE)) {
-            dialog.getButton(id).apply {
-                isAllCaps = false
-                setTextColor(TEXT)
-                background = android.graphics.drawable.StateListDrawable().apply {
-                    for (state in listOf(intArrayOf(android.R.attr.state_focused), intArrayOf(android.R.attr.state_pressed), intArrayOf())) {
-                        addState(state, GradientDrawable().apply {
-                            setColor(if (state.isEmpty()) SURFACE_2 else ACCENT)
-                            cornerRadius = 8 * density
-                        })
-                    }
-                }
-            }
-        }
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            if (save(field.text.toString().trim())) {
-                dialog.dismiss()
-                enter()
-            } else {
-                field.error = hint
-            }
-        }
-    }
 
     override fun enter() = call("watchSyncStatus", emptyList(), ::build, ::failed)
 
@@ -785,16 +785,16 @@ private class SyncScreen(app: TvShell) : ListScreen(app, settingsList = true) {
             invite("Pair across trusted subnets", "Enable on both devices. Allow the computer to reach this TV on the sync port.", true)
             val selected = if (port == 0) "" else port.toString()
             entries.add(Entry("TCP port", "Keep the same port while paired. Only allow connections from your private network.", null, selected.ifEmpty { "Automatic" }) {
-                editNetwork("Sync port", selected, "1024–65535 or blank for automatic", true) { text ->
-                    val number = if (text.isBlank()) 0 else text.toIntOrNull() ?: return@editNetwork false
-                    if (number != 0 && number !in 1024..65535) return@editNetwork false
+                editSetting("Sync port", selected, "1024–65535 or blank for automatic", true) { text ->
+                    val number = if (text.isBlank()) 0 else text.toIntOrNull() ?: return@editSetting false
+                    if (number != 0 && number !in 1024..65535) return@editSetting false
                     port = number
                     true
                 }
             })
             entries.add(Entry("Allowed computer", "For trusted subnets only. Leave blank to remember the first authenticated computer.", null, peer.ifEmpty { "First to pair" }) {
-                editNetwork("Computer IPv4 address", peer, "Private IPv4 address or blank", false) { text ->
-                    if (text.isNotEmpty() && !android.util.Patterns.IP_ADDRESS.matcher(text).matches()) return@editNetwork false
+                editSetting("Computer IPv4 address", peer, "Private IPv4 address or blank", false) { text ->
+                    if (text.isNotEmpty() && !android.util.Patterns.IP_ADDRESS.matcher(text).matches()) return@editSetting false
                     peer = text
                     true
                 }
@@ -824,8 +824,8 @@ private class RemoteScreen(app: TvShell) : ListScreen(app, settingsList = true) 
         val enabled = app.settings.obj("network").yes("phoneRemote")
         message = status.str("error")
         entries.clear()
-        entries.add(Entry(if (enabled) "Turn remote off" else "Enable phone remote",
-            "Use only on trusted Wi-Fi. Commands and keys travel over plain HTTP.", null) {
+        entries.add(Entry("Phone remote",
+            "Use only on trusted Wi-Fi. Commands and keys travel over plain HTTP.", null, if (enabled) "On" else "Off") {
             changeSetting("network", "phoneRemote", !enabled)
         })
         if (status.yes("running")) {
@@ -1251,9 +1251,28 @@ class TitleScreen(app: TvShell, private val item: JSONObject) : TvScreen(app) {
     }
 }
 
-/** A list to pick from. */
+private val settingsIcons = linkedMapOf(
+    "Playback" to "player",
+    "Downloads & storage" to "download",
+    "Search" to "search",
+    "Connectivity" to "external",
+    "About" to "info",
+    "Find a setting" to "search",
+)
+
+// Keep the same 24-unit navigation paths as the desktop renderer in lib/dom.js.
+private val settingsDrawables = mapOf(
+    "player" to R.drawable.settings_player,
+    "download" to R.drawable.settings_download,
+    "search" to R.drawable.settings_search,
+    "external" to R.drawable.settings_external,
+    "info" to R.drawable.settings_info,
+    "chevronRight" to R.drawable.settings_chevronright,
+)
+
 open class ListScreen(app: TvShell, private val settingsList: Boolean = false) : TvScreen(app) {
-    class Entry(val title: String, val detail: String, val tone: String?, val value: String? = null, val onPick: () -> Unit)
+    class Entry(val title: String, val detail: String, val tone: String?, val value: String? = null,
+                val submenu: Boolean = false, val cycle: String? = null, val onPick: () -> Unit)
 
     open val crumb = ""
     open val empty = "Nothing here yet."
@@ -1296,7 +1315,20 @@ open class ListScreen(app: TvShell, private val settingsList: Boolean = false) :
         app.hints(c, listOf(OK to "Choose", BACK to "Back"))
     }
 
+    private var previousFocus = -1
+    private var focusTime = 0L
     private val surface by lazy { Paint(Paint.ANTI_ALIAS_FLAG) }
+
+    private val icons by lazy {
+        settingsDrawables.mapValues { app.context.getDrawable(it.value)?.mutate() }
+    }
+
+    private fun settingIcon(c: Canvas, name: String, x: Float, y: Float, colour: Int) {
+        val icon = icons[name] ?: return
+        icon.setTint(colour)
+        icon.setBounds(x.toInt(), y.toInt(), x.toInt() + 24, y.toInt() + 24)
+        icon.draw(c)
+    }
 
     private fun panel(c: Canvas, box: RectF, colour: Int, radius: Float = 12f) {
         surface.color = colour
@@ -1305,6 +1337,14 @@ open class ListScreen(app: TvShell, private val settingsList: Boolean = false) :
 
     /** With a remote there is always a selection. Touch screens keep the help beside its control. */
     private fun drawSettings(c: Canvas, x: Float, top: Float, width: Float, bottom: Float) {
+        val now = SystemClock.uptimeMillis()
+        if (previousFocus != focus) {
+            focusTime = if (previousFocus < 0) 0L else now
+            previousFocus = focus
+        }
+        val progress = if (android.os.Build.VERSION.SDK_INT >= 26 && !android.animation.ValueAnimator.areAnimatorsEnabled()) 1f
+            else ((now - focusTime) / 130f).coerceIn(0f, 1f)
+        if (progress < 1f) app.postInvalidateOnAnimation()
         val wide = !app.narrow && !app.touch
         val inset = if (wide) width * 0.36f else 0f
         val left = x + inset
@@ -1346,16 +1386,25 @@ open class ListScreen(app: TvShell, private val settingsList: Boolean = false) :
             val on = i == focus && !app.touch
             val box = RectF(left, y, right, y + step - 8)
             if (on) panel(c, box, ACCENT)
-            panel(c, RectF(box).apply { inset(2f, 2f) }, if (on) Color.rgb(61, 31, 34) else SURFACE, 10f)
+            panel(c, RectF(box).apply { inset(2f, 2f) }, if (on) Color.rgb(38 + (23 * progress).toInt(), 31, 34) else SURFACE_2, 10f)
             val detail = !wide && item.detail.isNotBlank()
             val mid = if (detail) y + 24 else box.centerY()
             val value = item.value
             var end = right - 20
-            if (value != null) {
+            if (item.submenu) {
+                settingIcon(c, "chevronRight", end - 24, mid - 12, if (on) TEXT else MUTED)
+                end -= 34
+            }
+            if (value == "On" || value == "Off") {
+                val enabled = value == "On"
+                panel(c, RectF(end - 52, mid - 15, end, mid + 15), if (enabled) ACCENT else Color.DKGRAY, 15f)
+                surface.color = if (enabled) TEXT else Color.LTGRAY
+                c.drawCircle(end - if (enabled) 15 else 37, mid, 11f, surface)
+                end -= 66
+            } else if (value != null) {
                 val label = app.fonts.fit(value, 17, box.width() * 0.43f, true)
                 val size = app.fonts.width(label, 17, true) + 28
-                val colour = if (value == "On") ACCENT else SURFACE_3
-                panel(c, RectF(end - size, mid - 16, end, mid + 16), colour, 16f)
+                panel(c, RectF(end - size, mid - 16, end, mid + 16), SURFACE_3, 16f)
                 app.text(c, label, end - size / 2, mid - 10, 17, TEXT, true, true)
                 end -= size + 14
             }
@@ -1364,7 +1413,13 @@ open class ListScreen(app: TvShell, private val settingsList: Boolean = false) :
                 "warn" -> YELLOW
                 else -> TEXT
             }
-            app.text(c, app.fonts.fit(item.title, 21, end - left - 22, true), left + 22, mid - 13, 21, ink, true)
+            var start = left + 22
+            val symbol = settingsIcons[item.title]
+            if (symbol != null) {
+                settingIcon(c, symbol, start, mid - 12, if (on) TEXT else MUTED)
+                start += 38
+            }
+            app.text(c, app.fonts.fit(item.title, 21, end - start, true), start, mid - 13, 21, ink, true)
             if (detail) {
                 for ((j, text) in app.fonts.wrap(item.detail, 16, box.width() - 44, 2).withIndex()) {
                     app.text(c, text, left + 22, y + 41 + j * 20, 16, MUTED)
@@ -1824,8 +1879,17 @@ class SearchScreen(app: TvShell) : TvScreen(app) {
     }
 }
 
-class SettingsScreen(app: TvShell) : ListScreen(app, settingsList = true) {
-    override val crumb = "Settings"
+class SettingsScreen(app: TvShell, private val group: String? = null) : ListScreen(app, settingsList = true) {
+    override val crumb = group ?: "Settings"
+    private var query = ""
+
+    override fun onAction(action: String) {
+        if (action == "b" && query.isNotEmpty()) {
+            query = ""
+            focus = 0
+            build()
+        } else super.onAction(action)
+    }
     /** Whether the entries were last written for touch ("Tap to change") or for keys. */
     private var builtForTouch: Boolean? = null
 
@@ -1840,34 +1904,69 @@ class SettingsScreen(app: TvShell) : ListScreen(app, settingsList = true) {
         val speed = if (limit == 0) "no limit" else (if (mb == floor(mb)) "${mb.toInt()}" else "$mb") + " MB/s"
         val change = if (app.touch) "Tap to change." else "Use left or right to change."
         entries.clear()
-        entries.add(Entry("Download speed", "Limit bandwidth to keep playback smooth. $change", null, speed.replaceFirstChar { it.uppercase() }) { cycle("speed", 1) })
-        entries.add(Entry("Video storage limit", "Remove older cached videos when space runs low. $change", null, if (cache == null) "No limit" else "$cache GB") { cycle("cache", 1) })
+        if (group == null) {
+            entries.add(Entry("Find a setting", query.ifEmpty { "Search by name or description." }, null, submenu = true) {
+                editSetting("Find a setting", query, "Try subtitles, storage or sync", false, "Search") {
+                    query = it
+                    focus = 0
+                    true
+                }
+            })
+            if (query.isEmpty()) {
+                fun section(title: String, detail: String, open: () -> Unit = { app.push(SettingsScreen(app, title)) }) {
+                    entries.add(Entry(title, detail, null, submenu = true, onPick = open))
+                }
+                section("Playback", "Subtitles and Smart Playback")
+                section("Downloads & storage", "Download speed, storage limits, drives and automatic clean-up")
+                section("Search", "Preferred audio language and search providers") { app.push(SearchOptionsScreen(app)) }
+                section("Connectivity", "Phone remote and Continue watching sync")
+                section("About", "Torflix ${BuildConfig.VERSION_NAME} and updates")
+                message = null
+                app.redraw()
+                return
+            }
+        }
+        var category = ""
+        fun add(item: Entry) {
+            if (group == category || (query.isNotEmpty() &&
+                    "$category ${item.title} ${item.detail}".contains(query, ignoreCase = true))) entries.add(item)
+        }
+        category = "Downloads & storage"
+        add(Entry("Download speed", "Limit bandwidth to keep playback smooth. $change", null, speed.replaceFirstChar { it.uppercase() }, cycle = "speed") { cycle("speed", 1) })
+        add(Entry("Video storage limit", "Remove older cached videos when space runs low. $change", null, if (cache == null) "No limit" else "$cache GB", cycle = "cache") { cycle("cache", 1) })
         val subtitles = s.obj("playback").yes("subtitlesByDefault")
-        entries.add(Entry("Subtitles", "Show subtitles by default when available. You can change tracks during playback.", null, if (subtitles) "On" else "Off") { cycle("subs", 1) })
+        category = "Playback"
+        add(Entry("Subtitles", "Show subtitles by default when available. You can change tracks during playback.", null, if (subtitles) "On" else "Off", cycle = "subs") { cycle("subs", 1) })
         val smart = s.obj("playback")?.opt("switchDeadCopies") != false
-        entries.add(Entry("Smart Playback", "Automatically try another copy if playback stalls. You can also switch copies manually.", null, if (smart) "On" else "Off") {
+        add(Entry("Smart Playback", "Automatically try another copy if playback stalls. You can also switch copies manually.", null, if (smart) "On" else "Off") {
             changeSetting("playback", "switchDeadCopies", !smart)
         })
-        entries.add(Entry("Search", "Audio language and index providers", null) { app.push(SearchOptionsScreen(app)) })
+        category = "Search"
+        add(Entry("Search", "Preferred audio language and search providers", null, submenu = true) { app.push(SearchOptionsScreen(app)) })
         val permanent = s.obj("storage").str("offlineRetention") == "permanent"
-        entries.add(Entry("Keep downloads", "Choose how long to keep new offline videos.", null, if (permanent) "Permanent" else "Temporary") {
+        category = "Downloads & storage"
+        add(Entry("Keep downloads", "Choose how long to keep new offline videos.", null, if (permanent) "Permanent" else "Temporary") {
             changeSetting("storage", "offlineRetention", if (permanent) "temporary" else "permanent")
         })
         val clean = s.obj("storage").yes("cleanWatchedOnLowSpace")
-        entries.add(Entry("Clear watched videos", "Free up space by removing eligible watched videos when storage runs low.", null, if (clean) "On" else "Off") {
+        add(Entry("Clear watched videos", "Free up space by removing eligible watched videos when storage runs low.", null, if (clean) "On" else "Off") {
             changeSetting("storage", "cleanWatchedOnLowSpace", !clean)
         })
-        entries.add(Entry("Download storage", "Check free space, change drive or clear cached videos.", null) {
+        add(Entry("Download storage", "Check free space, change drive or clear cached videos.", null, submenu = true) {
             app.push(StorageScreen(app))
         })
-        entries.add(Entry("Phone remote", "Pair and manage phones on trusted Wi-Fi.", null) { app.push(RemoteScreen(app)) })
-        entries.add(Entry("Continue watching sync", "Resume films and episodes on another device. Configure pairing and network access.", null) { app.push(SyncScreen(app)) })
-        entries.add(Entry("Check for updates", "Torflix ${BuildConfig.VERSION_NAME} for Android. Check GitHub for a newer release.", null) { app.checkForUpdates() })
+        category = "Connectivity"
+        add(Entry("Phone remote", "Pair and manage phones on trusted Wi-Fi.", null, submenu = true) { app.push(RemoteScreen(app)) })
+        add(Entry("Continue watching sync", "Resume films and episodes on another device. Configure network access, TCP port and allowed computer.", null, submenu = true) { app.push(SyncScreen(app)) })
+        category = "About"
+        add(Entry("Check for updates", "Torflix ${BuildConfig.VERSION_NAME} for Android. Check GitHub for a newer release.", null) { app.checkForUpdates() })
+        if (query.isNotEmpty()) message = if (entries.size == 1) "No matches. Try another search." else "Results for \"$query\""
+        focus = focus.coerceIn(0, entries.lastIndex)
         app.redraw()
     }
 
     override fun otherAction(action: String) {
-        if (action == "left" || action == "right") cycle(listOf("speed", "cache", "subs").getOrNull(focus), if (action == "right") 1 else -1)
+        if (action == "left" || action == "right") cycle(entries.getOrNull(focus)?.cycle, if (action == "right") 1 else -1)
     }
 
     private fun cycle(which: String?, step: Int) {
@@ -1902,7 +2001,8 @@ class SettingsScreen(app: TvShell) : ListScreen(app, settingsList = true) {
         val width = app.w - 2 * m
         app.header(c, crumb)
         drawList(c, m, 100f, width, app.h - 50)
-        app.hints(c, listOf("◀▶" to "Change", BACK to "Back"))
+        val action = if (entries.getOrNull(focus)?.cycle != null) "◀▶" to "Change" else OK to "Select"
+        app.hints(c, listOf(action, BACK to if (query.isBlank()) "Back" else "Clear search"))
     }
 
     companion object {
