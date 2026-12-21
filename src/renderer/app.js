@@ -43,6 +43,7 @@ const updates = api.platform !== 'web' && api.checkForUpdates ? new UpdateNotice
 const bridgePrompt = api.platform === 'web' ? new BridgePrompt(api, { onJoin: () => navigate('community') }) : null;
 // In a browser tab, Torflix says it is an experimental prototype: a notice and a tag in the rail.
 const prototypeNotice = api.platform === 'web' ? new PrototypeNotice(api) : null;
+const offlineEnabled = typeof api.downloadOffline === 'function';
 const DOWNLOADS_POLL_MS = 2000;
 const READINESS_POLL_MS = 4000;
 
