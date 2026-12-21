@@ -20,3 +20,9 @@ test('a bridge makes a certificate a browser takes by its hash: version 3, P-256
   assert.match(x.subjectAltName, /bridge\.torflix\.invalid/);
   assert.notEqual(makeCert({ now }).hash, made.hash);
 });
+
+test('a serial with redundant leading zeroes still produces a readable certificate', (t) => {
+  t.mock.method(crypto, 'randomBytes', () => Buffer.from('00000123456789abcdef0123456789ab', 'hex'));
+  const cert = new crypto.X509Certificate(makeCert().cert);
+  assert.equal(cert.serialNumber, '0123456789ABCDEF0123456789AB');
+});
