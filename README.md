@@ -422,7 +422,7 @@ FFmpeg's audio decoders are built the same way, a few minutes per processor fami
 wsl -- bash tools/android/build-ffmpeg.sh
 ```
 
-Then the backend and pages are bundled into the app's assets, and the APKs are built (JDK 17):
+Then the backend is bundled into the app's assets, and the APKs are built (JDK 17):
 
 ```bash
 npm run android:build
@@ -531,14 +531,14 @@ src/renderer/    the sandboxed UI: app.js (shell), views/ (title.js: title pages
 src/shared/      pure logic: release-name parsing, quality and ranking, other copies, file kinds, episodes, subtitles
 src/shared/meta/ title information from Wikipedia, Wikidata and TVmaze (the app and the service share it)
 meta/            the metadata service on Vercel
-src/android/     the Android backend and its bridge, and the page's `window.tp` over it (tp-shim.js)
+src/android/     the Android backend and its loopback bridge to the app's screens
 android/         the Android TV app: the Pi's screens in Kotlin, Node process, TV player, updater
 src/pi/          the Raspberry Pi backend: the Android bridge's commands and events, and pictures (src/android/images.js)
 pi/              the Raspberry Pi TV app (Python and pygame), its launcher and installer
 tools/pi/        the Raspberry Pi's Node runtime (Alpine, musl), the package, and its check without a Pi
 tools/make-icon.mjs  the icon generator
 tools/meta.mjs   the metadata service: try it locally, deploy it
-tools/android/   bundling the backend and pages, building Node.js and FFmpeg's audio decoders for Android, release APKs
+tools/android/   bundling the backend, building Node.js and FFmpeg's audio decoders for Android, release APKs
 test/            unit tests
 ```
 

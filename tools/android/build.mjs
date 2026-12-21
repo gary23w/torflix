@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //
-// Prepares what the Android app ships: the backend bundled into one file, and the renderer,
-// shared code, icons and bridge shim it serves. By default the output goes where the APK picks
-// it up (android/app/src/main/assets/torflix/); `--out <dir>` writes it elsewhere, e.g. to try
-// the backend on this machine.
+// Prepares what the Android app ships: the backend bundled into one file, and the icon TVs list
+// the box with when it shares to them (assets/icon.png). The app draws its own screens
+// (TvShell.kt), so no page goes with it. By default the output goes where the APK picks it up
+// (android/app/src/main/assets/torflix/); `--out <dir>` writes it elsewhere, e.g. to try the
+// backend on this machine.
 //
 //   node tools/android/build.mjs [--out <dir>]
 
@@ -12,7 +13,6 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { buildTvBridge } from './build-page.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const argOut = process.argv.indexOf('--out');
@@ -49,19 +49,9 @@ await build({
   logLevel: 'warning',
 });
 
-await fsp.cp(path.join(ROOT, 'src', 'renderer'), path.join(OUT, 'renderer'), { recursive: true });
-await fsp.cp(path.join(ROOT, 'src', 'shared'), path.join(OUT, 'shared'), { recursive: true });
-// Icons only: the demo recording stays out of the APK.
+// The share icon, read from TORFLIX_STATIC/assets/ (backend.js). src/shared is in the bundle.
 await fsp.mkdir(path.join(OUT, 'assets'), { recursive: true });
-for (const entry of await fsp.readdir(path.join(ROOT, 'assets'), { withFileTypes: true })) {
-  if (entry.isFile()) await fsp.copyFile(path.join(ROOT, 'assets', entry.name), path.join(OUT, 'assets', entry.name));
-}
-await fsp.mkdir(path.join(OUT, 'android'), { recursive: true });
-const shim = path.join(ROOT, 'src', 'android', 'tp-shim.js');
-if (fs.existsSync(shim)) await fsp.copyFile(shim, path.join(OUT, 'android', 'tp-shim.js'));
-else console.warn('[android] src/android/tp-shim.js is missing: the page will have no window.tp.');
-// The bridge's half that runs in the page, where the WebRTC is (src/android/tv-bridge.js).
-await buildTvBridge(path.join(OUT, 'android', 'tv-bridge.js'));
+await fsp.copyFile(path.join(ROOT, 'assets', 'icon.png'), path.join(OUT, 'assets', 'icon.png'));
 
 const size = (await fsp.stat(path.join(OUT, 'backend.mjs'))).size;
-console.log(`[android] ${path.relative(ROOT, OUT) || OUT}: backend.mjs ${(size / 1048576).toFixed(1)} MiB, renderer, shared, assets, android`);
+console.log(`[android] ${path.relative(ROOT, OUT) || OUT}: backend.mjs ${(size / 1048576).toFixed(1)} MiB, assets/icon.png`);

@@ -119,7 +119,7 @@ test('opening follows the replacement copy, while a new Play supersedes both att
   }
 });
 
-test('verified offline playback prepares the native player before opening a different or resumed stream', async () => {
+test('offline verification precedes loading a new stream or resuming the current one', async () => {
   const source = readFileSync(new URL('../src/renderer/app.js', import.meta.url), 'utf8');
   const play = source.slice(source.indexOf('async function playItem('), source.indexOf('/** A release name short enough'));
   for (const streamId of [7, 8]) {
@@ -130,30 +130,22 @@ test('verified offline playback prepares the native player before opening a diff
     const old = { ...info, streamId: 7 };
     const state = { playing: { info: old, itemId: 'previous' }, queue: { items: [] } };
     const player = Object.assign(Object.create(Player.prototype), {
-      info: old, nativePosition: 12,
-      native: {
-        prepare: (data) => events.push(['prepare', JSON.parse(data).playId]),
-        play: (data) => events.push(['play', JSON.parse(data).streamId]),
-      },
-      settings: () => ({ playback: { defaultSpeed: 1 } }),
-      nativeSubtitles: () => [], renderCenter() {},
-      load(next, sequence) {
-        this.info = next;
-        assert.equal(this.playNative(next, 0, sequence), true);
-      },
+      info: old, video: { paused: true, ended: false },
+      togglePlay() { events.push(['resume', this.info.streamId]); },
+      load(next) { events.push(['play', next.streamId]); },
     });
     const outcome = runInNewContext(play + '; playItem(item, state.queue, { start: { offlineOnly: true } });', {
-      state, item: { id: 'next', title: 'Fixture', source: 'fixture' }, performance, native: true, bridgePrompt: null, player,
+      state, item: { id: 'next', title: 'Fixture', source: 'fixture' }, performance, bridgePrompt: null, player,
       copyRun: {}, playSeq: 0, setTimeout, clearTimeout, NO_DATA_MS: 20000, Q,
       markBusy() {}, stage: { classList: { remove() {} } }, nav: { go() {} }, replace() {},
       api: { startStream: () => opening.promise },
       updateRail() {}, refreshTorrents() {}, showPlayerDiscussion() {}, console: { info() {} },
       onError: assert.fail, showIdleStage: assert.fail,
     });
-    assert.deepEqual(events, [], 'verification precedes the native player launch');
+    assert.deepEqual(events, [], 'verification precedes playback');
     opening.resolve(info);
     assert.equal((await outcome).state, 'opened');
-    assert.deepEqual(events, [['prepare', 1], ['play', streamId]]);
+    assert.deepEqual(events, [[streamId === 7 ? 'resume' : 'play', streamId]]);
   }
 });
 

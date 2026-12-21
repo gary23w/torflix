@@ -659,7 +659,7 @@ export class BrowseView {
       return replace(
         this.rowsEl,
         h('p.empty', { style: { padding: '2rem 2rem 1rem' } }, empty),
-        h('div', { style: { padding: '0 2rem' } }, h('button.btn', { type: 'button', dataset: { key: 'browse-retry', autofocus: '' }, onclick: () => this.load({ refresh: true }) }, 'Try again')),
+        h('div', { style: { padding: '0 2rem' } }, h('button.btn', { type: 'button', dataset: { key: 'browse-retry' }, onclick: () => this.load({ refresh: true }) }, 'Try again')),
       );
     }
     if (v.hero) {
