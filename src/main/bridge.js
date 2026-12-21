@@ -85,16 +85,11 @@ export class Bridge extends EventEmitter {
    * @param {string[]} opts.trackers WebSocket trackers
    * @param {import('./pipes.js').Pipes} [opts.pipes] joins connections the engine does not
    *   speak to it: where given, a connection an ask came on can become the tab's connection
-   * @param {boolean} [opts.remote] the bridge swarm is joined elsewhere (the TV app's WebView,
-   *   android/tv-bridge.js), which brings each ask here through `answer`
    */
-  constructor({ engine, settings, store, serviceOf, trackers, join = joinBridgeSwarm, pipes = null, remote = false, fetchImpl = (...a) => fetch(...a), now = Date.now }) {
+  constructor({ engine, settings, store, serviceOf, trackers, join = joinBridgeSwarm, pipes = null, fetchImpl = (...a) => fetch(...a), now = Date.now }) {
     super();
     this.pipes = pipes;
-    this.remote = remote;
     this.running = false;
-    /** Asks said yes to and not fetched yet (`answer`): id -> verdict. */
-    this.accepted = new Map();
     this.engine = engine;
     this.settings = settings;
     this.store = store;
@@ -123,7 +118,7 @@ export class Bridge extends EventEmitter {
   }
 
   get on() {
-    return Boolean((this.engine.webrtc || this.remote) && this.limits.enabled && this.serviceOf());
+    return Boolean(this.engine.webrtc && this.limits.enabled && this.serviceOf());
   }
 
   /** Follows the switch in Settings from here on. */
@@ -154,7 +149,6 @@ export class Bridge extends EventEmitter {
       this.running = false;
       for (const hash of [...this.sessions.keys()]) this.#end(hash);
     }
-    if (this.remote) return;
     if (this.on && !this.swarm && !this.joining) {
       this.joining = this.join({ trackers: this.trackers, offers: 0, onPeer: (ch) => this.take(ch) })
         .then((swarm) => {
@@ -301,32 +295,6 @@ export class Bridge extends EventEmitter {
     });
   }
 
-  /**
-   * An ask that came in elsewhere (the TV app's WebView): whether it is served, at once.
-   * `{ ok: true, id }`, then `fetch(id)`, or `{ ok: false, why }`.
-   */
-  async answer(ask) {
-    const verdict = await this.consider(ask).catch(() => ({ ok: false, why: 'failed' }));
-    if (!verdict.ok) return { ok: false, why: verdict.why };
-    const id = `${this.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-    if (this.accepted.size > 100) this.accepted.clear();
-    this.accepted.set(id, verdict);
-    return { ok: true, id };
-  }
-
-  /** Fetches what `answer` said yes to: `{ ok: true, name }` once its details are known. */
-  async fetchAccepted(id) {
-    const verdict = this.accepted.get(id);
-    this.accepted.delete(id);
-    if (!verdict) return { ok: false, why: 'malformed' };
-    try {
-      const entry = await this.serve(verdict);
-      return { ok: true, name: entry.torrent?.name ?? null };
-    } catch {
-      return { ok: false, why: 'notFound' };
-    }
-  }
-
   #newDay() {
     const today = day(this.now());
     if (this.state.day !== today) Object.assign(this.state, { day: today, bytes: 0, members: {} });
@@ -422,7 +390,7 @@ export class Bridge extends EventEmitter {
     this.#newDay();
     return {
       on: this.on,
-      waiting: Boolean(this.swarm) || (this.remote && this.running),
+      waiting: Boolean(this.swarm),
       ready: Boolean(this.signer.key && this.blocklist.hashes),
       fetching: this.sessions.size,
       todayBytes: this.state.bytes,

@@ -11,20 +11,22 @@ export class WatchSyncView {
       type: 'text', maxlength: 128, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false',
       'aria-describedby': 'watch-sync-code-help',
     });
+    this.routed = h('input', { type: 'checkbox' });
+    this.network = h('label.settings-help', null, this.routed, ' Pair across trusted private subnets. Enable on both devices only if your router allows direct connections.');
     this.submit = h('button.btn', { type: 'submit' }, 'Pair device');
     this.form = h('form.watch-sync-form', { onsubmit: (event) => {
       event.preventDefault();
       const code = this.input.value.trim();
-      if (code) void this.run(() => api.watchSyncConnect(code));
+      if (code) void this.run(() => api.watchSyncConnect(code, this.routed.checked));
       else this.input.focus();
     } },
     h('label#watch-sync-code-help', { for: this.input.id }, 'Pairing code from the other device'),
     h('div.watch-sync-actions', null, this.input, this.submit));
-    this.showCode = h('button#watch-sync-show.btn', { type: 'button', onclick: () => this.run(() => api.watchSyncInvite()) }, 'Show pairing code');
+    this.showCode = h('button#watch-sync-show.btn', { type: 'button', onclick: () => this.run(() => api.watchSyncInvite(this.routed.checked)) }, 'Show pairing code');
     this.disconnect = h('button#watch-sync-disconnect.btn', { type: 'button', hidden: true, onclick: () => this.run(() => api.watchSyncDisconnect()) });
     this.el = h('div.watch-sync', null,
       h('p.settings-help', null, 'Share saved positions for films and episodes on your local network. Open Torflix on both devices to sync.'),
-      this.statusLine, this.invite,
+      this.statusLine, this.invite, this.network,
       h('div.watch-sync-actions', null, this.showCode, this.disconnect),
       this.form, this.error);
   }
@@ -39,7 +41,7 @@ export class WatchSyncView {
     const message = paired ? (online ? 'Connected. Watch progress syncs automatically.' : issue ?? 'Waiting for the paired device.') : '';
     setIfChanged(this.statusLine, 'textContent', message);
     this.statusLine.hidden = !message;
-    this.showCode.hidden = this.form.hidden = Boolean(paired || invite);
+    this.network.hidden = this.showCode.hidden = this.form.hidden = Boolean(paired || invite);
     this.disconnect.hidden = !paired && !invite;
     setIfChanged(this.disconnect, 'textContent', paired ? 'Disconnect device' : 'Cancel pairing');
     this.invite.hidden = !invite;
@@ -49,6 +51,7 @@ export class WatchSyncView {
         invite.codes.map((code) => h('code.watch-sync-code', null, code)),
       ]);
     }
+    if (paired || invite) this.routed.checked = false;
     if (paired) this.input.value = '';
     if (inPanel && (focus.hidden || this.form.hidden && this.form.contains(focus))) {
       (this.disconnect.hidden ? this.showCode : this.disconnect).focus({ preventScroll: true });

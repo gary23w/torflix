@@ -704,12 +704,16 @@ private class SyncScreen(app: TvShell) : ListScreen(app) {
                 call("watchSyncDisconnect", emptyList(), ::build, ::failed)
             })
         } else {
-            entries.add(Entry("Pair with computer", "Share titles and watch progress on a trusted network.", null) {
-                if (!loading) {
-                    loading = true
-                    call("watchSyncInvite", emptyList(), ::build, ::failed)
-                }
-            })
+            fun invite(title: String, detail: String, routed: Boolean) {
+                entries.add(Entry(title, detail, null) {
+                    if (!loading) {
+                        loading = true
+                        call("watchSyncInvite", listOf(routed), ::build, ::failed)
+                    }
+                })
+            }
+            invite("Pair with computer", "Share titles and watch progress on the same subnet.", false)
+            invite("Pair across trusted subnets", "Enable on both devices. Your router must allow direct connections.", true)
         }
         focus = min(focus, entries.lastIndex)
         app.redraw()

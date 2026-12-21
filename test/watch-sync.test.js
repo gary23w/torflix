@@ -10,7 +10,7 @@ import { Library } from '../src/main/library.js';
 import { createCommands } from '../src/main/commands.js';
 import { identityOf, progressFor, Titles } from '../src/main/titles.js';
 import { localWatchSnapshot, MAX_WATCH_RECORDS, syncedWatchHistory } from '../src/main/watch-history.js';
-import { WatchSync } from '../src/main/watch-sync.js';
+import { WatchSync, allowsWatchPeer } from '../src/main/watch-sync.js';
 import { titleActions } from '../src/renderer/lib/title-actions.js';
 import { continueWatching } from '../src/renderer/views/browse.js';
 
@@ -279,4 +279,20 @@ test('a peer clock ahead of this device cannot silently replace a local checkpoi
   const [rewound] = syncedWatchHistory([local], [{ ...remote, at: now }], true);
   assert.equal(rewound.positionSecs, 15);
   assert.equal(local.watchCheckpoint.positionSecs, 900);
+});
+
+test('routed watch sync requires opt-in and pins the authenticated private peer', () => {
+  const local = [{ address: '192.168.5.2', netmask: '255.255.255.0' }];
+  const peer = '10.1.1.2';
+  assert.equal(allowsWatchPeer(peer, local, {}), false);
+  assert.equal(allowsWatchPeer(peer, local, { routed: 'true' }), false);
+  assert.equal(allowsWatchPeer(peer, local, { routed: true }), true);
+  assert.equal(allowsWatchPeer(peer, local, { routed: true, peer }), true);
+  assert.equal(allowsWatchPeer('192.168.5.3', local, { routed: true, peer }), false);
+  for (const address of ['172.16.0.1', '172.31.255.1', '192.168.1.2']) {
+    assert.equal(allowsWatchPeer(address, [], { routed: true }), true);
+  }
+  for (const address of ['127.0.0.1', '169.254.169.254', '172.32.0.1', '172.15.0.1', '192.169.0.1', '203.0.113.1', '::1', 'localhost']) {
+    assert.equal(allowsWatchPeer(address, [], { routed: true }), false);
+  }
 });

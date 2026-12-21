@@ -25,6 +25,20 @@ const digestOf = (value) => sha(JSON.stringify(value));
 const encryptionKey = (secret) => createHash('sha256').update('Torflix watch sync v1\0' + secret).digest();
 const packetType = 'application/octet-stream';
 
+// Routed invitations are explicit on both devices. Never expand access for
+// phone controls, file sharing or the playback bridge.
+function privateAddress(ip) {
+  if (!isIPv4(ip)) return false;
+  const [first, second] = ip.split('.').map(Number);
+  return first === 10 || (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168);
+}
+
+export function allowsWatchPeer(ip, networks, pairing) {
+  if (pairing?.routed !== true) return Boolean(networkOf(ip, networks));
+  return privateAddress(ip) && (pairing.peer == null || pairing.peer === ip);
+}
+
 function parseInvite(code) {
   if (typeof code !== 'string' || code.length > 128) return null;
   const m = /^([\d.]+):(\d{1,5})\/([a-f0-9-]+)$/i.exec(code.replace(/\s/g, ''));
@@ -39,6 +53,7 @@ function savedLink(link) {
   if (!link || !TOKEN.test(link.secret) || !TOKEN.test(link.clientId) ||
       !Number.isInteger(link.port) || link.port < 1024 || link.port > 65535) return null;
   if (link.role === 'client' && !isIPv4(link.host)) return null;
+  if (link.routed === true && !privateAddress(link.role === 'host' ? link.peer : link.host)) return null;
   return link.role === 'host' || link.role === 'client' ? link : null;
 }
 
@@ -203,20 +218,21 @@ export class WatchSync extends EventEmitter {
     this.timer.unref?.();
   }
 
-  async makeInvite() {
+  async makeInvite(routed = false) {
+    routed = routed === true;
     if (this.link) throw new Error('Disconnect the current device before pairing again.');
     if (this.busy || this.closing) throw new Error('Watch sync is already changing.');
     this.busy = true;
     try {
       const networks = await this.networks();
-      const addresses = [...new Set(networks.map((net) => net.address).filter(isIPv4))];
+      const addresses = [...new Set(networks.map((net) => net.address).filter(routed ? privateAddress : isIPv4))];
       if (!addresses.length) throw new Error('Connect to your local network to get a pairing code.');
       const port = (this.server ?? await this.#listen()).address().port;
       if (this.closing) throw new Error('Torflix is closing.');
       const secret = newToken();
       const grouped = secret.match(/.{8}/g).join('-').toUpperCase();
       this.invite = {
-        secret, port, expires: Date.now() + INVITE_MS,
+        secret, port, routed, expires: Date.now() + INVITE_MS,
         codes: addresses.slice(0, 6).map((ip) => ip + ':' + port + '/' + grouped),
       };
       clearTimeout(this.inviteTimer);
@@ -231,13 +247,13 @@ export class WatchSync extends EventEmitter {
     }
   }
 
-  async connect(code) {
+  async connect(code, routed = false) {
     if (this.link || this.invite) throw new Error('Disconnect or cancel the current pairing first.');
     if (this.busy || this.closing) throw new Error('Watch sync is already changing.');
     const invite = parseInvite(code);
     if (!invite) throw new Error('Enter the full pairing code shown on the other device.');
     const clientId = this.pending?.secret === invite.secret ? this.pending.clientId : newToken();
-    const link = { ...invite, role: 'client', clientId };
+    const link = { ...invite, role: 'client', clientId, routed: routed === true };
     this.pending = link;
     this.busy = true;
     try {
@@ -357,7 +373,10 @@ export class WatchSync extends EventEmitter {
 
   async #respond(server, request, response) {
     const remote = plainAddress(request.socket.remoteAddress);
-    if (request.url !== ROUTE || request.headers.origin || !networkOf(remote, await this.networks())) throw new Error('Not on the local network.');
+    const networks = await this.networks();
+    if (request.url !== ROUTE || request.headers.origin || !allowsWatchPeer(remote, networks, this.link ?? this.invite)) {
+      throw new Error('Not on an allowed network.');
+    }
     const invite = this.invite;
     const link = this.link;
     const secret = link?.secret ?? (invite?.expires > Date.now() ? invite.secret : null);
@@ -378,7 +397,10 @@ export class WatchSync extends EventEmitter {
     const incoming = data.rows === undefined ? null : snapshot(data.rows);
     const local = this.#local();
     if (!link) {
-      this.#saveLink({ role: 'host', port: invite.port, secret, clientId: data.clientId });
+      // Pin only after authenticating the first exchange. An unauthenticated
+      // greeting must never claim a pairing or change its address.
+      this.#saveLink({ role: 'host', port: invite.port, secret, clientId: data.clientId,
+        ...(invite.routed && { routed: true, peer: remote }) });
       this.invite = null;
       clearTimeout(this.inviteTimer);
     }
@@ -394,7 +416,10 @@ export class WatchSync extends EventEmitter {
   }
 
   async #exchange(link, { pairing = false } = {}) {
-    if (!networkOf(link.host, await this.networks())) throw new Error('The paired device must be on the same local network.');
+    if (!allowsWatchPeer(link.host, await this.networks(), link)) {
+      throw new Error(link.routed ? 'Use a private IPv4 address for routed sync.' :
+        'Use the same local network or enable trusted subnet pairing on both devices.');
+    }
     if (this.closing || this.link !== (pairing ? null : link)) throw new Error('Pairing changed.');
     const controller = new AbortController();
     this.controller = controller;

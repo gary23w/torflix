@@ -4,6 +4,7 @@
 // reached from the rail or with Back/Forward (Alt+←/→, the mouse's side buttons). The search
 // page keeps its results. Leaving the player keeps the stream open; coming back resumes it.
 
+import { startPhoneNavigation } from './lib/phone-navigation.js';
 import { h, replace, icon, ICONS, setIfChanged } from './lib/dom.js';
 import { closeChoiceMenu } from './lib/choice-menu.js';
 import { rememberPlayback, retryChoice } from './lib/recent-playback.js';
@@ -35,7 +36,6 @@ import { UpdateNotice } from './views/updates.js';
 import { BridgePrompt } from './views/bridge-prompt.js';
 import { PrototypeNotice } from './views/prototype-notice.js';
 import { APP_URL, appLink } from '../shared/app-link.js';
-import { isAndroid, startTv } from './lib/tv.js';
 
 const api = window.tp;
 const updates = api.platform !== 'web' && api.checkForUpdates ? new UpdateNotice(api) : null;
@@ -43,12 +43,6 @@ const updates = api.platform !== 'web' && api.checkForUpdates ? new UpdateNotice
 const bridgePrompt = api.platform === 'web' ? new BridgePrompt(api, { onJoin: () => navigate('community') }) : null;
 // In a browser tab, Torflix says it is an experimental prototype: a notice and a tag in the rail.
 const prototypeNotice = api.platform === 'web' ? new PrototypeNotice(api) : null;
-/** On Android TV, the TV's own player plays the video (see player.js). */
-const android = isAndroid(api);
-const native = android ? (window.tpNative ?? null) : null;
-const tvLayout = android && native?.usesTvLayout?.() !== false;
-if (android) document.documentElement.classList.add('android');
-const offlineEnabled = typeof api.downloadOffline === 'function';
 const DOWNLOADS_POLL_MS = 2000;
 const READINESS_POLL_MS = 4000;
 
@@ -69,7 +63,7 @@ for (const name of VIEWS) {
 }
 const stage = h('div.stage.idle');
 views.player.append(stage);
-const bottomBar = android ? null : h('div.bottom-bar', null,
+const bottomBar = h('div.bottom-bar', null,
   h('span.rates', { title: 'Total download and upload speed of all torrents' }), h('span', { hidden: true }));
 if (bottomBar) document.getElementById('app').append(bottomBar);
 let readingRates = false;
@@ -184,7 +178,7 @@ const titleView = new TitleView(views.title, {
   onError,
   onDiscussion: (el, name) => {
     // Without Social the "Members' reviews" section goes too: the stylesheet hides it with
-    // :has(), which TV WebViews older than 105 lack.
+    // :has(), which older browsers lack.
     const section = el.closest('.title-social');
     if (section) section.hidden = !settings().community?.service;
     if (!settings().community?.service) return;
@@ -365,14 +359,6 @@ const player = new Player(stage, {
   },
   onError,
   nextItem: () => Q.nextItem(state.queue, state.playing?.itemId ?? state.queue.current) ?? state.playing?.nextEpisode,
-  native,
-  // Back out of the TV's player: back to where Play was pressed; the stream stays open.
-  onLeave: () => {
-    if (currentView === 'player') {
-      if (nav.canBack) nav.back();
-      else nav.go({ view: 'library' });
-    }
-  },
 });
 
 function itemFor(torrent, file) {
@@ -418,10 +404,9 @@ function showView(entry) {
   if (entry.view === 'downloads') downloadsView?.refresh();
   if (entry.view === 'community') communityView.show();
   if (entry.view === 'settings') settingsView.refresh();
-  if (entry.view === 'open' && !android) setTimeout(() => openView.focus(), 0);
-  // On Android, focusing the field immediately would open the on-screen keyboard.
-  if (entry.view === 'search' && !entry.searchId && !android) setTimeout(() => searchView.focus(), 0);
-  bottomBar?.classList.toggle('hidden', entry.view === 'player');
+  if (entry.view === 'open') setTimeout(() => openView.focus(), 0);
+  if (entry.view === 'search' && !entry.searchId) setTimeout(() => searchView.focus(), 0);
+  bottomBar.classList.toggle('hidden', entry.view === 'player');
   if (leaving === null || leaving === 'player') void refreshTransferBar();
   updateRail();
 }
@@ -619,8 +604,6 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
   if (!previous) {
     stage.classList.remove('idle');
     nav.go({ view: 'player' });
-    // Prepare the TV early when this play will not replace a working offline session.
-    if (native) player.prepareNative(seq, item.title);
     showLoadingStage(item.title);
   }
   // No peer sending even the torrent's details in time: another copy may have live peers.
@@ -657,7 +640,6 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
     if (previous) {
       stage.classList.remove('idle');
       nav.go({ view: 'player' });
-      if (native) player.prepareNative(seq, item.title);
     }
     queue = Q.queueAfterOpening(queueAtPress, queue, state.queue, item.id);
     // A season pack only identifies the file after opening. Keep an explicit
@@ -679,9 +661,7 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
       if (stillQueued) await saveQueue(Q.setCurrent(queue, item.id));
       replace(stage, player.el);
       if (seq !== playSeq) return { state: 'superseded' };
-      if (native) {
-        if (player.resumeNative(seq)) state.playing.ended = false;
-      } else if (state.playing.ended || player.video.ended) {
+      if (state.playing.ended || player.video.ended) {
         state.playing.ended = false;
         player.resumeFrom(0);
       } else if (player.video.paused) player.togglePlay();
@@ -713,7 +693,6 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
   } catch (err) {
     if (replacement) return replacement;
     if (seq !== playSeq || err.kind === 'superseded') return { state: 'superseded' };
-    if (native && (!previous || opened)) player.cancelNative(seq);
     if (!previous || state.playing !== previous || opened) {
       state.playing = null;
       updateRail();
@@ -732,13 +711,12 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
 const shortName = (name) => (name.length > 60 ? `${name.slice(0, 57)}…` : name);
 
 function positionOf(info) {
-  const seconds = native ? player.nativePosition : player.video.currentTime;
+  const seconds = player.video.currentTime;
   return seconds > 0 || player.firstFrameSeen ? seconds : info.resumePositionSecs;
 }
 
 function copyNotice(message) {
-  if (native?.copyNotice) native.copyNotice(message);
-  else toast(message);
+  toast(message);
 }
 
 /** A manual request can look up more copies, including when Play came from Library. */
@@ -756,7 +734,7 @@ async function requestCopy(info) {
   copyNotice('Looking for another copy…');
   try {
     const { torrents } = await api.titleCopies(title, { season: info.episode?.season ?? episodeOf(info.filePath)?.season ?? title.season });
-    if (run !== copyRun || state.playing !== current || currentView !== 'player' || (native && !player.nativeOpen)) return;
+    if (run !== copyRun || state.playing !== current || currentView !== 'player') return;
     if (!attempt(torrents)) copyNotice('No other suitable copy found for this title.');
   } catch {
     if (run === copyRun) copyNotice('Could not look up other copies. Try again later.');
@@ -1046,10 +1024,7 @@ api.on('open-torrent', (req) => {
   else if (req.kind === 'file' && req.value instanceof Uint8Array) openFile(req.value);
 });
 
-// Android playback and Back handling, with directional focus on televisions.
-if (native) api.on('native-player', (ev) => player.handleNative(ev));
-const androidNavigation = android ? startTv({ api, nav, exit: () => native?.exit(), tvLayout }) : null;
-let phoneNavigation = androidNavigation;
+let phoneNavigation;
 api.on('phone-remote-status', (status) => settingsView.setPhoneRemote(status));
 api.on('watch-sync-status', (status) => settingsView.setWatchSync(status));
 api.on('phone-command', async (request) => {
@@ -1074,7 +1049,7 @@ api.on('phone-command', async (request) => {
         handled = await player.phoneCommand({ ...request, command: 'play' });
       } else handled = await player.phoneCommand(request);
     } else {
-      phoneNavigation ??= startTv({ api, nav, phoneOnly: true });
+      phoneNavigation ??= startPhoneNavigation({ nav });
       handled = phoneNavigation.command(command);
     }
   } catch (error) {
@@ -1153,10 +1128,9 @@ window.addEventListener('drop', async (e) => {
   showIdleStage();
   await refreshTorrents();
   showView(nav.current);
-  if (tvLayout) androidNavigation.ensureFocus();
   api.rendererReady().catch(() => {});
   prototypeNotice?.offer();
-  if (updates && !native) {
+  if (updates) {
     void updates.check();
     setInterval(() => { if (!document.hidden) void updates.check(); }, 24 * 60 * 60 * 1000);
   }

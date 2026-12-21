@@ -270,7 +270,7 @@ export class SettingsView {
     }
     if (share.error) parts.push(h('div.notice', null, share.error));
     // The system asks once whether Torflix may take connections; refused, no TV reaches it.
-    if (this.api.platform !== 'android-tv') parts.push(line('The first time, your computer may ask whether Torflix may accept connections: allow it, on the kind of network your TV is on.'));
+    parts.push(line('The first time, your computer may ask whether Torflix may accept connections: allow it, on the kind of network your TV is on.'));
     return parts;
   }
 
@@ -321,7 +321,6 @@ export class SettingsView {
     if (!this.view) return replace(this.root, h('p.empty', null, 'Loading…'));
     const s = this.view.settings;
     const onComputer = this.api.platform === 'desktop' || this.api.platform === undefined || this.api.platform === null;
-    const onTv = this.api.platform === 'android-tv';
     if (choosingWithin(this.root)) { this.renderPending = true; return; }
     const active = document.activeElement;
     const focused = this.root.contains(active) ? active.id : null;
@@ -622,10 +621,10 @@ export class SettingsView {
               },
             }), { controlClass: 'settings-field-input' }),
         ),
-        onComputer || onTv
+        onComputer
           ? section(
               'Bridge',
-              toggle('bridge.enabled', 'Fetch for people watching in a browser', `Torflix in a browser tab cannot reach ordinary peers. On: when a member of Torflix Social asks, this ${onTv ? 'TV' : 'computer'} fetches the torrent they chose from the ordinary swarm and passes it to their tab, then keeps sharing it. Your connection downloads and uploads what they chose, within the allowances below; blocked torrents are refused. Off: it shares only what you watched yourself.`, s.bridge.enabled, (v) => this.update({ bridge: { enabled: v } })),
+              toggle('bridge.enabled', 'Fetch for people watching in a browser', `Torflix in a browser tab cannot reach ordinary peers. On: when a member of Torflix Social asks, this computer fetches the torrent they chose from the ordinary swarm and passes it to their tab, then keeps sharing it. Your connection downloads and uploads what they chose, within the allowances below; blocked torrents are refused. Off: it shares only what you watched yourself.`, s.bridge.enabled, (v) => this.update({ bridge: { enabled: v } })),
               number('bridge.dailyGb', 'Fetch at most', 'For everyone together, each day.', s.bridge.dailyGb, { min: 1, max: 1000, unit: 'GB a day', onchange: (v) => this.update({ bridge: { dailyGb: v } }) }),
               number('bridge.memberGb', 'For one member', 'Each day.', s.bridge.memberGb, { min: 1, max: 1000, unit: 'GB a day', onchange: (v) => this.update({ bridge: { memberGb: v } }) }),
               number('bridge.diskGb', 'Keep at most', 'Of what was fetched for others; the one unused longest is deleted first.', s.bridge.diskGb, { min: 1, max: 10000, unit: 'GB', onchange: (v) => this.update({ bridge: { diskGb: v } }) }),
@@ -663,8 +662,8 @@ export class SettingsView {
                   h('a', { href: '../licenses.html', target: '_blank', rel: 'noopener' }, 'Licences'),
                 ),
               )
-            : onTv ? null : h(
-            'div.field.block.desktop-only',
+            : android ? null : h(
+            'div.field.block',
             null,
             h('span.label', null, 'FFmpeg (for Dolby and DTS audio)'),
             h(
