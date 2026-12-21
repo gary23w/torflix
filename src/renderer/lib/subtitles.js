@@ -5,7 +5,7 @@
 
 import { cueText } from '../../shared/subtitles.js';
 
-export { cueText, cuesToSrt } from '../../shared/subtitles.js';
+export { cueText } from '../../shared/subtitles.js';
 
 export const MAX_SUBTITLE_BYTES = 5 * 1024 * 1024;
 export const SUBTITLE_ACCEPT = '.srt,.vtt,.ass,.ssa';
