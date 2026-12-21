@@ -239,22 +239,9 @@ test('where a connection can carry the torrent, the tab is offered it and takes 
   assert.equal(bridge.status().fetching, 0);
 });
 
-test('on a TV the page brings the asks: the engine joins no swarm, and answers in two steps', async () => {
-  const { bridge, member, started, engine } = await rig({ webrtc: false, extra: { remote: true }, known: (h) => h !== hash(9) });
-  assert.equal(started(), false); // no swarm joined here
-  assert.equal(bridge.status().on, true);
-  assert.equal(bridge.status().waiting, true);
-  const a = await member();
-  const yes = await bridge.answer(await a.ask(hash(1)));
-  assert.equal(yes.ok, true);
-  assert.equal(engine.byInfoHash(hash(1)), null); // not fetched before the page says so
-  assert.deepEqual(await bridge.fetchAccepted(yes.id), { ok: true, name: 'film 01' });
-  // Once only; and what is not found says so.
-  assert.deepEqual(await bridge.fetchAccepted(yes.id), { ok: false, why: 'malformed' });
-  const lost = await bridge.answer(await a.ask(hash(9)));
-  assert.deepEqual(await bridge.fetchAccepted(lost.id), { ok: false, why: 'notFound' });
-  assert.deepEqual(await bridge.answer({ nonsense: true }), { ok: false, why: 'malformed' });
-  // Without WebRTC and without a page to bring asks, there is no bridge.
-  const none = await rig({ webrtc: false });
-  assert.equal(none.bridge.status().on, false);
+test('without WebRTC there is no bridge: it joins no swarm and waits for no ask', async () => {
+  const { bridge, started } = await rig({ webrtc: false });
+  assert.equal(started(), false);
+  assert.equal(bridge.status().on, false);
+  assert.equal(bridge.status().waiting, false);
 });

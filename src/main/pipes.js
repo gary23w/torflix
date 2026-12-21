@@ -3,11 +3,10 @@
 // Connections that reach a bridge by a way the engine does not speak, joined to the engine.
 //
 // The engine takes peers over TCP, uTP and, on a computer, WebRTC. A tab can also reach a bridge
-// over a QUIC stream (quic.js), and on a TV over a WebRTC connection that the app's WebView
-// holds, not the engine (android/tv-bridge.js). Either way the tab speaks the ordinary peer
-// protocol on it, so the bridge needs no second engine: it connects to its own engine's
-// listening port on this machine and copies the bytes both ways. To the engine, the tab is a
-// peer that connected over TCP from 127.0.0.1.
+// over a QUIC stream (quic.js). The tab speaks the ordinary peer protocol on it, so the bridge
+// needs no second engine: it connects to its own engine's listening port on this machine and
+// copies the bytes both ways. To the engine, the tab is a peer that connected over TCP from
+// 127.0.0.1.
 //
 // A far end is `{ onData(fn), write(bytes), onDrain(fn), pause(), resume(), onClose(fn),
 // close() }`: `write` returns false when it wants no more until it calls what `onDrain` gave it.

@@ -19,15 +19,15 @@ const assets = fileURLToPath(new URL('../src/renderer/phone/', import.meta.url))
 const episode = { series: 'Fixture Show', season: 2, episode: 3 };
 const item = { infoHash: 'a'.repeat(40), fileIndex: 0, title: 'Fixture.Show.S02E03.mkv', source: 'internal-fixture-source', positionSecs: 42, durationSecs: 600, episode };
 
-test('a phone can reopen the native player after returning to the TV catalogue', async () => {
+test('phone playback commands target only the visible active stream', async () => {
   let starts = 0;
-  const player = { active: true, info: { streamId: 9 }, native: true, nativeOpen: false,
-    resumeNative() { starts++; return true; } };
+  const player = { active: true, info: { streamId: 9 }, video: { paused: true, pause() {} }, resume: { hidden: true },
+    report() {}, togglePlay() { starts++; } };
   const send = (command, streamId = 9) => Player.prototype.phoneCommand.call(player, { command, streamId });
   assert.equal(await send('pause'), true);
   assert.equal(await send('play', 8), false);
   assert.equal(await send('play'), true);
-  player.nativeOpen = true;
+  player.viewHidden = true;
   assert.equal(await send('playPause'), false);
   assert.equal(starts, 1);
 });

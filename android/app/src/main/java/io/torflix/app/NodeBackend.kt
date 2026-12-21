@@ -22,8 +22,9 @@ import kotlin.concurrent.thread
 
 /**
  * Torflix's engine: Node.js (shipped as libnode.so) running backend.mjs, the same services as
- * the desktop app, which serves the page, its commands and its events on 127.0.0.1 behind a
- * per-run token. One per app process: it outlives the activities, and starts again if it stops.
+ * the desktop app, which serves its commands, events and pictures to the app's screens
+ * (TvEngine) on 127.0.0.1 behind a per-run token. One per app process: it outlives the
+ * activities, and starts again if it stops.
  */
 object NodeBackend {
     private const val TAG = "TorflixNode"
@@ -35,7 +36,7 @@ object NodeBackend {
     private const val KEPT_LINES = 12
     private const val STOP_WAIT_MS = 4_000L
 
-    /** Where the page and its commands are served, and the token every request must carry. */
+    /** Where the engine's commands are served, and the token every request must carry. */
     data class Bridge(
         val port: Int, val token: String, val volumeId: String, val downloadDirectory: File,
         internal val storageToken: String,
@@ -299,8 +300,8 @@ object NodeBackend {
     }
 
     /**
-     * Copies the backend and the pages out of the APK the first time, and again after every
-     * install of a new build (the file names in the APK cannot be run or served as they are).
+     * Copies the backend and its icon out of the APK the first time, and again after every
+     * install of a new build (the files in the APK cannot be run or read as they are).
      */
     private val assetLock = Any()
 
