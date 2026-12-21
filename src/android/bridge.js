@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //
-// The parts of the Android bridge (backend.js) that are plain functions: how values cross it,
-// and how the desktop page is adapted to it.
+// The parts of the Android bridge (backend.js; the Raspberry Pi's src/pi/backend.js uses them
+// too) that are plain functions: how values cross it, and who may use it.
 //
 // Electron IPC carries bytes as they are; JSON does not, so every Uint8Array (a .torrent file,
 // a subtitle file, a dropped torrent) travels as `{ "$bytes": "<base64>" }` and is turned back
-// into a Uint8Array on the other side. The renderer's half is in tp-shim.js.
+// into a Uint8Array on the other side.
 
 import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
@@ -30,18 +30,6 @@ export function fromWire(value) {
   return value;
 }
 
-/**
- * The desktop page, adapted for the bridge: the page may now talk to its own origin (the
- * commands and events), the shim that provides `window.tp` loads before the app, and the
- * bridge's page half after it.
- */
-export function adaptIndex(html) {
-  // Its own origin, and, for the bridge (tv-bridge.js), the WebSocket trackers and the pipe.
-  const csp = html.replace(/connect-src 'none'/, "connect-src 'self' wss: ws://127.0.0.1:*");
-  const shimmed = csp.replace(/<script type="module"/, '<script src="../android/tp-shim.js"></script>\n    <script src="../android/tv-bridge.js" defer></script>\n    <script type="module"');
-  if (csp === html || shimmed === csp) throw new Error('index.html no longer has the CSP or module script the bridge adapts');
-  return shimmed;
-}
 
 export function matchesToken(value, token) {
   return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value) && /^[0-9a-f]{32}$/.test(token) &&

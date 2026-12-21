@@ -12,8 +12,6 @@ export class UpdateNotice {
     this.checking = true;
     try {
       const release = await this.api.checkForUpdates(manual);
-      // Android presents the same information in its native installer flow.
-      if (this.api.platform === 'android-tv') return;
       if (!release) {
         if (this.manualRequested) toast('There is no newer stable release available for this build.');
         return;

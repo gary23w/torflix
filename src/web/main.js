@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //
 // Torflix in a browser tab: `window.tp` for the page, with nothing behind it but the page
-// itself. On the desktop the commands cross to the main process (src/preload/preload.cjs) and
-// on a TV to a Node backend (src/android/tp-shim.js); here the services run in this tab
-// (core.js), so a command is a function call and an event a callback. The commands, their
-// checks and their errors are the same ones (src/main/commands.js).
+// itself. On the desktop the commands cross to the main process (src/preload/preload.cjs); here
+// the services run in this tab (core.js), so a command is a function call and an event a
+// callback. The commands, their checks and their errors are the same ones
+// (src/main/commands.js).
 //
 // Loaded before the app's modules. `window.tp` is there at once; commands wait for the engine
 // and the service worker to start.
