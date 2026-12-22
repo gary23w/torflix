@@ -728,7 +728,7 @@ open class ListScreen(app: TvShell) : TvScreen(app) {
 
     /** The entries from `top`, as many as fit before `bottom`. */
     fun drawList(c: Canvas, x: Float, top: Float, width: Float, bottom: Float) {
-        val rows = max(1, ((bottom - top) / 60).toInt())
+        val rows = max(1, ((bottom - top - (if (message == null) 0 else 100)) / 60).toInt())
         shown = rows
         var y = top
         if (loading) app.spinner(c, x + 20, y + 30)
@@ -1142,7 +1142,7 @@ class SettingsScreen(app: TvShell) : ListScreen(app) {
     }
 
     override fun otherAction(action: String) {
-        if (action == "left" || action == "right") cycle(listOf("speed", "cache", "subs", null)[focus], if (action == "right") 1 else -1)
+        if (action == "left" || action == "right") cycle(listOf("speed", "cache", "subs").getOrNull(focus), if (action == "right") 1 else -1)
     }
 
     private fun cycle(which: String?, step: Int) {
@@ -1176,31 +1176,7 @@ class SettingsScreen(app: TvShell) : ListScreen(app) {
         val m = app.margin
         val width = app.w - 2 * m
         app.header(c, crumb)
-        var y = 110f
-        for ((i, e) in entries.withIndex()) {
-            val on = i == focus && !app.touch
-            // On a TV one line each, as on the Pi; held upright, they wrap.
-            val titles = if (app.narrow) app.fonts.wrap(e.title, 23, width - 44, 2, bold = true) else listOf(e.title)
-            val details = if (app.narrow) app.fonts.wrap(e.detail, 17, width - 44, 3) else listOf(app.fonts.fit(e.detail, 17, width - 44))
-            val rect = RectF(m, y, app.w - m, y + 24 + titles.size * 30 + details.size * 22)
-            app.rect(c, rect, if (on) TEXT else SURFACE)
-            var ty = y + 10
-            for (t in titles) {
-                app.text(c, t, m + 22, ty, 23, if (on) BLACK else TEXT, bold = true)
-                ty += 30
-            }
-            ty += 4
-            for (t in details) {
-                app.text(c, t, m + 22, ty, 17, if (on) ON_FOCUS_DETAIL else MUTED)
-                ty += 22
-            }
-            app.target(rect) {
-                focus = i
-                onAction("a")
-            }
-            y = rect.bottom + 12
-        }
-        message?.let { app.text(c, it, m, y + 10, 20, YELLOW) }
+        drawList(c, m, 100f, width, app.h - 50)
         app.hints(c, listOf("◀▶" to "Change", BACK to "Back"))
     }
 
