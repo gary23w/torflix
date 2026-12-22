@@ -5,10 +5,12 @@
 // given episode: an episode's own torrent, a season pack (and the file in it), or one found by
 // searching the index for "Title S01E03".
 
-import { titleKey } from '../shared/release.js';
-import { copyIdentity } from '../shared/copies.js';
+import { parseRelease, seriesYearMatches, titleKey } from '../shared/release.js';
+import { watchedRelease } from '../shared/copies.js';
 import { pickable, watchScore } from '../shared/quality.js';
 import { episodeTag } from '../shared/episodes.js';
+import { editionMeta, hasSeasonYear, tvmazeIdOf } from '../shared/meta/tvmaze.js';
+import { resumePosition } from '../shared/watch.js';
 import { groupResults, bestScore } from './browse.js';
 import { SearchError, describeError } from './search.js';
 
@@ -17,16 +19,12 @@ const SERIES = [5000];
 /** Copies a title page keeps (a series has many episodes and packs). */
 const COPIES_PER_TITLE = 60;
 const COPIES_TTL_MS = 10 * 60 * 1000;
-/** Positions within this of either end are not offered to resume (as the library decides). */
-const RESUME_MARGIN_SECS = 10;
-
 /** A title page's identity: its kind, the key of its title, and (films) its year. */
-export function identityOf({ kind, title, year }) {
-  return { kind: kind === 'tv' ? 'tv' : 'movie', key: titleKey(title), year: Number.isInteger(year) ? year : null };
+export function identityOf(req) {
+  const { kind, title, year } = req;
+  return { kind: kind === 'tv' ? 'tv' : 'movie', key: titleKey(title), year: Number.isInteger(year) ? year : null,
+    tvmazeId: kind === 'tv' ? tvmazeIdOf(req) : null };
 }
-
-const resumable = (it) =>
-  !it.completed && it.positionSecs >= RESUME_MARGIN_SECS && (it.durationSecs === null || it.positionSecs <= it.durationSecs - RESUME_MARGIN_SECS) ? it.positionSecs : null;
 
 /**
  * What of a title the library has, most recent first: for a film, the file last opened (with
@@ -34,12 +32,12 @@ const resumable = (it) =>
  * per episode (`episodes['S1E3']`) and the episode last opened (`last`). Items are matched by
  * their file's name, else their torrent's, however a copy spells the title.
  */
-export function progressFor(items, want) {
+export function progressFor(items, want, knownYears = []) {
   const out = { resume: null, watched: false, episodes: {}, last: null };
-  for (const it of items) {
-    const byFile = copyIdentity(it.title);
-    const id = byFile && (byFile.kind !== 'tv' || byFile.episode !== null) ? byFile : (copyIdentity(it.torrentName) ?? byFile);
-    if (!id || id.key !== want.key) continue;
+  const matches = items.map((it) => [it, watchedRelease(it)]).filter(([, id]) => id &&
+    (titleKey(id.title) === want.key || (want.tvmazeId && want.tvmazeId === tvmazeIdOf(id))));
+  const years = new Set([...knownYears, want.year, ...matches.filter(([, id]) => id.kind === 'tv').map(([, id]) => id.year)].filter(Number.isInteger));
+  for (const [it, id] of matches) {
     const entry = {
       source: it.source,
       infoHash: it.infoHash,
@@ -50,7 +48,7 @@ export function progressFor(items, want) {
       positionSecs: it.positionSecs,
       durationSecs: it.durationSecs,
       completed: it.completed === true,
-      resumeSecs: resumable(it),
+      resumeSecs: resumePosition(it),
     };
     if (want.kind === 'movie') {
       if (id.kind === 'tv' || (want.year && id.year && Math.abs(want.year - id.year) > 1)) continue;
@@ -58,6 +56,8 @@ export function progressFor(items, want) {
       out.watched ||= entry.completed;
     } else {
       if (id.kind !== 'tv' || id.season === null || id.episode === null) continue;
+      const tvmazeId = tvmazeIdOf(id);
+      if (want.tvmazeId && tvmazeId ? want.tvmazeId !== tvmazeId : !seriesYearMatches(want.year, id.year, years)) continue;
       const k = `S${id.season}E${id.episode}`;
       out.episodes[k] ??= { ...entry, season: id.season, episode: id.episode };
       out.last ??= out.episodes[k];
@@ -75,12 +75,16 @@ const rank = (list) => [...list].sort((a, b) => (pickable(b) ? 1 : 0) - (pickabl
  */
 export function episodeChoice(torrents, season, episode) {
   const own = rank(torrents.filter((t) => t.season === season && t.episode === episode && t.link));
-  if (own.length > 0) return { torrent: own[0], pick: null, via: 'episode' };
   const pack = rank(torrents.filter((t) => t.season === season && t.episode === null && t.link));
-  if (pack.length > 0) return { torrent: pack[0], pick: { season, episode }, via: 'pack' };
   const all = rank(torrents.filter((t) => t.season === null && t.episode === null && t.link));
-  if (all.length > 0) return { torrent: all[0], pick: { season, episode }, via: 'completePack' };
-  return null;
+  // Keep the preference for a single episode among usable releases. A dead
+  // individual listing should not hide an available pack.
+  const options = [
+    { torrent: own[0], pick: null, via: 'episode' },
+    { torrent: pack[0], pick: { season, episode }, via: 'pack' },
+    { torrent: all[0], pick: { season, episode }, via: 'completePack' },
+  ].filter((choice) => choice.torrent);
+  return options.find(({ torrent }) => pickable(torrent)) ?? options[0] ?? null;
 }
 
 /** Torrents of several lists, each once (one torrent listed by several indexers is one), best seeded first. */
@@ -112,14 +116,50 @@ export class Titles {
     return c && Date.now() - c.at < COPIES_TTL_MS ? c.torrents : [];
   }
 
-  #torrents(key) {
-    return mergeTorrents(this.browse.titles.get(key)?.torrents, this.#known(key));
+  #edition(req) {
+    if (req.kind !== 'tv' || tvmazeIdOf(req)) return req;
+    const seed = this.browse.titles.get(req.key);
+    if (!hasSeasonYear(req) && seed?.year === req.year && hasSeasonYear(seed)) req = { ...req, season: seed.season };
+    const id = tvmazeIdOf(editionMeta(req, seed)) ?? tvmazeIdOf(editionMeta(req, seed?.meta)) ??
+      tvmazeIdOf(editionMeta(req, this.metadata?.peek?.(req)));
+    return id ? { ...req, tvmazeId: id } : req;
+  }
+
+  #seriesYears(req, copies = []) {
+    if (req.kind !== 'tv') return new Set();
+    const key = titleKey(req.title);
+    const cached = this.copies.get(req.key);
+    const known = cached && Date.now() - cached.at < COPIES_TTL_MS ? cached.years : [];
+    const years = new Set(known);
+    if (Number.isInteger(req.year)) years.add(req.year);
+    for (const t of this.browse.titles.values()) {
+      if (t.kind === 'tv' && titleKey(t.title) === key && Number.isInteger(t.year)) years.add(t.year);
+    }
+    for (const t of copies) {
+      const year = copyYear(t);
+      if (Number.isInteger(year)) years.add(year);
+    }
+    return years;
+  }
+
+  #torrents(req) {
+    const copies = [...(this.browse.titles.get(req.key)?.torrents ?? []), ...this.#known(req.key)];
+    return mergeTorrents(forEdition(req, copies, this.#seriesYears(req, copies)));
+  }
+
+  #remember(req, fresh) {
+    const years = this.#seriesYears(req, fresh);
+    const matches = forEdition(req, fresh, years);
+    const torrents = mergeTorrents(forEdition(req, this.#known(req.key), years), matches);
+    this.copies.set(req.key, { at: Date.now(), torrents, years });
+    return mergeTorrents(matches);
   }
 
   /** What is known now, with no request: torrents, information if cached, and progress. */
   page(req) {
+    req = this.#edition(req);
     const t = this.browse.titles.get(req.key) ?? null;
-    const torrents = this.#torrents(req.key);
+    const torrents = this.#torrents(req);
     return {
       key: req.key,
       kind: req.kind,
@@ -128,15 +168,17 @@ export class Titles {
       seeders: t?.seeders ?? null,
       torrents,
       best: torrents.reduce((best, x) => (best && bestScore(best) >= bestScore(x) ? best : x), null),
-      info: this.metadata.peek(req) ?? t?.meta ?? null,
-      progress: progressFor(this.library.list(), identityOf(req)),
+      info: editionMeta(req, this.metadata.peek(req)) ?? editionMeta(req, t?.meta),
+      progress: progressFor(this.library.list(), identityOf(req), this.#seriesYears(req)),
     };
   }
 
   /** The title's information and, for a series TVmaze knows, its episodes. */
   async info(req) {
-    const info = await this.metadata.title({ kind: req.kind, title: req.title, year: req.year }, { lane: 'page' });
-    const tvmaze = info?.kind === 'tv' ? info.ids?.tvmaze : null;
+    req = this.#edition(req);
+    const found = await this.metadata.title(req, { lane: 'page' });
+    const info = editionMeta(req, found) ?? editionMeta(req, this.browse.titles.get(req.key)?.meta);
+    const tvmaze = req.kind === 'tv' ? tvmazeIdOf(req) ?? tvmazeIdOf(info) : null;
     const episodes = Number.isInteger(tvmaze) ? await this.metadata.episodes(tvmaze).catch(() => []) : [];
     return { info, episodes };
   }
@@ -155,9 +197,8 @@ export class Titles {
       if (titleKey(g.title) !== want.key) return false;
       return tv || !want.year || g.year === null || Math.abs(g.year - want.year) <= 1;
     });
-    const torrents = mergeTorrents(this.#known(req.key), ...groups.map((g) => g.torrents));
-    this.copies.set(req.key, { at: Date.now(), torrents });
-    const all = this.#torrents(req.key);
+    this.#remember(req, groups.flatMap((g) => g.torrents));
+    const all = this.#torrents(req);
     return { torrents: all, best: all.reduce((best, x) => (best && bestScore(best) >= bestScore(x) ? best : x), null) };
   }
 
@@ -199,24 +240,45 @@ export class Titles {
    * "Title S01E03". Rejects (with a SearchError saying why) when the index could not be asked.
    */
   async episode(req, season, episode) {
-    const watched = progressFor(this.library.list(), identityOf(req)).episodes[`S${season}E${episode}`];
-    if (watched?.source) {
-      return { source: watched.source, infoHash: watched.infoHash, fileIndex: watched.fileIndex, title: watched.title, torrentName: watched.torrentName, sizeBytes: watched.sizeBytes, pick: null, via: 'library' };
-    }
-    let choice = episodeChoice(this.#torrents(req.key), season, episode);
+    const watched = this.#episodeHistory(req, season, episode);
+    if (watched) return watched;
+    let choice = episodeChoice(this.#torrents(req), season, episode);
     if (!choice || choice.via === 'completePack') {
-      const { response, failure } = await this.#askForEpisode(`${req.title} ${episodeTag(season, episode)}`);
-      const found = response ? groupResults(response.results, 'tv', { perTitle: COPIES_PER_TITLE }).filter((g) => titleKey(g.title) === identityOf(req).key) : [];
-      if (found.length > 0) {
-        const torrents = mergeTorrents(this.#known(req.key), ...found.map((g) => g.torrents));
-        this.copies.set(req.key, { at: Date.now(), torrents });
-        choice = episodeChoice(this.#torrents(req.key), season, episode) ?? choice;
+      try {
+        const fresh = await this.#searchEpisode(req, season, episode);
+        // A newly discovered remake can rule out the undated pack we started with.
+        choice = episodeChoice([...fresh, ...this.#torrents(req)], season, episode);
+      } catch (error) {
+        if (!choice) throw error;
       }
-      // Nothing to play, and the index was not heard out: that is what the viewer is told.
-      if (!choice && failure) throw failure instanceof SearchError ? failure : new SearchError(describeError(failure));
     }
-    if (!choice) return null;
-    const t = choice.torrent;
-    return { source: t.link, infoHash: t.infoHash ?? null, fileIndex: null, title: t.title, torrentName: t.title, sizeBytes: t.sizeBytes ?? null, pick: choice.pick, via: choice.via };
+    return choice ? this.#episodeSpec(choice.torrent, choice) : null;
+  }
+
+  #episodeHistory(req, season, episode) {
+    const watched = progressFor(this.library.list(), identityOf(this.#edition(req)), this.#seriesYears(req)).episodes[`S${season}E${episode}`];
+    if (!watched?.source) return null;
+    const { source, infoHash, fileIndex, title, torrentName, sizeBytes } = watched;
+    return { source, infoHash, fileIndex, title, torrentName, sizeBytes, pick: null, via: 'library' };
+  }
+
+  #episodeSpec(t, { pick = null, via = 'episode' } = {}) {
+    return { source: t.link, infoHash: t.infoHash ?? null, fileIndex: null, title: t.title,
+      torrentName: t.title, sizeBytes: t.sizeBytes ?? null, pick, via };
+  }
+
+  async #searchEpisode(req, season, episode) {
+    const { response, failure } = await this.#askForEpisode(`${req.title} ${episodeTag(season, episode)}`);
+    if (failure) throw failure instanceof SearchError ? failure : new SearchError(describeError(failure));
+    if (!response) return [];
+    const wanted = identityOf(req).key;
+    const found = groupResults(response.results, 'tv', { perTitle: COPIES_PER_TITLE }).filter((g) => titleKey(g.title) === wanted);
+    if (found.length === 0) return [];
+    return this.#remember(req, found.flatMap((g) => g.torrents));
   }
 }
+
+// Old cached Browse rows predate the year field on individual torrents.
+const copyYear = (t) => t.year === undefined ? parseRelease(t.title)?.year ?? null : t.year;
+const forEdition = (req, copies, years) => req.kind === 'tv'
+  ? copies.filter((t) => seriesYearMatches(req.year, copyYear(t), years)) : copies;
