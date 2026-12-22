@@ -27,7 +27,12 @@ export class OpenView {
     this.busy = busy;
     this.error = error;
     this.renderStatus();
-    if (this.submit) this.submit.disabled = busy || this.input.value.trim() === '';
+    if (this.submit) {
+      const hadFocus = document.activeElement === this.submit;
+      this.submit.disabled = busy || this.input.value.trim() === '';
+      // Leave the remote on a control in the page while the request is pending.
+      if (busy && hadFocus) this.status.focus();
+    }
   }
 
   focus() {
@@ -72,7 +77,7 @@ export class OpenView {
         this.onFile(new Uint8Array(await file.arrayBuffer()), file.name);
       },
     });
-    this.status = h('p.status-line', { 'aria-live': 'polite' });
+    this.status = h('p.status-line', { 'aria-live': 'polite', tabindex: '-1' });
     this.list = h('div');
     replace(
       this.root,
