@@ -86,6 +86,15 @@ test('a TVmaze series carries its sharpest landscape original and IMDb ID to Bro
   assert.equal(meta.imdbId, 'tt1234567');
 });
 
+test('TVmaze keeps the sharpest bounded landscape for low-memory devices without an IMDb ID', () => {
+  const images = [1280, 3840, 1920, 2560].map(width => ({
+    type: 'background', resolutions: { original: { width, height: width * 9 / 16, url: 'https://static.tvmaze.com/' + width + '.jpg' } },
+  }));
+  const info = showInfo({ id: 194, name: 'Fixture', _embedded: { images } });
+  assert.equal(info.backdrop, 'https://static.tvmaze.com/3840.jpg');
+  assert.equal(cardMeta(info).backdropHD, 'https://static.tvmaze.com/1920.jpg');
+});
+
 test('namesakes are told apart by the country a release names, or its year', async () => {
   assert.equal((await resolveShow(get, { title: 'the office us' })).year, 2005);
   assert.equal((await resolveShow(get, { title: 'the office', year: 2001 })).year, 2001);

@@ -15,6 +15,11 @@ test('release audio tags ignore subtitle labels and words in film titles', () =>
     ['Fixture.S01E01.1080p.[JPN/ENG Dual Audio]', ['ja', 'en']],
     ['Fixture 2026 1080p [Japanese audio + English subtitles]', ['ja']],
     ['Fixture 2026 1080p [Subs: English / French]', []],
+    ['Film.2026.1080p.Subs:[French]', []],
+    ['Film.2026.1080p.Subtitles (FR / English)', []],
+    ['Film.2026.Audio:[English] Subs:[French]', ['en']],
+    ['Film.2026.Subs:[French] Audio:[English]', ['en']],
+    ['Film.2026.[English] Subs:[French]', ['en']],
     ['The English Patient 1996 1080p MULTi', []],
     ['Fixture_2026_1080p_PT-BR', ['pt']],
     ['Fixture 2026 1080p [Français]', ['fr']],
@@ -28,7 +33,7 @@ test('Search applies the current preferred language to fresh and cached results'
   const listings = [
     [movie('Film 2026 1080p [French]', 'a', 100),
       movie('Film 2026 1080p', 'b', 30), movie('Film 2026 1080p [English Subs]', 'c', 70),
-      movie('Film 2026 1080p', 'd', 1600)],
+      movie('Film.2026.1080p.Subs:[French]', 'd', 1600)],
     [movie('Film 2026 1080p [English Audio]', 'b', 20)],
   ];
   let calls = 0;

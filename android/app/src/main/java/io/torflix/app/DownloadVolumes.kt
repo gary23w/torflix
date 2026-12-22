@@ -23,9 +23,9 @@ internal object DownloadVolumes {
 
     private data class Drive(
         val id: String, val label: String, val base: File, val writable: Boolean, val legacyId: String? = null,
-        val appScoped: Boolean = true,
+        val appScoped: Boolean = true, val folder: String = "Torflix",
     ) {
-        val target get() = Target(id, File(base, "Torflix"))
+        val target get() = Target(id, File(base, folder))
         fun matches(id: String?) = this.id == id || (id != null && legacyId == id)
     }
 
@@ -33,14 +33,14 @@ internal object DownloadVolumes {
 
     private fun writableDirectory(file: File) = file.isDirectory && file.canWrite()
 
-    private fun canUse(base: File, allowCreationIn: File? = null): Boolean {
-        val target = File(base, "Torflix")
+    private fun canUse(base: File, allowCreationIn: File? = null, folder: String = "Torflix"): Boolean {
+        val target = File(base, folder)
         val baseWritable = writableDirectory(base) || (!base.exists() && allowCreationIn?.let(::writableDirectory) == true)
         if (!baseWritable || (target.exists() && !writableDirectory(target))) return false
         return runCatching {
             val canonicalBase = base.canonicalFile
             (allowCreationIn == null || canonicalBase.parentFile == allowCreationIn.canonicalFile) &&
-                target.canonicalFile == File(canonicalBase, "Torflix")
+                target.canonicalFile == File(canonicalBase, folder)
         }.getOrDefault(false)
     }
 
@@ -70,6 +70,11 @@ internal object DownloadVolumes {
             Drive(PRIMARY, app.getString(R.string.storage_internal), base, mounted && canUse(base))
         }
         val result = listOfNotNull(primary, privateDrive(app)).toMutableList()
+        val dataDir = File(app.filesDir, "data")
+        ManagedCacheLocation.recoveryDirectory(dataDir)?.let { directory ->
+            result += Drive("recovery", app.getString(R.string.storage_recovery), dataDir,
+                canUse(dataDir, folder = directory.name), folder = directory.name)
+        }
         if (manager == null) return result
         for (dir in directories.drop(1).filterNotNull()) {
             val volume = runCatching { manager.getStorageVolume(dir) }.getOrNull() ?: continue
@@ -116,7 +121,7 @@ internal object DownloadVolumes {
         val directory = target.directory
         if (!directory.isDirectory) directory.mkdirs()
         return target.takeIf {
-            writableDirectory(directory) && canUse(drive.base) &&
+            writableDirectory(directory) && canUse(drive.base, folder = drive.folder) &&
                 ManagedCacheLocation.destination(File(app.filesDir, "data"), directory) != null
         }
     }
@@ -153,7 +158,7 @@ internal object DownloadVolumes {
             if (!drive.appScoped || drive.id == active.id) continue
             val directory = drive.target.directory
             val canonical = runCatching { directory.canonicalFile }.getOrNull() ?: continue
-            val expected = runCatching { File(drive.base.canonicalFile, "Torflix") }.getOrNull()
+            val expected = runCatching { File(drive.base.canonicalFile, drive.folder) }.getOrNull()
             if (canonical != expected || canonical == activePath || !directory.isDirectory) continue
             val identity = runCatching { Os.stat(canonical.path) }.getOrNull() ?: continue
             rows.put(JSONObject().put("id", drive.id).put("directory", directory.path)

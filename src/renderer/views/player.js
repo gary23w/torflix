@@ -508,6 +508,7 @@ export class Player {
       // beyond the remote's deadline. Playback reports carry the actual state.
       if (command === 'playPause' || !this.resume.hidden || this.video.paused || this.video.ended) this.togglePlay();
     } else if (command === 'pause') {
+      if (this.countdown.running) this.cancelUpNext();
       if (this.pendingStart != null) this.pauseOnStart = true;
       this.wasPlayingBeforeHide = false;
       this.video.pause();

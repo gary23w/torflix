@@ -312,12 +312,25 @@ export class SettingsView {
     const matches = [];
     for (const section of sections) {
       section.classList.remove('settings-search-section', 'settings-search-current');
-      for (const field of section.querySelectorAll('.field')) field.classList.remove('settings-search-match', 'settings-search-current');
+      // Pairing labels and section help can sit outside a standard field.
+      const targets = [
+        ...section.querySelectorAll('.field'),
+        ...[...section.querySelectorAll('label'), ...section.querySelectorAll('summary')].filter((el) => !el.closest('.field')),
+        ...[...section.querySelectorAll('.settings-help')].filter((el) => !el.closest('.field') && !el.closest('label')),
+      ];
+      for (const target of targets) {
+        target.classList.remove('settings-search-match');
+        target.classList.remove('settings-search-current');
+      }
       if (!query) continue;
       const heading = section.querySelector('h3');
       const headingMatches = heading?.textContent.toLocaleLowerCase().includes(query);
-      const fields = [...section.querySelectorAll('.field')].filter((field) =>
-        field.textContent.toLocaleLowerCase().includes(query) || field.querySelector('.choice-trigger')?.dataset.choices?.includes(query));
+      const fields = targets.filter((field) => {
+        for (let el = field; el && el !== section; el = el.parentElement) {
+          if (el.hidden) return false;
+        }
+        return field.textContent.toLocaleLowerCase().includes(query) || field.querySelector('.choice-trigger')?.dataset.choices?.includes(query);
+      });
       if (headingMatches) {
         section.classList.add('settings-search-section');
         matches.push(section);
@@ -330,7 +343,12 @@ export class SettingsView {
     this.searchIndex = matches.length ? ((this.searchIndex % matches.length) + matches.length) % matches.length : 0;
     if (matches.length) {
       matches[this.searchIndex].classList.add('settings-search-current');
-      if (navigate) matches[this.searchIndex].scrollIntoView({ block: 'center', behavior: prefersReducedMotion() ? 'instant' : 'smooth' });
+      if (navigate) {
+        const target = matches[this.searchIndex];
+        const disclosure = target.closest('details');
+        if (disclosure) disclosure.open = true;
+        target.scrollIntoView({ block: 'center', behavior: prefersReducedMotion() ? 'instant' : 'smooth' });
+      }
     }
     this.searchStatus.textContent = query ? (matches.length ? `${this.searchIndex + 1} of ${matches.length} matches` : 'No matching settings') : '';
     this.searchPrevious.disabled = this.searchNext.disabled = !matches.length;

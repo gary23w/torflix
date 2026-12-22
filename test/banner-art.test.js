@@ -68,4 +68,8 @@ test('low memory devices request a bounded banner even on a large display', (t) 
   assert.match(art.element.firstChild.getAttribute('src'), /background\/large\//);
   art.element.firstChild.events.error();
   assert.equal(art.element.firstChild.getAttribute('src'), 'poster');
+  art.set({ backdrop: 'wide', backdropWidth: 3840, backdropHD: 'hd', poster: 'poster' });
+  assert.equal(art.element.firstChild.getAttribute('src'), 'hd');
+  art.element.firstChild.events.error();
+  assert.equal(art.element.firstChild.getAttribute('src'), 'poster');
 });
