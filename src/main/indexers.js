@@ -259,6 +259,10 @@ function searchCategories(asked, hideAdult) {
   return (hideAdult ? NON_ADULT : Object.keys(CATEGORY_IDS)).filter((category) => wanted([CATEGORY_IDS[category]], asked));
 }
 
+function supportsNamedSearch({ categories, hideAdult }) {
+  return searchCategories(categories, hideAdult).length > 0;
+}
+
 function selectedResult(result, categories, hideAdult) {
   return result && (!hideAdult || (result.categories.length > 0 && !result.categories.includes(6000))) && wanted(result.categories, categories);
 }
@@ -461,7 +465,7 @@ async function knaben1337x({ query, categories, limit, hideAdult, userAgent, sig
 export const SOURCES = [
   { id: 'knaben', name: 'Knaben', host: 'api.knaben.org', option: 'knaben', search: knaben },
   { id: 'thepiratebay', name: 'The Pirate Bay', host: 'apibay.org', option: 'thePirateBay', search: thepiratebay },
-  { id: 'therarbg', name: 'The RarBg', host: 'therarbg.com', option: 'theRarBg', gapMs: 2100, search: rarbg },
-  { id: 'kickass', name: 'KickassTorrents', host: 'kickasstorrents.xyz', option: 'kickassTorrents', gapMs: 1200, search: kickass },
+  { id: 'therarbg', name: 'The RarBg', host: 'therarbg.com', option: 'theRarBg', gapMs: 2100, search: rarbg, supportsSearch: supportsNamedSearch },
+  { id: 'kickass', name: 'KickassTorrents', host: 'kickasstorrents.xyz', option: 'kickassTorrents', gapMs: 1200, search: kickass, supportsSearch: supportsNamedSearch },
   { id: 'knaben1337x', name: '1337x via Knaben', host: 'rss.knaben.org', option: 'knaben1337x', gapMs: 1200, search: knaben1337x },
 ];

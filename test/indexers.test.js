@@ -159,6 +159,15 @@ test('every index failing is one readable error, and nothing is cached', async (
   assert.ok(f.calls.length > calls, 'a failure is asked again, not served from the cache');
 });
 
+test('unsupported audiobook indexes cannot mask a failure of all applicable sources', async () => {
+  const f = fakeFetch({ 'api.knaben.org': new TypeError('fetch failed'), 'apibay.org': new TypeError('fetch failed') });
+  const settings = { settings: defaultSettings() };
+  Object.assign(settings.settings.search, { theRarBg: true, kickassTorrents: true });
+  const svc = new SearchService({ settings, fetchImpl: f.impl });
+  await assert.rejects(svc.quick('synthetic', { categories: [3030] }), /could not be reached/);
+  assert.deepEqual(f.calls.map(({ host }) => host).sort(), ['api.knaben.org', 'apibay.org']);
+});
+
 test('nothing found while an index failed is not kept: the next ask goes to the indexes again', async () => {
   const f = fakeFetch({ 'api.knaben.org': new TypeError('fetch failed'), 'apibay.org': [] });
   const svc = new SearchService({ settings, fetchImpl: f.impl });

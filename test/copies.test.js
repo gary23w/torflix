@@ -218,7 +218,11 @@ test('native TV switches stay on the selected episode and only a manual retry se
   assert.equal(searches, 0);
   const [match] = await tvCopies(ctx, { ...req, manual: true });
   assert.equal(match.source, next.link);
-  assert.deepEqual(match.pick, { season: 1, episode: 3 });
+  assert.equal(match.pick, null);
+  assert.equal(match.replacing, true);
+  assert.deepEqual(match.expectedEpisode, { season: 1, episode: 3 });
+  const [pack] = await tvCopies(ctx, { ...req, candidates: [copy('Fixture.S01.720p.x264', 20)] });
+  assert.deepEqual(pack.pick, match.expectedEpisode);
   assert.equal(searches, 1);
   assert.deepEqual(await tvCopies(ctx, { ...req, tried: [next.infoHash], candidates: [next] }), []);
   assert.deepEqual(await tvCopies(ctx, { ...req, tried: ['a', 'b', 'c', 'd'], candidates: [next] }), []);

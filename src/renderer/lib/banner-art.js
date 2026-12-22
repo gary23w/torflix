@@ -36,7 +36,7 @@ export class BannerArt {
   set(info) {
     const imdbId = info?.imdbId ?? info?.ids?.imdb;
     const poster = info?.image ?? info?.poster;
-    const key = JSON.stringify([info?.backdrop, poster, imdbId]);
+    const key = JSON.stringify([info?.backdrop, info?.backdropHD, poster, imdbId]);
     if (this.key !== key) {
       this.failed.clear();
       this.key = key;
@@ -63,7 +63,7 @@ export class BannerArt {
     const smaller = this.pixels > LARGE_WIDTH ? backdropUrl(imdbId, LARGE_WIDTH) : null;
     // Use the provider's own wide image when it fits well, or when it supplies a 4K original.
     const preferBackdrop = (width >= this.pixels && width <= this.pixels * 1.5) || (width >= 3840 && this.pixels > LARGE_WIDTH);
-    const urls = preferBackdrop ? [backdrop, responsive, smaller, poster] : [responsive, backdrop, smaller, poster];
+    const urls = preferBackdrop ? [backdrop, responsive, smaller, info?.backdropHD, poster] : [responsive, backdrop, smaller, info?.backdropHD, poster];
     const url = urls.find((candidate) => candidate && !this.failed.has(candidate));
     this.element.classList.toggle('poster-only', Boolean(url && url === poster && url !== backdrop));
     if (!url) return clear(this.element);
