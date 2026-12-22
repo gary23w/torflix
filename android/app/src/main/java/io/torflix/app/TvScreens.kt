@@ -536,24 +536,39 @@ private class FilterScreen(app: TvShell) : ListScreen(app) {
 private class ResultsScreen(app: TvShell, private val request: JSONObject) : ListScreen(app) {
     override val crumb = "Filtered titles"
     override val empty = "No matching titles."
-    private val seen = HashSet<String>()
+    private val keys = ArrayList<String>()
+
+    private val refresh = GenreRefresh({ run ->
+        app.postDelayed({ if (!closed) run() }, 350L)
+    }, ::enter)
+
+    override fun onEvent(name: String, payload: Any?) {
+        if (name == "title-meta" && request.optString("genre").isNotEmpty()) refresh.metadataChanged()
+    }
 
     override fun enter() {
         if (loading) return
+        refresh.start()
         loading = true
         message = null
         call("tvTitles", listOf(request), { value ->
             loading = false
             val result = value as? JSONObject
+            val selected = keys.getOrNull(focus)
+            entries.clear()
+            keys.clear()
+            focus = 0
             for (item in result.arr("items").objects()) {
                 val key = item.str("key") ?: continue
-                if (!seen.add(key)) continue
+                if (key == selected) focus = entries.size
+                keys.add(key)
                 val title = item.obj("meta").str("title") ?: item.str("title") ?: key
                 val label = listOfNotNull(item.str("year"), item.str("kind"), item.str("seeders")?.plus(" seeders")).joinToString(" · ")
                 entries.add(Entry(title, label, null) { app.push(TitleScreen(app, item)) })
             }
+            refresh.finish()
             app.redraw()
-        }, { loading = false; message = it.message; app.redraw() })
+        }, { loading = false; refresh.finish(); message = it.message; app.redraw() })
     }
 }
 
