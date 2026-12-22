@@ -186,8 +186,11 @@ export class FilesView {
     );
     if (!file) return replace(this.preview, h('h3', null, 'About this torrent'), info);
     const body = h('div', null, h('p.note', null, 'Loading preview…'));
-    const back = h('button.btn.secondary.small', { type: 'button', onclick: () => this.returnToFile(file.index) }, 'Back to file');
+    const previousBack = this.preview.querySelector('.back-to-file');
+    const restoreFocus = previousBack && document.activeElement === previousBack;
+    const back = h('button.btn.secondary.small.back-to-file', { type: 'button', onclick: () => this.returnToFile(file.index) }, 'Back to file');
     replace(this.preview, back, h('h3', null, fileName(file.path)), h('p.note', null, `${formatBytes(file.length)} · ${file.kind}`), body, h('h3', { style: { marginTop: '1.25rem' } }, 'About this torrent'), info);
+    if (restoreFocus) back.focus({ preventScroll: true });
     const token = ++this.previewToken;
     try {
       const p = await this.api.previewFile(t.id, file.index);
