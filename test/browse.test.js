@@ -231,11 +231,18 @@ test('Browse checks release year and genre when an index supplies keyword matche
   const settings = { settings: { browse: { enabled: true, fetchInfo: true } } };
   const results = ['Verified.1995.1080p', 'Elsewhere.2001.1080p', 'Comedy.1995.1080p', 'Native.Proof.1080p'].map((title, i) =>
     ({ ...result(title, 10 - i), published: '1995-01-01', ...(i === 3 ? { catalogueGenre: 'drama', catalogueYear: 1995 } : {}) }));
+  const metadataReady = Promise.withResolvers();
   const page = new Browse({ dataDir, settings, search: { catalogue: async () => ({ results, hasMore: false }) },
-    metadata: { peek: () => null, title: async (item) => ({ kind: 'movie', title: item.title, year: item.year,
-      genres: [item.title === 'Comedy' ? 'Comedy' : 'Psychological drama'] }) } });
+    metadata: { peek: () => null, title: async (item) => {
+      await metadataReady.promise;
+      return { kind: 'movie', title: item.title, year: item.year,
+        genres: [item.title === 'Comedy' ? 'Comedy' : 'Psychological drama'] };
+    } } });
   const opts = { kind: 'movie', year: '1995', genre: 'Drama' };
-  assert.deepEqual((await page.catalogue(opts)).items.map((t) => t.title), ['Verified', 'Native Proof']);
+  const pending = page.catalogue(opts);
+  await new Promise((resolve) => setImmediate(resolve));
+  metadataReady.resolve();
+  assert.deepEqual((await pending).items.map((t) => t.title), ['Verified', 'Native Proof']);
   settings.settings.browse.fetchInfo = false;
   assert.deepEqual((await page.catalogue(opts)).items.map((t) => t.title), ['Native Proof']);
 });

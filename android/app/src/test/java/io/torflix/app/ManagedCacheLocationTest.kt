@@ -26,6 +26,23 @@ class ManagedCacheLocationTest {
     }
 
     @Test
+    fun exposesOnlyTheRegisteredRecoveryCacheWithoutMovingItsDownloads() {
+        val data = temporary.newFolder("data")
+        val recovery = File(data, "downloads")
+        assertNull(ManagedCacheLocation.recoveryDirectory(data))
+        val cache = File(recovery, "Torflix-cache-$id")
+        cache.mkdirs()
+        val saved = File(cache, "saved.mkv").apply { writeText("fixture") }
+        assertNull(ManagedCacheLocation.recoveryDirectory(data))
+        register(data, recovery)
+        assertEquals(recovery, ManagedCacheLocation.recoveryDirectory(data))
+        assertEquals(cache.canonicalFile, ManagedCacheLocation.destination(data, recovery))
+        assertEquals("fixture", saved.readText())
+        register(data, recovery, "invalid")
+        assertNull(ManagedCacheLocation.recoveryDirectory(data))
+    }
+
+    @Test
     fun checksTheRegisteredCacheBeforeSelectingTheDrive() {
         val data = temporary.newFolder("profile")
         val drive = temporary.newFolder("drive").canonicalFile

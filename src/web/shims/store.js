@@ -41,15 +41,14 @@ export class JsonStore {
     localStorage.setItem(this.key, JSON.stringify(value));
   }
 
-  save(value) {
+  async save(value) {
     try {
       this.saveSync(value);
+      return true;
     } catch (err) {
-      // Over the browser's quota (about 5 MB an origin): the lookup caches are the large ones,
-      // and they are only caches.
       console.error(`[store] could not save ${this.file}: ${err.message}`);
+      return false;
     }
-    return Promise.resolve();
   }
 
   flush() {
