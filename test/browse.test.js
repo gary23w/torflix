@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { Titles } from '../src/main/titles.js';
 import { Browse, groupResults } from '../src/main/browse.js';
 import { normalizeWikipedia, wikipediaMatches, normalizeTvmaze } from '../src/main/metadata.js';
 import { parseQuality } from '../src/shared/quality.js';
@@ -61,6 +62,25 @@ test('one film spelled several ways is one title', () => {
 test('an undated copy stays apart when two films share the title', () => {
   const groups = groupResults([result('Dune.1984.1080p.BluRay.x264', 50), result('Dune.2021.1080p.WEB.x264', 900), result('Dune 1080p WEBRip', 30)], 'movie');
   assert.equal(groups.length, 3);
+});
+
+test('title details retain both featured and filtered copies without another search', async (t) => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'torflix-browse-test-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const settings = { settings: { browse: { enabled: true, fetchInfo: false } } };
+  const original = result('Other.Film.1995.720p.WEBRip', 20);
+  const extra = result('Other.Film.1995.1080p.WEBRip', 50, { link: 'magnet:?xt=urn:btih:' + 'b'.repeat(40) });
+  const search = { catalogue: async () => ({ results: [extra], hasMore: false }) };
+  const metadata = { peek: () => null };
+  const browse = new Browse({ dataDir, settings, search, metadata });
+  const [featured] = groupResults([original], 'movie');
+  browse.titles.set(featured.key, featured);
+  const titles = new Titles({ browse, metadata, search, library: { list: () => [] } });
+  for (let page = 0; page < 2; page++) {
+    const { items } = await browse.catalogue({ kind: 'movie', year: '1995', page });
+    assert.deepEqual(titles.page(items[0]).torrents.map((copy) => copy.key), [extra.key, original.key]);
+    assert.equal(browse.catalogueTitles.has(featured.key), false, 'featured title stays outside catalogue eviction');
+  }
 });
 
 test('catalogue results can open off-shelf copies and a superseded lookup leaves no stale titles', async (t) => {
