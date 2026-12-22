@@ -304,7 +304,9 @@ test('playback commands are acknowledged, have a stream identity, and reject a s
   assert.equal((await send('seek', { streamId: 17, seconds: 601 })).status, 400);
   assert.equal((await send('seek', { streamId: 17, seconds: 55 })).status, 200);
   assert.equal(state.events.at(-1).seconds, 55);
-  assert.equal((await send('pause')).status, 200);
+  const paused = await send('pause');
+  assert.equal(paused.status, 200);
+  assert.deepEqual(await paused.json(), { ok: true });
   assert.equal(state.events.at(-1).streamId, 17);
   state.stream.externalPlayer = true;
   assert.equal((await (await call('/api/state', { key })).json()).nowPlaying, null);

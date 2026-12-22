@@ -14,7 +14,9 @@ Tap the player name at the top to open **Connection**. Each TV or computer has i
 
 ## Playback status
 
-A successful Play response means the player accepted the command. Opening a stream can still take time or fail. Follow the returned operation ID and check `GET /api/state`. While `nowPlaying.paused` is false and `nowPlaying.playing` is false the player may still be preparing or buffering. Avoid sending a second play/pause toggle while waiting.
+A successful command response means the player accepted the request. Only `playItem` returns an `operationId`. Use the same paired phone key to poll `GET /api/play-result/{operationId}` while `state` is `opening`. Stop when the player reports `opened`, `failed` or `superseded`. On failure, show the returned message. A superseded request has been replaced by another selection.
+
+Use `GET /api/state` for current playback. It can still show the previous title after a failed selection. When both `nowPlaying.paused` and `nowPlaying.playing` are false, the player may be preparing or buffering. Avoid sending another play/pause toggle while waiting.
 
 Use `nowPlaying.audioTracks` to enable the audio menu. `audioState` distinguishes loading, unknown, missing, unsupported, available and multiple supported tracks. A missing or unsupported track returns HTTP 409 for the audio menu. After HTTP 401, pair again before sending further commands.
 
