@@ -35,6 +35,7 @@
     "bittorrent-protocol": "^5.0.9",
     "bittorrent-tracker": "^11.2.3",
     "parse-torrent": "^11.0.24",
+    "parse5": "8.1.1",
     "webtorrent": "^3.0.21"
   },
   "devDependencies": {
