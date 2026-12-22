@@ -204,8 +204,8 @@ async function sizeOf(dir, counter, excludedRootNames = []) {
           newest = Math.max(newest, st.mtimeMs);
         } catch {
           counter.complete = false;
+          return { total, newest };
         }
-        return { total, newest };
       }
     }
   }
