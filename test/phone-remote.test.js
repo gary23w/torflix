@@ -12,6 +12,7 @@ import { runInNewContext } from 'node:vm';
 import { PhoneRemote } from '../src/main/phone-remote.js';
 import { Streams } from '../src/main/streams.js';
 import { createCommands, invokeCommand } from '../src/main/commands.js';
+import { Countdown } from '../src/renderer/lib/stats.js';
 import { Player } from '../src/renderer/views/player.js';
 import { resumePosition } from '../src/shared/watch.js';
 
@@ -22,7 +23,7 @@ const item = { infoHash: 'a'.repeat(40), fileIndex: 0, title: 'Fixture.Show.S02E
 test('phone playback commands target only the visible active stream', async () => {
   let starts = 0;
   const player = { active: true, info: { streamId: 9 }, video: { paused: true, pause() {} }, resume: { hidden: true },
-    report() {}, togglePlay() { starts++; } };
+    countdown: { running: false }, report() {}, togglePlay() { starts++; } };
   const send = (command, streamId = 9) => Player.prototype.phoneCommand.call(player, { command, streamId });
   assert.equal(await send('pause'), true);
   assert.equal(await send('play', 8), false);
@@ -439,4 +440,21 @@ test('replaying or seeking from the phone cancels Up next', async () => {
     assert.equal(await player.phoneCommand({ command, streamId: 9, seconds: 7 }), true);
     assert.equal(player.countdown.running, false);
   }
+});
+
+test('an explicit phone pause prevents Up next from starting another episode', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const player = webPlayer();
+  player.video.ended = true;
+  let starts = 0;
+  player.countdown = new Countdown(() => {}, () => { starts++; });
+  player.cancelUpNext = Player.prototype.cancelUpNext;
+  player.controls = { querySelector: () => null };
+  player.hideUpNext = () => {};
+  player.countdown.start(2);
+  t.mock.timers.tick(1000);
+  assert.equal(await player.phoneCommand({ command: 'pause', streamId: 9 }), true);
+  t.mock.timers.tick(2000);
+  assert.equal(starts, 0);
+  assert.equal(player.video.paused, true);
 });

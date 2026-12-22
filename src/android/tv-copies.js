@@ -20,5 +20,9 @@ export async function tvCopies({ settings, search }, request) {
     const query = [parseRelease(name).title, tag].filter(Boolean).join(' ');
     matches = rank((await search.quick(query)).results);
   }
-  return matches.map(({ link, infoHash, quality }) => ({ source: link, infoHash, quality, pick, episode }));
+  // Packs require an explicit file match. A single-episode release may have one untagged video.
+  return matches.map(({ link, infoHash, quality, title }) => ({
+    source: link, infoHash, quality, episode,
+    replacing: true, expectedEpisode: pick, pick: parseRelease(title)?.episode == null ? pick : null,
+  }));
 }

@@ -391,7 +391,7 @@ class TvShell(private val host: MainActivity) : View(host) {
             }
             if (picture(c, "https://images.metahub.space/background/$size/$id/img", r)) return true
         }
-        return picture(c, original, r) || picture(c, info.str("image") ?: info.str("poster"), r)
+        return picture(c, original ?: info.str("backdropHD"), r) || picture(c, info.str("image") ?: info.str("poster"), r)
     }
 
     private val imdb = Regex("tt[0-9]{7,12}")
