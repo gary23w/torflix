@@ -111,10 +111,13 @@ export class SettingsView {
     for (const section of this.sections.children) {
       const rows = [...section.querySelectorAll('.field')];
       const title = section.querySelector('h3').textContent;
+      const help = [...section.querySelectorAll(':scope > .help')]
+        .filter((node) => !(tv && node.classList.contains('desktop-only')))
+        .map((node) => node.textContent).join(' ');
       const matches = (text) => terms.every((word) => text.toLowerCase().includes(word));
       let visible = 0;
       for (const row of rows) {
-        const shown = !(tv && row.classList.contains('desktop-only')) && matches(title + ' ' + row.textContent);
+        const shown = !(tv && row.classList.contains('desktop-only')) && matches(title + ' ' + help + ' ' + row.textContent);
         row.hidden = searching && !shown;
         row.classList.toggle('settings-match', searching && shown);
         if (shown) visible++;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { SettingsView } from '../src/renderer/views/settings.js';
 
-test('typing in Settings before the first response keeps the query', (t) => {
+function createPage(t) {
   class Element {
     children = [];
     classList = { add() {}, contains: () => false };
@@ -16,8 +16,31 @@ test('typing in Settings before the first response keeps the query', (t) => {
   globalThis.Node = Element;
   globalThis.document = { createElement: () => new Element(), createTextNode: () => new Element(), documentElement: new Element() };
   t.after(() => { delete globalThis.Node; delete globalThis.document; });
-  const page = new SettingsView(new Element(), { api: {} });
+  return new SettingsView(new Element(), { api: {} });
+}
+
+test('typing in Settings before the first response keeps the query', (t) => {
+  const page = createPage(t);
   page.search.value = 'volume';
   page.search.input();
   assert.equal(page.search.value, 'volume');
+});
+
+test('standalone help text keeps the related settings visible', (t) => {
+  const page = createPage(t);
+  const row = { textContent: 'Show posters', classList: { toggle() {} } };
+  const section = {
+    querySelector: () => ({ textContent: 'Browse' }),
+    querySelectorAll: (selector) => selector === '.field' ? [row] : [{ textContent: 'Information comes from Wikidata' }],
+  };
+  page.view = {};
+  page.sections.children = [section];
+  page.search.value = 'wikidata';
+  page.search.input();
+  assert.equal(section.hidden, false);
+  assert.equal(row.hidden, false);
+  assert.equal(page.matches.textContent, '1 match');
+  page.search.value = 'unrelated';
+  page.search.input();
+  assert.equal(section.hidden, true);
 });
