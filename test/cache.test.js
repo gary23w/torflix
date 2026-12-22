@@ -60,6 +60,28 @@ test('a partial download counts what it holds, not its length, against the size 
   assert.ok(fs.existsSync(film), 'a film watched for a while is kept, with its resume point');
 });
 
+test('cache measures every episode and expires a torrent only after its newest file ages out', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-cache-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const first = managedFile(dir, 'a'.repeat(40), 'episode1.mkv');
+  const next = path.join(path.dirname(first), 'extras', 'episode2.mkv');
+  fs.mkdirSync(path.dirname(next));
+  fs.writeFileSync(first, Buffer.alloc(MiB, 1));
+  fs.writeFileSync(next, Buffer.alloc(MiB, 2));
+  const old = new Date(Date.now() - 2 * 86_400_000);
+  fs.utimesSync(first, old, old);
+  const cache = cacheOf(dir, { limitGb: null });
+  cache.settings.settings.storage.cleanupAfterDays = 1;
+  const usage = await cache.usage();
+  assert.equal(usage.files, 2);
+  assert.equal(usage.bytes, diskBytes(fs.statSync(first)) + diskBytes(fs.statSync(next)));
+  await cache.enforce();
+  assert.ok(fs.existsSync(first) && fs.existsSync(next));
+  fs.utimesSync(next, old, old);
+  await cache.enforce();
+  assert.equal(fs.existsSync(path.dirname(first)), false);
+});
+
 test('over the limit, the oldest download nothing has open goes first', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-cache-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
