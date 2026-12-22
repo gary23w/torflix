@@ -794,7 +794,7 @@ private class SyncScreen(app: TvShell) : ListScreen(app, settingsList = true) {
             })
             entries.add(Entry("Allowed computer", "For trusted subnets only. Leave blank to remember the first authenticated computer.", null, peer.ifEmpty { "First to pair" }) {
                 editSetting("Computer IPv4 address", peer, "Private IPv4 address or blank", false) { text ->
-                    if (text.isNotEmpty() && !android.util.Patterns.IP_ADDRESS.matcher(text).matches()) return@editSetting false
+                    if (!validWatchPeer(text)) return@editSetting false
                     peer = text
                     true
                 }
