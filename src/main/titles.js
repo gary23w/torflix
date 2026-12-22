@@ -246,7 +246,8 @@ export class Titles {
     if (!choice || choice.via === 'completePack') {
       try {
         const fresh = await this.#searchEpisode(req, season, episode);
-        choice = episodeChoice([...fresh, ...this.#torrents(req)], season, episode) ?? choice;
+        // A newly discovered remake can rule out the undated pack we started with.
+        choice = episodeChoice([...fresh, ...this.#torrents(req)], season, episode);
       } catch (error) {
         if (!choice) throw error;
       }
