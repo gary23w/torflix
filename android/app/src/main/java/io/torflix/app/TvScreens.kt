@@ -735,6 +735,21 @@ private fun TvScreen.editSetting(title: String, value: String, hint: String, num
     }
 }
 
+// Mirror privateAddress in watch-sync.js. Blank lets the first paired computer supply the address.
+internal fun validWatchPeer(address: String): Boolean {
+    if (address.isEmpty()) return true
+    val parts = address.split('.')
+    if (parts.size != 4) return false
+    val octets = parts.map { part ->
+        val value = part.toIntOrNull() ?: return false
+        if (value !in 0..255 || value.toString() != part) return false
+        value
+    }
+    return octets[0] == 10 ||
+        (octets[0] == 172 && octets[1] in 16..31) ||
+        (octets[0] == 192 && octets[1] == 168)
+}
+
 private class SyncScreen(app: TvShell) : ListScreen(app, settingsList = true) {
     override val crumb = "Continue watching sync"
     private var port = 0
@@ -794,7 +809,7 @@ private class SyncScreen(app: TvShell) : ListScreen(app, settingsList = true) {
             })
             entries.add(Entry("Allowed computer", "For trusted subnets only. Leave blank to remember the first authenticated computer.", null, peer.ifEmpty { "First to pair" }) {
                 editSetting("Computer IPv4 address", peer, "Private IPv4 address or blank", false) { text ->
-                    if (text.isNotEmpty() && !android.util.Patterns.IP_ADDRESS.matcher(text).matches()) return@editSetting false
+                    if (!validWatchPeer(text)) return@editSetting false
                     peer = text
                     true
                 }
