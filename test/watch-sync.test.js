@@ -269,6 +269,36 @@ test('disconnect reports failed history removal, revokes the link and retries cl
   assert.deepEqual(JSON.parse(await readFile(path.join(dataDir, 'watch-sync-peer.json'), 'utf8')), {});
 });
 
+test('sync checks both resume choices against the selected local cut', () => {
+  const now = Date.now();
+  const local = { ...tvFilm, watchCheckpoint: { at: now - 5000, positionSecs: 900, durationSecs: 6000 } };
+  const remote = { release: film, at: now, positionSecs: 7200, durationSecs: 7800 };
+  const offline = { ...tvFilm, progress: { state: 'complete' } };
+  for (const downloads of [[], [offline]]) {
+    for (const positionSecs of [5991, 6000, 7200]) {
+      const history = syncedWatchHistory([local], [{ ...remote, positionSecs }], true, downloads);
+      assert.equal(progressFor(history, identityOf(film)).resume.resumeSecs, 900);
+      assert.equal(history[0].durationSecs, 6000);
+      assert.equal(history[0].peerPositionSecs, null);
+    }
+    const [valid] = syncedWatchHistory([local], [{ ...remote, positionSecs: 5990 }], true, downloads);
+    assert.equal(valid.positionSecs, 5990);
+    assert.equal(valid.durationSecs, 6000);
+    assert.equal(valid.peerPositionSecs, 5990);
+  }
+  const almostDone = { ...local, watchCheckpoint: { ...local.watchCheckpoint, at: now + 1, positionSecs: 5999 } };
+  const [latest] = syncedWatchHistory([almostDone], [remote], true);
+  assert.equal(latest.positionSecs, 5999);
+  assert.equal(latest.peerPositionSecs, null);
+  const [fresh] = syncedWatchHistory([], [remote], true, [{ ...offline, durationSecs: 6000 }]);
+  assert.equal(fresh.positionSecs, 0);
+  assert.equal(fresh.peerPositionSecs, null);
+  const [finished] = syncedWatchHistory([local], [{ ...remote, completed: true }], true);
+  assert.equal(finished.completed, true);
+  assert.equal(finished.positionSecs, 6000);
+  assert.equal(finished.peerPositionSecs, null);
+});
+
 test('a peer clock ahead of this device cannot silently replace a local checkpoint', () => {
   const now = Date.now();
   const local = { ...tvFilm, watchCheckpoint: { at: now - 5000, positionSecs: 900, durationSecs: 2400 } };
