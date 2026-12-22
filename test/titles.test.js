@@ -43,6 +43,20 @@ test('a multi-season root uses the nearest explicit season and never infers seas
   assert.deepEqual(episodeOf('Show S01-S03/Season 2/Show S03E04.mkv'), { season: 3, episode: 4 });
 });
 
+test('an episode search can disqualify an undated complete pack by revealing a remake', async () => {
+  const req = { kind: 'tv', key: 'tv:fixtureshow:2022', title: 'Fixture Show', year: 2022 };
+  const pack = { title: 'Fixture.Show.Complete', key: 'pack', season: null, episode: null, year: null,
+    link: 'fixture:pack', seeders: 10, peers: 1, quality: { kind: 'video', playable: 'plays' } };
+  const old = { seeders: 10, peers: 1, quality: pack.quality,
+    title: 'Fixture.Show.1998.S01E01.1080p.WEB', key: 'old', link: 'fixture:old', infoHash: 'a'.repeat(40) };
+  const titles = new Titles({
+    browse: { titles: new Map([[req.key, { ...req, torrents: [pack] }]]) },
+    library: { list: () => [] }, metadata: { peek: () => null }, search: { quick: async () => ({ results: [old] }) },
+  });
+  assert.equal(episodeChoice(titles.page(req).torrents, 1, 1).via, 'completePack');
+  assert.equal(await titles.episode(req, 1, 1), null);
+});
+
 test('dated TV remakes keep their own copies, watch records and fallback candidates', async () => {
   const make = (edition, digit, seeders) => ({
     title: `Fixture.Show.${edition ? edition + '.' : ''}S01E01.1080p.WEB`, key: digit, infoHash: digit.repeat(40),
