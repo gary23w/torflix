@@ -61,6 +61,7 @@ export function cardMeta(info) {
     image: info.image ?? null,
     backdrop: info.backdrop ?? null,
     backdropWidth: info.backdropWidth ?? null,
+    backdropHD: info.backdropHD ?? null,
     imdbId: info.imdbId ?? info.ids?.imdb ?? null,
     rating: info.rating ?? null,
     genres: info.genres ?? [],
@@ -390,12 +391,15 @@ export class Browse extends EventEmitter {
   /** Keep the copies known for titles that can already be opened from the catalogue. */
   #rememberCatalogue(items) {
     for (const item of items) {
-      if (this.titles.has(item.key) && !this.catalogueTitles.has(item.key)) continue;
-      const previous = this.catalogueTitles.get(item.key);
+      const previous = this.titles.get(item.key);
       if (previous && previous !== item) {
         const copies = new Map([...previous.torrents, ...item.torrents].map((t) => [t.key, t]));
-        item.torrents = [...copies.values()].sort((a, b) => bestScore(b) - bestScore(a)).slice(0, TORRENTS_PER_TITLE);
-        item.best = item.torrents[0];
+        // Keep featured titles in place so metadata lookups and row ownership survive.
+        const featured = !this.catalogueTitles.has(item.key);
+        const target = featured ? previous : item;
+        target.torrents = [...copies.values()].sort((a, b) => bestScore(b) - bestScore(a)).slice(0, TORRENTS_PER_TITLE);
+        target.best = target.torrents[0];
+        if (featured) continue;
       }
       this.catalogueTitles.delete(item.key);
       this.catalogueTitles.set(item.key, item);

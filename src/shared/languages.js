@@ -57,6 +57,7 @@ export function releaseAudioLanguages(title) {
   const languages = new Set();
   const parts = text.split(/(\[[^\]]*\]|\([^)]*\))/);
   let offset = 0;
+  let prefix = '';
   for (const part of parts) {
     const tagged = part.startsWith('[') || part.startsWith('(');
     const inReleaseTags = marker >= 0 && offset + part.length > marker;
@@ -66,7 +67,8 @@ export function releaseAudioLanguages(title) {
       if (!aliases.has(words[i])) { i++; continue; }
       const first = i;
       while (aliases.has(words[i])) i++;
-      const before = words[first - 1] ?? '';
+      // A label immediately before a bracket belongs to that group, e.g. Subs:[French].
+      const before = words[first - 1] ?? prefix;
       const after = words[i] ?? '';
       const explicit = AUDIO.test(before) || AUDIO.test(after);
       // In "Audio French Subs English" the next label starts a new group.
@@ -77,6 +79,7 @@ export function releaseAudioLanguages(title) {
         if (word.length > 2 || explicit || (tagged && words.length === i - first)) languages.add(aliases.get(word));
       }
     }
+    prefix = tagged ? '' : words.at(-1) ?? '';
     offset += part.length;
   }
   return [...languages];

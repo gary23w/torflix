@@ -6,6 +6,39 @@ import os from 'node:os';
 import path from 'node:path';
 import { storageCache, volumeResumeDir } from '../src/android/volume-cache.js';
 import { Cache, diskBytes, managedCacheDir, torrentStoragePath } from '../src/main/cache.js';
+import { OfflineDownloads } from '../src/main/offline-downloads.js';
+import { emptyQueue } from '../src/main/library.js';
+
+test('selecting previous Android recovery downloads restores the original offline item', async (t) => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'torflix-recovery-volume-'));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const dataDir = path.join(root, 'data');
+  const recovery = path.join(dataDir, 'downloads');
+  const current = path.join(root, 'downloads', 'Torflix');
+  await fsp.mkdir(recovery, { recursive: true });
+  await fsp.mkdir(current, { recursive: true });
+  const cacheRoot = await managedCacheDir(dataDir, recovery);
+  const infoHash = 'a'.repeat(40);
+  const directory = torrentStoragePath(cacheRoot, infoHash);
+  await fsp.mkdir(directory, { recursive: true });
+  const file = path.join(directory, 'Saved.mkv');
+  await fsp.writeFile(file, 'fixture');
+  const item = { id: 'saved', source: 'magnet:?xt=urn:btih:' + infoHash, infoHash, fileIndex: 0,
+    title: 'Saved', torrentName: 'Saved.mkv', sizeBytes: 7, filePath: 'Saved.mkv', storageRoot: recovery, cacheRoot };
+  await fsp.writeFile(path.join(dataDir, 'offline.json'), JSON.stringify({ ...emptyQueue(), items: [item] }));
+  const open = async (downloadDir) => new OfflineDownloads({
+    dataDir, downloadDir, engine: { downloadDir: await managedCacheDir(dataDir, downloadDir) },
+  });
+  const offline = await open(current);
+  assert.equal(offline.items.length, 0);
+  const cache = cacheFor(offline.cacheRoot, [], offline);
+  const { volumes } = await storageCache({ cache, dataDir, downloadDir: current }, [await target('recovery', recovery)]);
+  assert.equal(volumes[0].usage.reclaimableDownloads, 0);
+  const restored = await open(recovery);
+  assert.deepEqual(restored.items.map((row) => row.id), ['saved']);
+  assert.equal(restored.items[0].cacheRoot, cacheRoot);
+  assert.equal(await fsp.readFile(file, 'utf8'), 'fixture');
+});
 
 async function target(id, directory) {
   const canonical = await fsp.realpath(directory);
