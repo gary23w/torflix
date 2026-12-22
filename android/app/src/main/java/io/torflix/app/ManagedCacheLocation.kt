@@ -9,6 +9,16 @@ import java.security.MessageDigest
 internal object ManagedCacheLocation {
     private val cacheId = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
+    /** Older engines recovered from a failed storage open into TORFLIX_DATA/downloads.
+     * Keep the registered root in place because offline items refer to its exact cache path. */
+    fun recoveryDirectory(dataDir: File): File? = runCatching {
+        val directory = File(dataDir, "downloads")
+        val root = File(dataDir.canonicalFile, "downloads")
+        if (!directory.isDirectory || directory.canonicalFile != root) return@runCatching null
+        val cache = destination(dataDir, directory) ?: return@runCatching null
+        directory.takeIf { cache.parentFile == root }
+    }.getOrNull()
+
     fun destination(dataDir: File, directory: File): File? = runCatching {
         val root = directory.canonicalFile
         val key = MessageDigest.getInstance("SHA-256")
