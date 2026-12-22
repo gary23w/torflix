@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import test from 'node:test';
+import { tvCopies } from '../src/android/tv-copies.js';
+import { parseQuality } from '../src/shared/quality.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -223,7 +225,7 @@ test('an unclean Android restart rechecks pieces while a clean restart keeps the
 });
 
 /** Streams over a fake engine whose adds resolve when the test says so. */
-function fakeStreams({ path = 'Film.mkv' } = {}) {
+function fakeStreams({ path = 'Film.mkv', paths = [path] } = {}) {
   const pending = new Map();
   const entries = new Map();
   const entryFor = (hash) => {
@@ -237,7 +239,7 @@ function fakeStreams({ path = 'Film.mkv' } = {}) {
   const engine = {
     debug: false,
     add: (_source, { infoHash }) => new Promise((resolve) => pending.set(infoHash, () => resolve(entryFor(infoHash)))),
-    files: () => [{ index: 0, path, length: 1e9, kind: 'video' }],
+    files: () => paths.map((path, index) => ({ index, path, length: 1e9, kind: 'video' })),
     file: (entry) => entry.file,
     magnetOf: (entry) => `magnet:?xt=urn:btih:${entry.infoHash}`,
   };
@@ -423,4 +425,21 @@ test('a replacement must contain the right episode before the current stream clo
   const next = streams.start({ source: 'magnet:?c', infoHash: 'c', replacing: true, pick: { season: 1, episode: 9 }, positionSecs: 840 });
   resolve('c');
   assert.equal((await next).resumePositionSecs, 840);
+});
+
+test('a TV single-episode replacement accepts one untagged video but rejects ambiguous or wrong episodes', async () => {
+  const title = 'Fixture.S01E03.480p.x264';
+  const infoHash = 'b'.repeat(40);
+  const candidate = { title, infoHash, link: 'magnet:?xt=urn:btih:' + infoHash, seeders: 20, peers: 0,
+    sizeBytes: 4e9, quality: parseQuality(title, 'Movies', 4e9, null, { audioConverts: true }) };
+  const [replacement] = await tvCopies({ settings: { settings: { search: {} } } }, {
+    name: 'Fixture.S01E03.720p.x264', tried: [], candidates: [candidate],
+  });
+  for (const paths of [['video.mkv'], ['video.mkv', 'other.mkv'], ['Fixture.S01E09.mkv']]) {
+    const { streams, resolve } = fakeStreams({ path: paths[0], paths });
+    const opening = streams.start({ ...replacement, positionSecs: 840 });
+    resolve(infoHash);
+    if (paths.length === 1 && paths[0] === 'video.mkv') assert.equal((await opening).resumePositionSecs, 840);
+    else await assert.rejects(opening, (err) => err.kind === 'noEpisode');
+  }
 });
