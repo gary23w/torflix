@@ -41,15 +41,14 @@ export class JsonStore {
     localStorage.setItem(this.key, JSON.stringify(value));
   }
 
-  save(value) {
+  async save(value) {
     try {
       this.saveSync(value);
+      return true;
     } catch (err) {
-      // A failed checkpoint must stay eligible for retry after space is freed.
       console.error(`[store] could not save ${this.file}: ${err.message}`);
-      return Promise.resolve(false);
+      return false;
     }
-    return Promise.resolve(true);
   }
 
   flush() {
