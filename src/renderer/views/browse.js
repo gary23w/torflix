@@ -6,8 +6,11 @@
 // as they arrive. A card opens the title's own page (title.js).
 
 import { h, icon, ICONS, replace, clear } from '../lib/dom.js';
+import { BannerArt } from '../lib/banner-art.js';
 import { posterCard, fillCard, rankCard } from './poster-card.js';
-import { parseRelease, titleKey } from '../../shared/release.js';
+import { parseRelease, seriesKey, titleKey } from '../../shared/release.js';
+import { watchedRelease } from '../../shared/copies.js';
+import { editionMeta, titleSeriesId, tvmazeIdOf } from '../../shared/meta/tvmaze.js';
 import { formatTime } from '../../shared/format.js';
 import { APP_URL, appLink } from '../../shared/app-link.js';
 
@@ -27,26 +30,34 @@ const CONTINUE_MARGIN_SECS = 10;
 export function continueWatching(items) {
   const out = [];
   const seen = new Set();
-  for (const it of items) {
+  const watched = items.map((item) => ({ item, release: watchedRelease(item) }))
+    .filter(({ release }) => release && titleKey(release.title));
+  const idsByEdition = new Map();
+  for (const { release } of watched) {
+    const id = tvmazeIdOf(release);
+    if (release.kind !== 'tv' || !id || !Number.isInteger(release.year)) continue;
+    const edition = seriesKey(release.title, release.year);
+    const previous = idsByEdition.get(edition);
+    idsByEdition.set(edition, previous === undefined || previous === id ? id : null);
+  }
+  for (const { item: it, release: p } of watched) {
     if (it.completed || !(it.positionSecs >= CONTINUE_MARGIN_SECS)) continue;
     if (it.durationSecs && it.positionSecs > it.durationSecs - CONTINUE_MARGIN_SECS) continue;
-    const file = parseRelease(it.title);
-    const torrent = parseRelease(it.torrentName);
-    const named = torrent?.kind === 'tv' || file?.kind !== 'tv' ? torrent ?? file : file;
-    const p = named && titleKey(named.title) ? named : null;
-    if (!p) continue;
-    const kind = p.kind === 'tv' || file?.kind === 'tv' ? 'tv' : 'movie';
-    const key = kind === 'tv' ? `tv:${titleKey(p.title)}` : `movie:${titleKey(p.title)}:${p.year ?? ''}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const season = file?.season ?? p.season;
-    const episode = file?.episode ?? p.episode;
+    const kind = p.kind === 'tv' ? 'tv' : 'movie';
+    const key = kind === 'tv' ? p.seriesKey ?? seriesKey(p.title, p.year) : `movie:${titleKey(p.title)}:${p.year ?? ''}`;
+    const tvmazeId = kind === 'tv' ? tvmazeIdOf(p) ?? idsByEdition.get(seriesKey(p.title, p.year)) ?? null : null;
+    const identity = tvmazeId ? `tvmaze:${tvmazeId}` : key;
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    const { season, episode } = p;
     const left = it.durationSecs ? it.durationSecs - it.positionSecs : null;
     out.push({
       key,
       kind,
       title: p.title,
-      year: kind === 'movie' ? p.year : null,
+      year: p.year,
+      season,
+      ...(tvmazeId ? { tvmazeId } : {}),
       seeders: null,
       meta: null,
       release: it.torrentName ?? it.title,
@@ -77,7 +88,7 @@ export function limitedText({ refused = null, resetsAt = null } = {}) {
 }
 
 export class BrowseView {
-  constructor(root, { api, onPlay, onOpenTitle, onSearch, onError, onPlayPost = () => {}, onCommunity = () => {} }) {
+  constructor(root, { api, onPlay, onOpenTitle, onSearch, fetchArtwork, onError, onPlayPost = () => {}, onCommunity = () => {} }) {
     this.onPlayPost = onPlayPost;
     this.onCommunity = onCommunity;
     this.root = root;
@@ -86,6 +97,7 @@ export class BrowseView {
     this.onOpenTitle = onOpenTitle;
     this.onSearch = onSearch;
     this.onError = onError;
+    this.heroArt = new BannerArt('hero-back', fetchArtwork);
     this.view = null;
     this.loading = false;
     this.cards = new Map();
@@ -105,6 +117,7 @@ export class BrowseView {
 
   /** The page is on screen: load it (once) and let the main process fill in information. */
   show() {
+    this.heroArt.refresh();
     this.api.browseVisible(true).catch(() => {});
     if (!this.view && !this.loading) this.load();
     this.loadContinue();
@@ -184,6 +197,7 @@ export class BrowseView {
   }
 
   async load({ refresh = false } = {}) {
+    if (refresh) this.heroArt.retry();
     this.loading = true;
     if (!this.view || refresh) replace(this.status, h('span.pending', null, h('span.pulse'), 'Reading the swarm for the best-seeded films and series…'));
     try {
@@ -294,12 +308,10 @@ export class BrowseView {
   }
 
   renderHero(t) {
-    const image = t.meta?.backdrop ?? t.meta?.image ?? t.meta?.poster ?? null;
-    const back = h('div.hero-back');
-    if (image) back.style.backgroundImage = `url("${image.replace(/["\\]/g, '')}")`;
+    this.heroArt.set(t.meta);
     replace(
       this.hero,
-      back,
+      this.heroArt.element,
       h('div.hero-shade'),
       h(
         'div.hero-body',
