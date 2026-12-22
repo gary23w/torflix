@@ -362,7 +362,9 @@ export class SearchService {
    * Asks every source at once; each one's results are merged as it answers. Finishes the search
    * when all have answered or failed: with no error if any answered, else with what went wrong.
    */
-  async #run(search, sources) {
+  async #run(search, enabled) {
+    // A skipped category must not count as an index answering with zero results.
+    const sources = enabled.filter((source) => !source.supportsSearch || source.supportsSearch(search));
     search.total = sources.length;
     search.notify();
     const errors = [];
