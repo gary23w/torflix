@@ -168,7 +168,7 @@ export class Library extends EventEmitter {
     const key = Library.key(infoHash, fileIndex);
     const it = this.items[key];
     if (!it) return;
-    if (revision !== undefined && it.revision !== undefined && revision <= it.revision) return;
+    if (revision !== undefined && it.revision !== undefined && revision <= it.revision) return this.#ensureSaved();
     it.revision = revision ?? (it.revision ?? 0) + 1;
     const previousCheckpoint = watchCheckpoint(it);
     const now = Date.now();
@@ -194,7 +194,9 @@ export class Library extends EventEmitter {
       const { positionSecs, durationSecs, completed, replaying } = it;
       it.watchCheckpoint = { at: now, positionSecs, durationSecs, completed, replaying };
     } else it.watchCheckpoint = previousCheckpoint;
-    if (!ended && !watchedSecs && !seekedDuringPlayback && it.positionSecs === oldPosition && it.durationSecs === oldDuration && it.completed === wasComplete) return;
+    if (!ended && !watchedSecs && !seekedDuringPlayback && it.positionSecs === oldPosition && it.durationSecs === oldDuration && it.completed === wasComplete) {
+      return this.#ensureSaved();
+    }
     it.updatedAtSecs = Math.floor(now / 1000);
     return this.#save();
   }
@@ -219,6 +221,7 @@ export class Library extends EventEmitter {
     const items = key === null ? {} : { ...this.items };
     if (key !== null) delete items[key];
     this.libraryStore.saveSync({ version: 1, items });
+    this.#retryWrite = false;
     this.items = items;
     this.revision++;
     this.emit('library-changed');
@@ -231,9 +234,30 @@ export class Library extends EventEmitter {
     for (const key of sorted.slice(0, keys.length - MAX_LIBRARY_ITEMS)) delete this.items[key];
   }
 
+  #pendingWrite;
+  #retryWrite = false;
+
+  // An unchanged pause can still be waiting for disk or retrying a failed save.
+  #ensureSaved() {
+    return this.#retryWrite ? this.#write() : this.#pendingWrite;
+  }
+
+  #write() {
+    this.#retryWrite = false;
+    const write = this.libraryStore.save({ version: 1, items: this.items });
+    this.#pendingWrite = write;
+    write.then((saved) => {
+      // Each newer snapshot includes all previous changes.
+      if (this.#pendingWrite !== write) return;
+      this.#pendingWrite = undefined;
+      this.#retryWrite = saved === false;
+    });
+    return write;
+  }
+
   #save() {
     this.revision += 1;
-    const saved = this.libraryStore.save({ version: 1, items: this.items });
+    const saved = this.#write();
     this.emit('library-changed');
     return saved;
   }

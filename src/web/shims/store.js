@@ -45,11 +45,11 @@ export class JsonStore {
     try {
       this.saveSync(value);
     } catch (err) {
-      // Over the browser's quota (about 5 MB an origin): the lookup caches are the large ones,
-      // and they are only caches.
+      // A failed checkpoint must stay eligible for retry after space is freed.
       console.error(`[store] could not save ${this.file}: ${err.message}`);
+      return Promise.resolve(false);
     }
-    return Promise.resolve();
+    return Promise.resolve(true);
   }
 
   flush() {

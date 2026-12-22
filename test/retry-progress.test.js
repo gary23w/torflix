@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createCommands, invokeCommand } from '../src/main/commands.js';
 import { Library, emptyQueue } from '../src/main/library.js';
 import { Streams } from '../src/main/streams.js';
+import { JsonStore as WebStore } from '../src/web/shims/store.js';
 
 /** Wait at the same point where a forced stop would leave the previous JSON file in place. */
 function pauseReplacement(t, file) {
@@ -46,6 +47,53 @@ test('the player report waits for its watch checkpoint to replace the library fi
   }
   assert.deepEqual(await report, { ok: true, value: true });
   assert.equal(new Library(dir).resumePosition(infoHash, 0), 95);
+});
+
+test('an identical pause retries a failed checkpoint before acknowledging playback', async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'torflix-retry-checkpoint-'));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const library = new Library(dir);
+  const infoHash = 'a'.repeat(40);
+  library.opened({ infoHash, fileIndex: 0, title: 'Fixture', source: 'magnet:?xt=urn:btih:' + infoHash });
+  await library.progress(infoHash, 0, { positionSecs: 40, durationSecs: 120 });
+  const streams = new Streams({ library, server: { status: () => null } });
+  streams.streams.set(1, { infoHash, fileIndex: 0, revision: 1 });
+  const commands = createCommands({ library, streams }, {});
+  const pause = () => invokeCommand(commands, 'reportPlayback', [1, { positionSecs: 95, durationSecs: 120, playing: false }]);
+  t.mock.method(fsp, 'rename', async () => { throw Object.assign(new Error('Disk full'), { code: 'ENOSPC' }); }, { times: 1 });
+  assert.deepEqual(await pause(), { ok: true, value: false });
+  assert.equal(new Library(dir).resumePosition(infoHash, 0), 40);
+  assert.deepEqual(await pause(), { ok: true, value: true });
+  assert.equal(new Library(dir).resumePosition(infoHash, 0), 95);
+});
+
+test('web storage quota failures leave a checkpoint eligible for retry', async (t) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else delete globalThis.localStorage;
+  });
+  const data = new Map();
+  let full = false;
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    setItem(key, value) {
+      if (full) throw new Error('Quota exceeded');
+      data.set(key, value);
+    },
+    getItem: (key) => data.get(key) ?? null,
+  } });
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'torflix-web-checkpoint-'));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const library = new Library(dir);
+  library.libraryStore = new WebStore('library.json', () => ({}));
+  const infoHash = 'c'.repeat(40);
+  library.opened({ infoHash, fileIndex: 0, title: 'Fixture', source: 'magnet:?xt=urn:btih:' + infoHash });
+  const pause = () => library.progress(infoHash, 0, { positionSecs: 95, durationSecs: 120, revision: 1 });
+  full = true;
+  assert.equal(await pause(), false);
+  full = false;
+  assert.equal(await pause(), true);
+  assert.equal(library.libraryStore.loadSync().items[Library.key(infoHash, 0)].positionSecs, 95);
 });
 
 test('the queue command waits for the new queue file before replying', async (t) => {
