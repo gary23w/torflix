@@ -264,7 +264,6 @@ const player = new Player(stage, {
   onEnded: () => onEnded(),
   onNext: () => playNext(),
   onPrev: () => playPrevious(),
-  onToggleQueue: () => {},
   onTop: (bar) => {
     if (!settings().community?.service) return;
     bar.append(h('button.btn.secondary.small.discussion-toggle', { type: 'button', title: 'Reviews and comments from Torflix Social', onclick: () => toggleDiscussion() }, 'Discussion'));
@@ -523,7 +522,7 @@ async function playItem(item, queue = state.queue, { switching = false, start = 
     showPlayerDiscussion();
     // The video first; the queue is saved meanwhile.
     replace(stage, player.el);
-    player.load(info);
+    player.load(info, seq);
     saveQueue(patched);
     queuePanel.renderList();
     updateRail();
