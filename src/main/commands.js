@@ -283,7 +283,11 @@ export function createCommands(ctx, platform) {
     return true;
   });
   handle('loadQueue', () => library.loadQueue());
-  handle('saveQueue', (q) => library.saveQueue(q));
+  handle('saveQueue', async (q) => {
+    const queue = await library.saveQueue(q);
+    if (queue === false) throw fail('queueSave', 'Could not save the queue.');
+    return queue;
+  });
   handle('queueDownloads', () => downloads.current());
   handle('queueReadiness', (ids) => downloads.readiness(Array.isArray(ids) ? ids.filter((i) => typeof i === 'string') : []));
 
