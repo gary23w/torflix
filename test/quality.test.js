@@ -50,3 +50,10 @@ test('ranking puts fully matching, seeded, playable results first and marks one 
 test('tokens keep decimal numbers together', () => {
   assert.deepEqual(tokens('MIT 6.006 & more'), ['mit', '6.006', 'more']);
 });
+
+test('standalone audio codecs in a release do not need a channel count', () => {
+  for (const [tag, audio] of [['AAC', 'AAC/Opus'], ['DTS', 'DTS'], ['DTS-HD MA', 'DTS'], ['DDP', 'Dolby Digital Plus']]) {
+    assert.equal(parseQuality('Fixture.1080p.x264.' + tag).audio, audio);
+  }
+  assert.equal(parseQuality('DTS Festival').audio, null);
+});

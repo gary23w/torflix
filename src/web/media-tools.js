@@ -32,8 +32,8 @@ export class MediaTools {
     return this.found;
   }
 
-  /** The audio tracks of a stream, read through its internal address; null if unknown. */
-  async probeAudio(url) {
+  /** The audio tracks exposed by the browser converter. */
+  async probeTracks(url) {
     const { ffprobe } = await this.tools();
     if (!ffprobe) return null;
     const worker = new Worker(new URL('audio-worker.js', this.base));
@@ -51,7 +51,7 @@ export class MediaTools {
         };
         worker.postMessage({ mode: 'probe', input: url });
       });
-      return audioTracks(probe);
+      return { audio: audioTracks(probe), subtitles: [] };
     } finally {
       worker.terminate();
     }
