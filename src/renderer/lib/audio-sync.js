@@ -23,9 +23,11 @@ export class AudioSync {
    * @param {HTMLVideoElement} video
    * @param {(seconds: number) => string} urlAt the converted stream from a position
    */
-  constructor(video, urlAt) {
+  constructor(video, urlAt, onFailure) {
     this.video = video;
     this.urlAt = urlAt;
+    this.onFailure = onFailure;
+    this.missedStarts = 0;
     this.el = document.createElement('audio');
     this.el.preload = 'auto';
     this.offset = 0;
@@ -80,10 +82,12 @@ export class AudioSync {
     const v = this.video;
     const a = this.el;
     const running = !v.paused && !v.seeking && !v.ended && v.readyState >= 3;
+    if (a.error) return this.fail();
     if (this.pending) {
       if (!running) return;
       const vt = v.currentTime;
       if (vt > this.offset + 0.15) {
+        if (++this.missedStarts >= 5) return this.fail();
         // FFmpeg took longer than the lead: ask again, further ahead.
         this.lead = Math.min(MAX_LEAD, this.lead * 1.6 + 0.3);
         this.restart(vt + this.lead);
@@ -91,8 +95,9 @@ export class AudioSync {
       }
       if (a.readyState >= 3 && vt >= this.offset - 0.02) {
         this.pending = false;
+        this.missedStarts = 0;
         a.playbackRate = v.playbackRate;
-        a.play().catch(() => {});
+        a.play().catch((err) => { if (err.name !== 'AbortError') this.fail(); });
         // Next time, lead by about as long as this one really took.
         const took = (performance.now() - this.requestedAt) / 1000;
         this.lead = Math.min(MAX_LEAD, Math.max(MIN_LEAD, took * 0.8 + 0.3));
@@ -104,7 +109,7 @@ export class AudioSync {
       return;
     }
     if (a.paused) {
-      a.play().catch(() => {});
+      a.play().catch((err) => { if (err.name !== 'AbortError') this.fail(); });
       return;
     }
     const drift = this.offset + a.currentTime - v.currentTime; // positive: audio ahead
@@ -114,6 +119,12 @@ export class AudioSync {
     }
     const base = v.playbackRate;
     a.playbackRate = Math.abs(drift) > NUDGE_DRIFT ? base * (1 - Math.max(-MAX_NUDGE, Math.min(MAX_NUDGE, drift * 0.6))) : base;
+  }
+
+  fail() {
+    if (!this.running) return;
+    this.stop();
+    this.onFailure?.();
   }
 
   /** For the debug overlay: how far the audio is from the video, in milliseconds. */

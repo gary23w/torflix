@@ -14,6 +14,9 @@ export const resolve = join;
 
 export const existsSync = () => false;
 
+// xml2js uses this for asynchronous XML parsing.
+export const setImmediate = (fn, ...args) => setTimeout(fn, 0, ...args);
+
 /** No programs to run in a browser: FFmpeg is never found (media-tools.js). */
 export const spawn = () => {
   throw new Error('not available in a browser');

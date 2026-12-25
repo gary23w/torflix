@@ -73,6 +73,26 @@ export function tpbRequest(req) {
   return url.href;
 }
 
+// Browse asks for video charts only. Rebuild the two fixed routes here rather than
+// accepting an index URL or arbitrary query parameters from a browser.
+const KNABEN_VIDEO = new Set(['3000000', '3001000', '3002000', '3003000', '3004000', '3007000',
+  '2000000', '2001000', '2002000', '2003000', '2004000', '6000000']);
+const TPB_VIDEO = new Set(['201', '202', '207', '209', '210', '211', '205', '208', '212']);
+
+function knabenChart({ categories, year, offset }) {
+  if (typeof categories !== 'string' || categories.split(',').length > 3 || !categories.split(',').every((c) => KNABEN_VIDEO.has(c))) return null;
+  if (year !== '' && (typeof year !== 'string' || !/^\d{4}$/.test(year) || Number(year) < 1888 || Number(year) > 2099)) return null;
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > 240_000 || offset % 24) return null;
+  const url = new URL(year ? '/v2/search' : '/v2/browse', 'https://api.knaben.org');
+  if (year) url.searchParams.set('q', year);
+  url.searchParams.set('c', categories);
+  url.searchParams.set('o', 'seeders');
+  url.searchParams.set('d', 'desc');
+  url.searchParams.set('f', String(offset));
+  url.searchParams.set('s', '24');
+  return url.href;
+}
+
 /** A Pirate Bay answer without its adult categories (500 to 599). */
 const withoutAdult = (rows) => (Array.isArray(rows) ? rows.filter((r) => Math.floor(Number(r?.category) / 100) !== 5) : rows);
 
@@ -89,7 +109,16 @@ export async function handleIndex(pathname, { fetchImpl = globalThis.fetch, user
   let url;
   let init = { headers: { Accept: 'application/json', 'User-Agent': userAgent } };
   let clean = (v) => v;
-  if (parts[2] === 'knaben') {
+  if (parts[2] === 'knaben-chart') {
+    url = knabenChart(req);
+    if (!url) return bad;
+    init.redirect = 'error';
+  } else if (parts[2] === 'tpb-chart') {
+    if (!TPB_VIDEO.has(req.category)) return bad;
+    url = `https://apibay.org/precompiled/data_top100_${req.category}.json`;
+    init.redirect = 'error';
+    clean = withoutAdult;
+  } else if (parts[2] === 'knaben') {
     const body = knabenRequest(req);
     if (!body) return bad;
     url = 'https://api.knaben.org/v1';
