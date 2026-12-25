@@ -27,7 +27,12 @@ import { Buffer } from 'node:buffer';
 import { fileURLToPath } from 'node:url';
 import { createCore } from '../main/core.js';
 import { createCommands, invokeCommand } from '../main/commands.js';
-import { toWire, fromWire, hasToken } from './bridge.js';
+import { toWire, fromWire, hasToken, matchesToken } from './bridge.js';
+import { storageCache, volumeResumeDir } from './volume-cache.js';
+import { AUDIO_LANGUAGE_CHOICES } from '../shared/languages.js';
+import { INDEX_PROVIDERS } from '../shared/index-providers.js';
+import { BROWSE_GENRES, FIRST_RELEASE_YEAR } from '../shared/browse-filters.js';
+import { tvCopies } from './tv-copies.js';
 import { createImages } from './images.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -39,6 +44,7 @@ const MAX_WAITING_EVENTS = 1000;
 const DEFAULT_CACHE_LIMIT_GB = 4;
 
 const token = process.env.TORFLIX_TOKEN ?? '';
+const storageToken = process.env.TORFLIX_STORAGE_TOKEN ?? '';
 if (!/^[0-9a-f]{32}$/.test(token)) {
   console.error('[backend] TORFLIX_TOKEN must be 32 hex characters.');
   process.exit(2);
@@ -49,7 +55,8 @@ if (!dataDir || !downloadDir) {
   console.error('[backend] TORFLIX_DATA and TORFLIX_DOWNLOADS are required.');
   process.exit(2);
 }
-const ICON = path.join(process.env.TORFLIX_STATIC || path.resolve(here, '..', '..'), 'assets', 'icon.png');
+const ASSETS = path.join(process.env.TORFLIX_STATIC || path.resolve(here, '..', '..'), 'assets');
+const ICON = path.join(ASSETS, 'icon.png');
 
 main().catch((err) => {
   console.error('[backend] start-up failed:', err?.stack ?? err);
@@ -71,6 +78,11 @@ async function main() {
    */
   let waiting = [];
   const send = (name, payload) => {
+    if (name === 'phone-command') {
+      // NodeBackend routes these to the foreground activity, including the player.
+      console.log('TORFLIX_REMOTE ' + JSON.stringify(payload));
+      return;
+    }
     const message = `data: ${JSON.stringify(toWire({ name, payload }))}\n\n`;
     if (clients.size === 0) {
       waiting.push(message);
@@ -80,12 +92,22 @@ async function main() {
     for (const res of clients) res.write(message);
   };
 
+  const privateDownloads = process.env.TORFLIX_PRIVATE_DOWNLOADS;
+  let volumeId = process.env.TORFLIX_VOLUME_ID ?? 'primary';
   const ctx = await createCore({
     dataDir,
     defaultDownloadDir: downloadDir,
+    fallbackDownloadVolume: process.env.TORFLIX_DOWNLOADS_FALLBACK === '1',
+    resumeDirFor: (folder) => volumeResumeDir(dataDir, volumeId, folder),
     send,
     version: process.env.TORFLIX_VERSION ?? '0.0.0',
     platform: 'android-tv',
+    recoverFolder: async (folder, reason) => {
+      if (!privateDownloads || folder === privateDownloads) throw new Error(reason);
+      volumeId = 'private';
+      return privateDownloads;
+    },
+    phoneAssets: path.join(ASSETS, 'phone'),
     share: {
       // The box's name as its owner set it (NodeBackend), else its model.
       deviceName: process.env.TORFLIX_DEVICE_NAME || 'Android TV',
@@ -103,6 +125,19 @@ async function main() {
     openPath: async () => false,
     openExternal: async () => {},
   });
+  commands.tvSearchOptions = () => ({ languages: AUDIO_LANGUAGE_CHOICES, providers: INDEX_PROVIDERS });
+  commands.tvFilters = async () => {
+    const { categories, genres } = await commands.browseFilters();
+    return { categories, genres: [...new Set([...BROWSE_GENRES, ...genres])].sort(), firstYear: FIRST_RELEASE_YEAR };
+  };
+  commands.tvCopies = (request) => tvCopies(ctx, request);
+  const cacheContext = { cache: ctx.cache, dataDir, downloadDir: ctx.downloadDir };
+  let storageWork = Promise.resolve();
+  commands.storageCache = (targets, clearId) => {
+    const work = storageWork.then(() => storageCache(cacheContext, targets, clearId));
+    storageWork = work.catch(() => {});
+    return work;
+  };
 
   let port = 0;
   const server = http.createServer((req, res) => {
@@ -128,6 +163,8 @@ async function main() {
     const rpc = /^\/rpc\/([A-Za-z]+)$/.exec(url.pathname);
     if (rpc) {
       if (req.method !== 'POST') return end(res, 405);
+      // Only Android can resolve additional app-specific storage directories.
+      if (rpc[1] === 'storageCache' && !matchesToken(req.headers['x-torflix-storage'], storageToken)) return end(res, 403);
       if (!/^application\/json\b/i.test(req.headers['content-type'] ?? '')) return end(res, 415);
       const body = await readBody(req);
       if (body === null) return end(res, 413);
@@ -170,7 +207,7 @@ async function main() {
   });
 
   ctx.startBackground();
-  console.log(`TORFLIX_READY ${JSON.stringify({ port })}`);
+  console.log(`TORFLIX_READY ${JSON.stringify({ port, volumeId, downloadDirectory: ctx.downloadDir })}`);
 
   let stopping = null;
   const stop = (why) => {

@@ -53,5 +53,8 @@ await build({
 await fsp.mkdir(path.join(OUT, 'assets'), { recursive: true });
 await fsp.copyFile(path.join(ROOT, 'assets', 'icon.png'), path.join(OUT, 'assets', 'icon.png'));
 
+// The phone remote is served by the engine even though Android uses native screens.
+await fsp.cp(path.join(ROOT, 'src', 'renderer', 'phone'), path.join(OUT, 'assets', 'phone'), { recursive: true });
+
 const size = (await fsp.stat(path.join(OUT, 'backend.mjs'))).size;
 console.log(`[android] ${path.relative(ROOT, OUT) || OUT}: backend.mjs ${(size / 1048576).toFixed(1)} MiB, assets/icon.png`);

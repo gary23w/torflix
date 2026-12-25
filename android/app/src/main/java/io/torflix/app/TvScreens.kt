@@ -9,10 +9,15 @@
 
 package io.torflix.app
 
+import android.app.AlertDialog
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
+import android.text.InputType
+import android.widget.EditText
 import org.json.JSONObject
 import kotlin.math.floor
 import kotlin.math.max
@@ -204,7 +209,8 @@ class BrowseScreen(app: TvShell) : TvScreen(app) {
     private val scrolled = HashMap<String, Int>()
     private val nav: List<Pair<String, () -> Unit>> = listOf(
         "Search" to { app.push(SearchScreen(app)) },
-        "Continue watching" to { app.push(LibraryScreen(app)) },
+        "Filters" to { app.push(FilterScreen(app)) },
+        "Library" to { app.push(LibraryScreen(app)) },
         "Settings" to { app.push(SettingsScreen(app)) },
     )
     private var navCol = 0
@@ -361,7 +367,6 @@ class BrowseScreen(app: TvShell) : TvScreen(app) {
         val m = app.margin
         val item = shown()
         val meta = item.obj("meta")
-        val backdrop = pick(meta.str("backdrop"), meta.str("image"))
         // Where the focused title's lines start, where the rows start, and the cards' height.
         val infoTop: Float
         val rowsTop: Float
@@ -369,14 +374,14 @@ class BrowseScreen(app: TvShell) : TvScreen(app) {
         if (narrow) {
             // Held upright: the picture across the top, the title under it, the rows below.
             val bottom = app.w * 9 / 16
-            if (app.picture(c, backdrop, RectF(0f, 0f, app.w, bottom))) app.fadeBackdrop(c, 0f, bottom, side = false)
+            if (app.backdrop(c, meta, RectF(0f, 0f, app.w, bottom))) app.fadeBackdrop(c, 0f, bottom, side = false)
             app.fadeTop(c)
             infoTop = bottom - 24
             rowsTop = infoTop + 214
             cardH = 180f
         } else {
             // The focused title, large, with its picture behind the right side.
-            if (app.picture(c, backdrop, RectF(app.w - 860f, 0f, app.w, 400f))) app.fadeBackdrop(c, app.w - 860f, 400f)
+            if (app.backdrop(c, meta, RectF(app.w - 860f, 0f, app.w, 400f))) app.fadeBackdrop(c, app.w - 860f, 400f)
             infoTop = 104f
             rowsTop = (app.h - 330f).coerceIn(236f, 390f)
             cardH = min(POSTER_H, app.h - rowsTop - 60).coerceAtLeast(120f)
@@ -478,12 +483,535 @@ class BrowseScreen(app: TvShell) : TvScreen(app) {
     }
 }
 
+private class FilterScreen(app: TvShell) : ListScreen(app) {
+    override val crumb = "Browse filters"
+    private val filters = JSONObject()
+    private val kinds = linkedMapOf("All titles" to "", "Films" to "movie", "Series" to "tv")
+    private val genres = linkedMapOf("All genres" to "")
+    private val years = linkedMapOf("All years" to "")
+    private var category = "All titles"
+    private var genre = "All genres"
+    private var year = "All years"
+
+    override fun enter() {
+        loading = true
+        call("tvFilters", emptyList(), { value ->
+            loading = false
+            val options = value as? JSONObject
+            options.arr("categories")?.let { list ->
+                for (i in 0 until list.length()) {
+                    val pair = list.optJSONArray(i) ?: continue
+                    kinds[pair.getString(1)] = pair.getInt(0).toString()
+                }
+            }
+            options.arr("genres")?.let { list ->
+                for (i in 0 until list.length()) genres[list.getString(i)] = list.getString(i)
+            }
+            val now = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+            for (y in now + 1 downTo (options.int("firstYear") ?: 1888)) years[y.toString()] = y.toString()
+            build()
+        }, { loading = false; message = it.message; app.redraw() })
+    }
+
+    private fun choose(label: String, choices: Map<String, String>, selected: String, set: (String) -> Unit) {
+        entries.add(Entry(label, selected, null) {
+            app.push(object : ListScreen(app) {
+                override val crumb = label
+                init {
+                    for (choice in choices.keys) {
+                        if (selected == choice) focus = entries.size
+                        entries.add(Entry(choice, if (choice == selected) "Selected" else "", null) {
+                            set(choice)
+                            app.pop()
+                            build()
+                        })
+                    }
+                }
+            })
+        })
+    }
+
+    private fun build() {
+        entries.clear()
+        choose("Category", kinds, category) { category = it }
+        choose("Genre", genres, genre) { genre = it }
+        choose("Release year", years, year) { year = it }
+        entries.add(Entry("Show titles", "Most seeded first", "ok") {
+            val kind = kinds[category] ?: ""
+            val index = kind.toIntOrNull()
+            filters.put("year", years[year]).put("genre", genres[genre])
+                .put("kind", if (index == null) kind else "").put("category", index ?: 0)
+            app.push(ResultsScreen(app, JSONObject(filters.toString())))
+        })
+        app.redraw()
+    }
+}
+
+private class ResultsScreen(app: TvShell, private val request: JSONObject) : ListScreen(app) {
+    override val crumb = "Filtered titles"
+    override val empty = "No matching titles."
+    private val id = java.util.UUID.randomUUID().toString()
+    private var page = 0
+
+    override fun leave() {
+        app.call("browseCatalogue", listOf(JSONObject().put("cancel", id)))
+    }
+
+    private val seen = HashSet<String>()
+
+    override fun enter() {
+        if (loading) return
+        loading = true
+        message = null
+        request.put("id", id).put("page", page).put("prefetch", true)
+        call("browseCatalogue", listOf(request), { value ->
+            loading = false
+            val result = value as? JSONObject
+            for (item in result.arr("items").objects()) {
+                val key = item.str("key") ?: continue
+                if (!seen.add(key)) continue
+                val title = item.obj("meta").str("title") ?: item.str("title") ?: key
+                val label = listOfNotNull(item.str("year"), item.str("kind"), item.str("seeders")?.plus(" seeders")).joinToString(" · ")
+                entries.add(Entry(title, label, null) { app.push(TitleScreen(app, item)) })
+            }
+            if (result.yes("partial")) {
+                message = "Some results are missing. Retry this page."
+            } else {
+                page++
+                request.put("cursor", result?.opt("cursor"))
+            }
+            if (result.yes("partial") || result.yes("hasMore")) {
+                entries.add(Entry(if (result.yes("partial")) "Retry page" else "Load more", "", null) {
+                    if (!loading) {
+                        entries.removeAt(entries.lastIndex)
+                        focus = max(0, entries.size - 1)
+                        enter()
+                    }
+                })
+            }
+            app.redraw()
+        }, {
+            loading = false
+            message = it.message
+            entries.add(Entry("Retry", "", null) { entries.removeAt(entries.lastIndex); enter() })
+            app.redraw()
+        })
+    }
+}
+
+private fun TvScreen.changeSetting(section: String, key: String, value: Any) {
+    val patch = JSONObject().put(section, JSONObject().put(key, value))
+    call("updateSettings", listOf(patch), { app.gotSettingsUpdate(it as? JSONObject) }, {
+        android.widget.Toast.makeText(app.context, it.message, android.widget.Toast.LENGTH_LONG).show()
+    })
+}
+
+private fun TvScreen.offerVideo(req: JSONObject, title: String, copies: List<JSONObject>) {
+    if (req.yes("offlineOnly")) return app.push(PlayerScreen(app, req, title, "Offline"))
+    app.push(object : ListScreen(app) {
+        override val crumb = title
+        init {
+            entries.add(Entry("Play", "Stream this copy", null) {
+                app.push(PlayerScreen(app, req, title, "", copies))
+            })
+            entries.add(Entry("Download", "Save for offline playback", null) {
+                if (!loading) {
+                    loading = true
+                    call("downloadOffline", listOf(withoutNulls(req).put("title", title)), {
+                        loading = false
+                        app.pop()
+                        app.push(DownloadsScreen(app))
+                    }, {
+                        loading = false
+                        message = it.message
+                        app.redraw()
+                    })
+                }
+            })
+        }
+    })
+}
+
+private class SearchOptionsScreen(app: TvShell) : ListScreen(app, settingsList = true) {
+    override val crumb = "Search"
+    private var options: JSONObject? = null
+    override fun enter() {
+        message = "Enabled providers receive search terms and your IP address. Language filtering keeps unknown audio."
+        call("tvSearchOptions", emptyList(), { options = it as? JSONObject; build() }, { message = it.message; app.redraw() })
+    }
+
+    override fun onEvent(name: String, payload: Any?) {
+        if (name == "settings-changed") build()
+    }
+
+    private fun build() {
+        val search = app.settings.obj("search")
+        val languages = options.arr("languages") ?: return
+        val choices = linkedMapOf("" to "Any language")
+        for (i in 0 until languages.length()) {
+            val pair = languages.getJSONArray(i)
+            choices[pair.getString(0)] = pair.getString(1)
+        }
+        entries.clear()
+        val selected = search.str("audioLanguage") ?: ""
+        entries.add(Entry("Preferred audio language", "Choose which audio languages to include in Search.", null, choices[selected] ?: selected, submenu = true) {
+            app.push(object : ListScreen(app, settingsList = true) {
+                override val crumb = "Preferred audio language"
+                init {
+                    for ((code, name) in choices) {
+                        if (code == selected) focus = entries.size
+                        entries.add(Entry(name, if (code == selected) "Selected" else "", null) {
+                            app.pop()
+                            this@SearchOptionsScreen.changeSetting("search", "audioLanguage", code)
+                        })
+                    }
+                }
+            })
+        })
+        for (provider in options.arr("providers").objects()) {
+            val key = provider.str("key") ?: continue
+            val enabled = search.yes(key)
+            val label = provider.str("name") ?: key
+            entries.add(Entry(label, provider.str("location") ?: "", null, if (enabled) "On" else "Off") { changeSetting("search", key, !enabled) })
+        }
+        app.redraw()
+    }
+}
+
+private fun TvScreen.editSetting(title: String, value: String, hint: String, numeric: Boolean, confirm: String = "Save", save: (String) -> Boolean) {
+    val density = app.resources.displayMetrics.density
+    val space = (20 * density).toInt()
+    val field = EditText(app.context).apply {
+        setSingleLine()
+        setPadding(space, space / 2, space, space / 2)
+        background = GradientDrawable().apply {
+            cornerRadius = 10 * density
+            setColor(BG)
+            setStroke(max(2, (2 * density).toInt()), ACCENT)
+        }
+        inputType = if (numeric) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        setText(value)
+        selectAll()
+        this.hint = hint
+        setTextColor(TEXT)
+        setHintTextColor(MUTED)
+    }
+    val dialog = AlertDialog.Builder(app.context, android.R.style.Theme_Material_Dialog_Alert)
+        .setTitle(title)
+        .setMessage(hint)
+        .setView(android.widget.FrameLayout(app.context).apply {
+            setPadding(space, space / 2, space, 0)
+            addView(field)
+        })
+        .setNegativeButton("Cancel", null)
+        .setPositiveButton(confirm, null)
+        .create()
+    dialog.show()
+    dialog.window?.setBackgroundDrawable(GradientDrawable().apply {
+        setColor(SURFACE)
+        cornerRadius = 16 * density
+    })
+    for (id in listOf(AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_POSITIVE)) {
+        dialog.getButton(id).apply {
+            isAllCaps = false
+            setTextColor(TEXT)
+            background = android.graphics.drawable.StateListDrawable().apply {
+                for (state in listOf(intArrayOf(android.R.attr.state_focused), intArrayOf(android.R.attr.state_pressed), intArrayOf())) {
+                    addState(state, GradientDrawable().apply {
+                        setColor(if (state.isEmpty()) SURFACE_2 else ACCENT)
+                        cornerRadius = 8 * density
+                    })
+                }
+            }
+        }
+    }
+    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        if (save(field.text.toString().trim())) {
+            dialog.dismiss()
+            enter()
+        } else {
+            field.error = hint
+        }
+    }
+}
+
+private class SyncScreen(app: TvShell) : ListScreen(app, settingsList = true) {
+    override val crumb = "Continue watching sync"
+    private var port = 0
+    private var peer = ""
+
+    override fun enter() = call("watchSyncStatus", emptyList(), ::build, ::failed)
+
+    override fun onEvent(name: String, payload: Any?) {
+        if (name == "watch-sync-status") build(payload)
+    }
+
+    private fun failed(error: TvEngine.Failure) {
+        loading = false
+        message = error.message
+        app.redraw()
+    }
+
+    private fun build(value: Any?) {
+        val status = value as? JSONObject ?: return
+        val codes = status.obj("invite").arr("codes")
+        val paired = status.yes("paired")
+        loading = false
+        message = status.str("issue")
+        entries.clear()
+        if (codes != null) {
+            message = "In Torflix on your computer, enter one of these codes in Settings. Expires in five minutes."
+            for (i in 0 until codes.length()) entries.add(Entry(codes.getString(i), "", null) {})
+        }
+        if (paired || codes != null) {
+            val mode = if (status.yes("routed")) "Trusted subnets" else "Same subnet"
+            val address = status.optString("peer").takeUnless { status.isNull("peer") } ?: ""
+            entries.add(Entry("$mode · TCP ${status.optInt("port")}", address, null) {})
+            val state = if (!paired) "Stop showing this code" else if (status.yes("online")) "Connected" else "Waiting for the other device"
+            entries.add(Entry(if (paired) "Disconnect" else "Cancel pairing", state, null) {
+                call("watchSyncDisconnect", emptyList(), ::build, ::failed)
+            })
+        } else {
+            fun invite(title: String, detail: String, routed: Boolean) {
+                entries.add(Entry(title, detail, null) {
+                    if (!loading) {
+                        loading = true
+                        val allowed = peer.takeIf { routed && it.isNotBlank() }
+                        call("watchSyncInvite", listOf(routed, port, allowed), ::build, ::failed)
+                    }
+                })
+            }
+            invite("Pair with computer", "Share titles and watch progress on the same subnet.", false)
+            invite("Pair across trusted subnets", "Enable on both devices. Allow the computer to reach this TV on the sync port.", true)
+            val selected = if (port == 0) "" else port.toString()
+            entries.add(Entry("TCP port", "Keep the same port while paired. Only allow connections from your private network.", null, selected.ifEmpty { "Automatic" }) {
+                editSetting("Sync port", selected, "1024–65535 or blank for automatic", true) { text ->
+                    val number = if (text.isBlank()) 0 else text.toIntOrNull() ?: return@editSetting false
+                    if (number != 0 && number !in 1024..65535) return@editSetting false
+                    port = number
+                    true
+                }
+            })
+            entries.add(Entry("Allowed computer", "For trusted subnets only. Leave blank to remember the first authenticated computer.", null, peer.ifEmpty { "First to pair" }) {
+                editSetting("Computer IPv4 address", peer, "Private IPv4 address or blank", false) { text ->
+                    if (!validWatchPeer(text)) return@editSetting false
+                    peer = text
+                    true
+                }
+            })
+        }
+        focus = min(focus, entries.lastIndex)
+        app.redraw()
+    }
+}
+
+private class RemoteScreen(app: TvShell) : ListScreen(app, settingsList = true) {
+    override val crumb = "Phone remote"
+    override fun enter() = call("phoneRemoteStatus", emptyList(), ::build, ::failed)
+
+    override fun onEvent(name: String, payload: Any?) {
+        if (name == "phone-remote-status") build(payload)
+        if (name == "settings-changed") enter()
+    }
+
+    private fun failed(error: TvEngine.Failure) {
+        message = error.message
+        app.redraw()
+    }
+
+    private fun build(value: Any?) {
+        val status = value as? JSONObject ?: return
+        val enabled = app.settings.obj("network").yes("phoneRemote")
+        message = status.str("error")
+        entries.clear()
+        entries.add(Entry("Phone remote",
+            "Use only on trusted Wi-Fi. Commands and keys travel over plain HTTP.", null, if (enabled) "On" else "Off") {
+            changeSetting("network", "phoneRemote", !enabled)
+        })
+        if (status.yes("running")) {
+            val code = status.obj("pairing").str("code")
+            val urls = status.arr("urls")
+            entries.add(Entry(if (code == null) "Pair a phone" else "Pairing code · $code",
+                urls?.optString(0) ?: "Connect to Wi-Fi", null) { call("phoneRemotePair", emptyList(), ::build, ::failed) })
+        }
+        for (remote in status.arr("remotes").objects()) {
+            val id = remote.str("id") ?: continue
+            fun date(key: String) = remote.num(key)?.let {
+                java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it.toLong()))
+            } ?: "unknown"
+            val detail = "Paired " + date("pairedAt") + " · Last used " + date("lastUsedAt")
+            entries.add(Entry("Remote " + id.take(8), detail, null) {
+                app.push(object : ListScreen(app) {
+                    override val crumb = "Remote " + id.take(8)
+                    init {
+                        entries.add(Entry("Forget this remote", detail, "warn") {
+                            app.pop()
+                            this@RemoteScreen.call("phoneRemoteForget", listOf(id), ::build, ::failed)
+                        })
+                    }
+                })
+            })
+        }
+        focus = min(focus, entries.lastIndex)
+        app.redraw()
+    }
+}
+
+private class StorageScreen(app: TvShell) : ListScreen(app, settingsList = true) {
+    override val crumb = "Download storage"
+    private val context = app.context.applicationContext
+
+    override fun enter() {
+        val bridge = NodeBackend.bridge ?: return
+        val active = DownloadVolumes.Target(bridge.volumeId, bridge.downloadDirectory)
+        loading = true
+        Thread {
+            val snapshot = runCatching { JSONObject(DownloadVolumes.snapshot(context, active.id, active.directory)) }.getOrNull()
+            val targets = runCatching { DownloadVolumes.cacheTargets(context, active) }.getOrNull()
+            app.post {
+                if (closed || bridge !== NodeBackend.bridge) return@post
+                if (snapshot == null || targets == null) return@post failed()
+                Rpc.storageCache(bridge, org.json.JSONArray().put(targets).put("")) { result ->
+                    if (closed || bridge !== NodeBackend.bridge) return@storageCache
+                    val volumes = (result as? JSONObject).arr("volumes").objects()
+                    call("cacheUsage", emptyList(), { usage ->
+                        loading = false
+                        entries.clear()
+                        for (drive in snapshot.arr("drives").objects()) {
+                            val id = drive.str("id") ?: continue
+                            val label = drive.str("label") ?: id
+                            val directory = drive.str("directory") ?: continue
+                            val current = id == active.id
+                            val state = when {
+                                current -> " · active"
+                                id == snapshot.str("preferred") -> " · preferred"
+                                else -> ""
+                            }
+                            val space = fmtSize(drive.num("used")) + " used · " + fmtSize(drive.num("free")) + " free"
+                            entries.add(Entry(label + state, "$space · $directory", if (current) "ok" else null) {
+                                if (!loading && drive.yes("writable")) {
+                                    loading = true
+                                    Thread {
+                                        val ok = DownloadVolumes.select(context, id, active)
+                                        app.post {
+                                            if (!closed) {
+                                                message = if (!ok) "Drive verification failed." else if (current) "Drive verified." else "Verified. Restart to use $label."
+                                                enter()
+                                            }
+                                        }
+                                    }.start()
+                                }
+                            })
+                            val cache = if (current) usage as? JSONObject else volumes.firstOrNull {
+                                it.str("id") == id && it.str("directory") == directory
+                            }.obj("usage")
+                            if (cache == null) continue
+                            val size = fmtSize(cache.num("bytes"))
+                            val canClear = cache.num("reclaimableBytes") ?: 0.0
+                            entries.add(Entry("Torflix cache · $size", "Clear " + fmtSize(canClear) + " on " + label, null) {
+                                if (canClear > 0 && !loading) confirm(label) {
+                                    if (current) call("clearCache", emptyList(), { enter() }, { failed() })
+                                    else clearOther(bridge, active, id, directory)
+                                }
+                            })
+                        }
+                        focus = min(focus, max(0, entries.size - 1))
+                        app.redraw()
+                    }, { failed() })
+                }
+            }
+        }.start()
+    }
+
+    private fun failed() {
+        loading = false
+        message = "Could not verify storage. Check the drive and try again."
+        app.redraw()
+    }
+
+    private fun confirm(label: String, clear: () -> Unit) {
+        app.push(object : ListScreen(app) {
+            override val crumb = label
+            init {
+                entries.add(Entry("Cancel", "Keep cached videos", null) { app.pop() })
+                entries.add(Entry("Clear cache", "Remove eligible videos from $label", "warn") {
+                    app.pop()
+                    this@StorageScreen.loading = true
+                    clear()
+                })
+            }
+        })
+    }
+
+    /** Re-read the mount after confirmation. The engine checks its identity again before removal. */
+    private fun clearOther(bridge: NodeBackend.Bridge, active: DownloadVolumes.Target, id: String, directory: String) {
+        Thread {
+            val targets = runCatching { DownloadVolumes.cacheTargets(context, active) }.getOrNull()
+            app.post {
+                if (closed || bridge !== NodeBackend.bridge) return@post
+                if (targets.objects().none { it.str("id") == id && it.str("directory") == directory && it.yes("writable") }) return@post failed()
+                Rpc.storageCache(bridge, org.json.JSONArray().put(targets).put(id)) { result ->
+                    if (!closed && bridge === NodeBackend.bridge) {
+                        if ((result as? JSONObject).obj("cleared") == null) failed() else enter()
+                    }
+                }
+            }
+        }.start()
+    }
+}
+
+private class DownloadsScreen(app: TvShell) : ListScreen(app) {
+    override val crumb = "Library · Downloads"
+    override val empty = "No downloads."
+    private val refresh = Runnable { enter() }
+
+    override fun enter() {
+        app.removeCallbacks(refresh)
+        call("offlineItems", emptyList(), { value ->
+            if (app.stack.lastOrNull() !== this) return@call
+            entries.clear()
+            val items = (value as? org.json.JSONArray).objects()
+            for (item in items) {
+                val progress = item.obj("progress")
+                val ready = progress.str("state") == "complete"
+                val title = item.str("title") ?: item.str("fileName") ?: "Video"
+                val state = progress.str("state") ?: "Queued"
+                val detail = if (ready) "Ready offline" else state + " · " + fmtSize(progress.num("downloaded"))
+                entries.add(Entry(title, detail, if (ready) "ok" else null) {
+                    app.push(object : ListScreen(app) {
+                        override val crumb = title
+                        init {
+                            if (ready) entries.add(Entry("Play offline", title, "ok") {
+                                app.push(PlayerScreen(app, withoutNulls(item).put("offlineOnly", true), title, "Offline"))
+                            })
+                            entries.add(Entry("Remove download", title, "warn") {
+                                call("removeOffline", listOf(item.str("id")), { app.pop() }, {
+                                    message = it.message
+                                    app.redraw()
+                                })
+                            })
+                        }
+                    })
+                })
+            }
+            focus = focus.coerceAtMost(max(0, entries.size - 1))
+            app.redraw()
+            if (items.isNotEmpty()) app.postDelayed(refresh, 2000)
+        }, { message = it.message; app.redraw() })
+    }
+
+    override fun resume() = enter()
+    override fun cover() { app.removeCallbacks(refresh) }
+    override fun leave() = cover()
+}
+
 /** A film or series: its picture, facts and overview; Play, Episodes and other copies. */
 class TitleScreen(app: TvShell, private val item: JSONObject) : TvScreen(app) {
     private val req = JSONObject()
         .put("key", item.opt("key"))
         .put("kind", item.str("kind") ?: "movie")
         .put("title", item.opt("title"))
+        .put("tvmazeId", item.opt("tvmazeId"))
         .put("year", item.opt("year") ?: JSONObject.NULL)
     private var page: JSONObject? = null
     private var error: String? = null
@@ -491,10 +1019,32 @@ class TitleScreen(app: TvShell, private val item: JSONObject) : TvScreen(app) {
     private var focus = 0
     private var warm = false
 
-    override fun enter() = call("titlePage", listOf(req), ::gotPage, ::failed)
+    override fun enter() {
+        call("titlePage", listOf(req), { value ->
+            gotPage(value)
+            if (app.settings.obj("browse").yes("fetchInfo")) {
+                call("titleInfo", listOf(req), details@{ update ->
+                    val details = update as? JSONObject ?: return@details
+                    details.obj("info")?.let { page?.put("info", it) }
+                    details.arr("episodes")?.let { page?.put("episodes", it) }
+                    gotPage(page)
+                })
+            }
+            if (page.arr("torrents").objects().isEmpty()) {
+                call("titleCopies", listOf(req), details@{ update ->
+                    val copies = update as? JSONObject ?: return@details
+                    page?.put("torrents", copies.arr("torrents"))?.put("best", copies.obj("best"))
+                    gotPage(page)
+                })
+            }
+        }, ::failed)
+    }
 
     // Back from playing: the resume point and watched state have changed.
-    override fun resume() = call("titlePage", listOf(req), ::gotPage)
+    override fun resume() = call("titlePage", listOf(req), { value ->
+        page?.put("progress", (value as? JSONObject).obj("progress"))
+        gotPage(page ?: value)
+    })
 
     override fun leave() {
         if (warm) app.call("coolDownTitle", listOf(req.opt("key")))
@@ -509,12 +1059,31 @@ class TitleScreen(app: TvShell, private val item: JSONObject) : TvScreen(app) {
         val p = value as? JSONObject ?: return
         page = p
         buttons.clear()
-        val resume = p.obj("progress").obj("resume")
+        val progress = p.obj("progress")
+        val resume = progress.obj("resume") ?: progress.obj("last")
+        val synced = item.num("syncedPosition")
+        if (synced != null && synced > 0 && item.str("kind") == "tv") {
+            val season = item.int("season")
+            val episode = item.int("episode")
+            if (season != null && episode != null) buttons.add(("Resume S$season E$episode · " + fmtTime(synced)) to {
+                call("titleEpisode", listOf(req, season, episode), { value ->
+                    val spec = value as? JSONObject
+                    if (spec == null) android.widget.Toast.makeText(app.context, "No matching episode found.", android.widget.Toast.LENGTH_SHORT).show()
+                    else app.push(PlayerScreen(app, spec.put("positionSecs", synced), titleText(), "S$season E$episode", p.arr("torrents").objects()))
+                }, ::failed)
+            })
+        }
         val copy = pickCopy(p)
-        if (resume != null && !resume.str("source").isNullOrEmpty()) {
+        if (resume != null && !resume.str("source").isNullOrEmpty() && (resume.num("resumeSecs") ?: 0.0) > 0) {
             var label = "Resume ${fmtTime(resume.num("positionSecs"))}"
             if (episodeLabel(resume).isNotEmpty()) label += " · " + episodeLabel(resume)
             buttons.add(label to { playRequest(resume, resume.str("title")) })
+        }
+        if (copy != null && synced != null && synced > 0 && item.str("kind") == "movie") {
+            buttons.add(("Resume " + fmtTime(synced)) to {
+                val spec = JSONObject().put("source", copy.opt("link")).put("infoHash", copy.opt("infoHash")).put("positionSecs", synced)
+                app.push(PlayerScreen(app, spec, titleText(), copyLine(copy), p.arr("torrents").objects()))
+            })
         }
         if (copy != null) {
             val episode = episodeLabel(copy)
@@ -523,10 +1092,10 @@ class TitleScreen(app: TvShell, private val item: JSONObject) : TvScreen(app) {
         if (p.str("kind") == "tv" && (p.obj("info").arr("seasons")?.length() ?: 0) > 0) {
             buttons.add("Episodes" to { app.push(EpisodesScreen(app, req, p)) })
         }
-        if ((p.arr("torrents")?.length() ?: 0) > 1) buttons.add("Other copies" to { app.push(CopiesScreen(app, p)) })
+        if ((p.arr("torrents")?.length() ?: 0) > 0) buttons.add("Copies & downloads" to { app.push(CopiesScreen(app, p)) })
         focus = min(focus, max(0, buttons.size - 1))
         // Get the copy ready while the viewer reads, as the other apps do (Settings → Playback).
-        val warmUp = app.settings.obj("playback")?.opt("warmUp") != false
+        val warmUp = app.settings.obj("playback").yes("prebufferTitles")
         if (copy != null && !warm && warmUp) {
             warm = true
             val ask = JSONObject()
@@ -542,12 +1111,13 @@ class TitleScreen(app: TvShell, private val item: JSONObject) : TvScreen(app) {
     private fun playCopy(copy: JSONObject) {
         val r = JSONObject().put("source", copy.opt("link")).put("infoHash", copy.opt("infoHash"))
         episodeOf(copy)?.let { r.put("pick", it) }
-        app.push(PlayerScreen(app, r, titleText(), copyLine(copy)))
+        app.push(PlayerScreen(app, r, titleText(), copyLine(copy), page.arr("torrents").objects()))
     }
 
     private fun playRequest(saved: JSONObject, name: String?) {
         val r = JSONObject().put("source", saved.opt("source")).put("infoHash", saved.opt("infoHash")).put("fileIndex", saved.opt("fileIndex"))
-        app.push(PlayerScreen(app, r, titleText(), name ?: ""))
+        r.put("positionSecs", saved.num("resumeSecs")).put("offlineOnly", saved.yes("offlineOnly"))
+        app.push(PlayerScreen(app, r, titleText(), name ?: "", page.arr("torrents").objects()))
     }
 
     private fun titleText(): String = pick(page.obj("info").str("title"), item.str("title")) ?: ""
@@ -587,7 +1157,7 @@ class TitleScreen(app: TvShell, private val item: JSONObject) : TvScreen(app) {
     override fun draw(c: Canvas) {
         val info = page.obj("info") ?: item.obj("meta")
         val full = app.full
-        if (app.picture(c, pick(info.str("backdrop"), info.str("image")), full)) app.rect(c, full, VEIL)
+        if (app.backdrop(c, info, full)) app.rect(c, full, VEIL)
         app.header(c, if (req.str("kind") == "tv") "Series" else "Film")
         if (app.narrow) drawUpright(c, info) else drawSideways(c, info)
     }
@@ -681,9 +1251,28 @@ class TitleScreen(app: TvShell, private val item: JSONObject) : TvScreen(app) {
     }
 }
 
-/** A list to pick from. */
-open class ListScreen(app: TvShell) : TvScreen(app) {
-    class Entry(val title: String, val detail: String, val tone: String?, val onPick: () -> Unit)
+private val settingsIcons = linkedMapOf(
+    "Playback" to "player",
+    "Downloads & storage" to "download",
+    "Search" to "search",
+    "Connectivity" to "external",
+    "About" to "info",
+    "Find a setting" to "search",
+)
+
+// Keep the same 24-unit navigation paths as the desktop renderer in lib/dom.js.
+private val settingsDrawables = mapOf(
+    "player" to R.drawable.settings_player,
+    "download" to R.drawable.settings_download,
+    "search" to R.drawable.settings_search,
+    "external" to R.drawable.settings_external,
+    "info" to R.drawable.settings_info,
+    "chevronRight" to R.drawable.settings_chevronright,
+)
+
+open class ListScreen(app: TvShell, private val settingsList: Boolean = false) : TvScreen(app) {
+    class Entry(val title: String, val detail: String, val tone: String?, val value: String? = null,
+                val submenu: Boolean = false, val cycle: String? = null, val onPick: () -> Unit)
 
     open val crumb = ""
     open val empty = "Nothing here yet."
@@ -726,9 +1315,124 @@ open class ListScreen(app: TvShell) : TvScreen(app) {
         app.hints(c, listOf(OK to "Choose", BACK to "Back"))
     }
 
-    /** The entries from `top`, as many as fit before `bottom`. */
+    private var previousFocus = -1
+    private var focusTime = 0L
+    private val surface by lazy { Paint(Paint.ANTI_ALIAS_FLAG) }
+
+    private val icons by lazy {
+        settingsDrawables.mapValues { app.context.getDrawable(it.value)?.mutate() }
+    }
+
+    private fun settingIcon(c: Canvas, name: String, x: Float, y: Float, colour: Int) {
+        val icon = icons[name] ?: return
+        icon.setTint(colour)
+        icon.setBounds(x.toInt(), y.toInt(), x.toInt() + 24, y.toInt() + 24)
+        icon.draw(c)
+    }
+
+    private fun panel(c: Canvas, box: RectF, colour: Int, radius: Float = 12f) {
+        surface.color = colour
+        c.drawRoundRect(box, radius, radius, surface)
+    }
+
+    /** With a remote there is always a selection. Touch screens keep the help beside its control. */
+    private fun drawSettings(c: Canvas, x: Float, top: Float, width: Float, bottom: Float) {
+        val now = SystemClock.uptimeMillis()
+        if (previousFocus != focus) {
+            focusTime = if (previousFocus < 0) 0L else now
+            previousFocus = focus
+        }
+        val progress = if (android.os.Build.VERSION.SDK_INT >= 26 && !android.animation.ValueAnimator.areAnimatorsEnabled()) 1f
+            else ((now - focusTime) / 130f).coerceIn(0f, 1f)
+        if (progress < 1f) app.postInvalidateOnAnimation()
+        val wide = !app.narrow && !app.touch
+        val inset = if (wide) width * 0.36f else 0f
+        val left = x + inset
+        val right = x + width
+        var y = top
+        val step = if (wide) 68f else 98f
+        val current = entries.getOrNull(focus)
+        if (wide && current != null) {
+            val space = inset - 44f
+            panel(c, RectF(x, y + 6, x + 42, y + 11), ACCENT)
+            app.text(c, "${focus + 1}  /  ${entries.size}", x + 56, y, 16, MUTED, true)
+            var line = y + 36
+            for (text in app.fonts.wrap(current.title, 32, space, 3, true)) {
+                app.text(c, text, x, line, 32, TEXT, true)
+                line += 40
+            }
+            line += 12
+            for (text in app.fonts.wrap(current.detail, 20, space, 6)) {
+                app.text(c, text, x, line, 20, MUTED)
+                line += 28
+            }
+        }
+        if (loading) app.spinner(c, left + 18, y + 18)
+        val note = message ?: if (entries.isEmpty() && !loading) empty else null
+        if (!note.isNullOrBlank()) {
+            val offset = if (loading) 48f else 0f
+            for (text in app.fonts.wrap(note, 18, right - left - offset, 3)) {
+                app.text(c, text, left + offset, y, 18, MUTED)
+                y += 25
+            }
+            y += 16
+        } else if (loading) y += 48
+        if (entries.isEmpty()) return
+        shown = max(1, ((bottom - y) / step).toInt())
+        val last = max(0, entries.size - shown)
+        first = if (follow) (focus - shown / 2).coerceIn(0, last) else first.coerceIn(0, last)
+        for (i in first until min(entries.size, first + shown)) {
+            val item = entries[i]
+            val on = i == focus && !app.touch
+            val box = RectF(left, y, right, y + step - 8)
+            if (on) panel(c, box, ACCENT)
+            panel(c, RectF(box).apply { inset(2f, 2f) }, if (on) Color.rgb(38 + (23 * progress).toInt(), 31, 34) else SURFACE_2, 10f)
+            val detail = !wide && item.detail.isNotBlank()
+            val mid = if (detail) y + 24 else box.centerY()
+            val value = item.value
+            var end = right - 20
+            if (item.submenu) {
+                settingIcon(c, "chevronRight", end - 24, mid - 12, if (on) TEXT else MUTED)
+                end -= 34
+            }
+            if (value == "On" || value == "Off") {
+                val enabled = value == "On"
+                panel(c, RectF(end - 52, mid - 15, end, mid + 15), if (enabled) ACCENT else Color.DKGRAY, 15f)
+                surface.color = if (enabled) TEXT else Color.LTGRAY
+                c.drawCircle(end - if (enabled) 15 else 37, mid, 11f, surface)
+                end -= 66
+            } else if (value != null) {
+                val label = app.fonts.fit(value, 17, box.width() * 0.43f, true)
+                val size = app.fonts.width(label, 17, true) + 28
+                panel(c, RectF(end - size, mid - 16, end, mid + 16), SURFACE_3, 16f)
+                app.text(c, label, end - size / 2, mid - 10, 17, TEXT, true, true)
+                end -= size + 14
+            }
+            val ink = when (item.tone) {
+                "ok" -> GREEN
+                "warn" -> YELLOW
+                else -> TEXT
+            }
+            var start = left + 22
+            val symbol = settingsIcons[item.title]
+            if (symbol != null) {
+                settingIcon(c, symbol, start, mid - 12, if (on) TEXT else MUTED)
+                start += 38
+            }
+            app.text(c, app.fonts.fit(item.title, 21, end - start, true), start, mid - 13, 21, ink, true)
+            if (detail) {
+                for ((j, text) in app.fonts.wrap(item.detail, 16, box.width() - 44, 2).withIndex()) {
+                    app.text(c, text, left + 22, y + 41 + j * 20, 16, MUTED)
+                }
+            }
+            app.target(box) { focus = i; onAction("a") }
+            y += step
+        }
+    }
+
     fun drawList(c: Canvas, x: Float, top: Float, width: Float, bottom: Float) {
-        val rows = max(1, ((bottom - top) / 60).toInt())
+        if (settingsList) return drawSettings(c, x, top, width, min(bottom, app.h - 48f))
+        val rows = max(1, ((bottom - top - (if (message == null) 0 else 100)) / 60).toInt())
         shown = rows
         var y = top
         if (loading) app.spinner(c, x + 20, y + 30)
@@ -777,7 +1481,7 @@ class CopiesScreen(app: TvShell, page: JSONObject) : ListScreen(app) {
             entries.add(Entry(t.str("title") ?: "", detail, if (plays) "ok" else "warn") {
                 val r = JSONObject().put("source", t.opt("link")).put("infoHash", t.opt("infoHash"))
                 episodeOf(t)?.let { r.put("pick", it) }
-                app.push(PlayerScreen(app, r, title, copyLine(t)))
+                offerVideo(r, t.str("title") ?: title, page.arr("torrents").objects())
             })
         }
     }
@@ -797,10 +1501,38 @@ class EpisodesScreen(app: TvShell, private val req: JSONObject, private val page
         entries.clear()
         val s = seasons.getOrNull(season) ?: return
         val number = s.getInt("number")
-        for (e in 1..(s.int("episodeCount") ?: 0)) {
-            val state = watched.opt("$number:$e") ?: watched.opt("s${number}e$e")
-            val seen = state == true || (state is JSONObject && state.yes("watched"))
-            entries.add(Entry("Episode $e", if (seen) "Watched" else "", if (seen) "ok" else null) { find(number, e) })
+        val guide = page.arr("episodes").objects().filter { it.int("season") == number }
+        val numbers = guide.mapNotNull { it.int("number") }.distinct().ifEmpty { (1..(s.int("episodeCount") ?: 0)).toList() }
+        val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        val aired = guide.filter { it.int("number") != null && (it.str("airdate") ?: "") <= today }
+        if (aired.isNotEmpty()) entries.add(Entry("Download season $number", aired.size.toString() + " episodes", null) {
+            val seasonRequest = JSONObject().put("series", req).put("season", number).put("episodes", org.json.JSONArray(aired))
+            app.push(object : ListScreen(app) {
+                override val crumb = "Season $number"
+                init {
+                    entries.add(Entry("Download all aired episodes", "Press Back to cancel", null) {
+                        if (!loading) {
+                            loading = true
+                            call("downloadOffline", listOf(JSONObject().put("seasonRequest", seasonRequest)), {
+                                app.pop()
+                                app.push(DownloadsScreen(app))
+                            }, { loading = false; message = it.message; app.redraw() })
+                        }
+                    })
+                }
+            })
+        })
+        for (e in numbers) {
+            val state = watched.opt("S${number}E$e") ?: watched.opt("$number:$e") ?: watched.opt("s${number}e$e")
+            val seen = state == true || (state is JSONObject && (state.yes("watched") || state.yes("completed")))
+            val seconds = (state as? JSONObject).num("resumeSecs") ?: 0.0
+            val detail = when {
+                seconds > 0 -> "Resume from " + fmtTime(seconds)
+                seen -> "Watched"
+                else -> ""
+            }
+            val name = guide.firstOrNull { it.int("number") == e }.str("name")
+            entries.add(Entry("Episode $e" + (name?.let { " · $it" } ?: ""), detail, if (seen) "ok" else null) { find(number, e) })
         }
         focus = min(focus, max(0, entries.size - 1))
     }
@@ -818,7 +1550,10 @@ class EpisodesScreen(app: TvShell, private val req: JSONObject, private val page
         if (v == null || v.str("source").isNullOrEmpty()) return missing(null)
         val r = JSONObject().put("source", v.opt("source")).put("infoHash", v.opt("infoHash")).put("fileIndex", v.opt("fileIndex")).put("pick", v.opt("pick"))
         val title = pick(page.obj("info").str("title"), req.str("title")) ?: ""
-        app.push(PlayerScreen(app, r, title, "S$season E$episode · ${v.str("title") ?: ""}"))
+        r.put("offlineOnly", v.yes("offlineOnly"))
+        r.put("episode", JSONObject().put("series", title).put("seriesKey", req.opt("key"))
+            .put("year", req.opt("year")).put("season", season).put("episode", episode))
+        offerVideo(r, "$title S$season E$episode", page.arr("torrents").objects())
     }
 
     private fun missing(error: TvEngine.Failure?) {
@@ -862,23 +1597,28 @@ class EpisodesScreen(app: TvShell, private val req: JSONObject, private val page
 }
 
 class LibraryScreen(app: TvShell) : ListScreen(app) {
-    override val crumb = "Continue watching"
+    override val crumb = "Library"
     override val empty = "Nothing watched yet. What you play shows up here, to pick up where you left off."
 
     override fun enter() {
         loading = true
-        call("libraryItems", emptyList(), ::got)
+        call("continueHistory", emptyList(), ::got, { call("libraryItems", emptyList(), ::got) })
     }
 
     override fun resume() = enter()
+
+    override fun onEvent(name: String, payload: Any?) {
+        if (name == "watch-sync-history" && app.stack.lastOrNull() === this) enter()
+    }
 
     private fun got(value: Any?) {
         loading = false
         entries.clear()
         val items = (value as? org.json.JSONArray).objects().sortedByDescending { it.num("updatedAtSecs") ?: 0.0 }
+        entries.add(Entry("Downloads", "Progress and ready offline videos", null) { app.push(DownloadsScreen(app)) })
         for (item in items) {
             val duration = item.num("durationSecs")?.takeIf { it > 0 }
-            val done = item.yes("completed") || (duration != null && (item.num("positionSecs") ?: 0.0) >= duration - 60)
+            val done = item.yes("completed") && !item.yes("replaying")
             val detail = when {
                 duration == null -> ""
                 done -> "Watched"
@@ -887,7 +1627,29 @@ class LibraryScreen(app: TvShell) : ListScreen(app) {
             val title = pick(item.str("title"), item.str("torrentName")) ?: ""
             entries.add(Entry(title, detail, if (done) "ok" else null) {
                 val r = JSONObject().put("source", item.opt("source")).put("infoHash", item.opt("infoHash")).put("fileIndex", item.opt("fileIndex"))
-                app.push(PlayerScreen(app, r, title, item.str("torrentName") ?: ""))
+                val release = item.obj("watchRelease")
+                val seconds = if (item.yes("completed") && !item.yes("replaying")) 0.0 else item.num("positionSecs")
+                if (release != null && item.str("source").isNullOrEmpty()) {
+                    val key = release.str("kind") + ":" + release.str("title") + ":" + release.str("year")
+                    app.push(TitleScreen(app, withoutNulls(release).put("key", key).put("syncedPosition", seconds)))
+                } else {
+                    r.put("offlineOnly", item.yes("offlineOnly"))
+                    fun playAt(position: Double?) {
+                        if (release != null) r.put("positionSecs", position)
+                        app.push(PlayerScreen(app, r, title, item.str("torrentName") ?: ""))
+                    }
+                    val peer = item.num("peerPositionSecs")
+                    if (peer != null && peer >= 10 && (duration == null || peer <= duration - 10) &&
+                        kotlin.math.abs(peer - (seconds ?: 0.0)) >= 10) {
+                        app.push(object : ListScreen(app) {
+                            override val crumb = title
+                            init {
+                                entries.add(Entry("Continue", fmtTime(seconds), null) { app.pop(); playAt(seconds) })
+                                entries.add(Entry("Other device", fmtTime(peer), null) { app.pop(); playAt(peer) })
+                            }
+                        })
+                    } else playAt(seconds)
+                }
             })
         }
         focus = min(focus, max(0, entries.size - 1))
@@ -1015,7 +1777,7 @@ class SearchScreen(app: TvShell) : TvScreen(app) {
 
     private fun play(r: JSONObject) {
         val req = JSONObject().put("source", r.opt("link")).put("infoHash", r.opt("infoHash"))
-        app.push(PlayerScreen(app, req, r.str("title") ?: "", copyLine(r)))
+        offerVideo(req, r.str("title") ?: "", results)
     }
 
     override fun dragStep(across: Boolean) = if (across || results.isEmpty()) 0f else 62f
@@ -1117,8 +1879,17 @@ class SearchScreen(app: TvShell) : TvScreen(app) {
     }
 }
 
-class SettingsScreen(app: TvShell) : ListScreen(app) {
-    override val crumb = "Settings"
+class SettingsScreen(app: TvShell, private val group: String? = null) : ListScreen(app, settingsList = true) {
+    override val crumb = group ?: "Settings"
+    private var query = ""
+
+    override fun onAction(action: String) {
+        if (action == "b" && query.isNotEmpty()) {
+            query = ""
+            focus = 0
+            build()
+        } else super.onAction(action)
+    }
     /** Whether the entries were last written for touch ("Tap to change") or for keys. */
     private var builtForTouch: Boolean? = null
 
@@ -1131,18 +1902,71 @@ class SettingsScreen(app: TvShell) : ListScreen(app) {
         val cache = s.obj("storage").int("cacheLimitGb")
         val mb = limit / 1024.0
         val speed = if (limit == 0) "no limit" else (if (mb == floor(mb)) "${mb.toInt()}" else "$mb") + " MB/s"
-        val change = if (app.touch) "Tap to change." else "◀ ▶ to change."
-        val processor = if (app.isTv) "the TV box's processor" else "the processor"
+        val change = if (app.touch) "Tap to change." else "Use left or right to change."
         entries.clear()
-        entries.add(Entry("Download speed: $speed", "$change A limit leaves $processor more time for the video.", null) { cycle("speed", 1) })
-        entries.add(Entry("Space for videos: ${if (cache == null) "no limit" else "$cache GB"}", "$change Older videos are deleted to stay under it.", null) { cycle("cache", 1) })
-        entries.add(Entry("Subtitles: ${if (s.obj("playback").yes("subtitlesByDefault")) "on" else "off"}", "Whether a film starts with subtitles shown. The player's subtitle button turns them on and off.", null) { cycle("subs", 1) })
-        entries.add(Entry("Check for updates", "Torflix ${BuildConfig.VERSION_NAME} for Android · github.com/gary23w/torflix", null) { app.checkForUpdates() })
+        if (group == null) {
+            entries.add(Entry("Find a setting", query.ifEmpty { "Search by name or description." }, null, submenu = true) {
+                editSetting("Find a setting", query, "Try subtitles, storage or sync", false, "Search") {
+                    query = it
+                    focus = 0
+                    true
+                }
+            })
+            if (query.isEmpty()) {
+                fun section(title: String, detail: String, open: () -> Unit = { app.push(SettingsScreen(app, title)) }) {
+                    entries.add(Entry(title, detail, null, submenu = true, onPick = open))
+                }
+                section("Playback", "Subtitles and Smart Playback")
+                section("Downloads & storage", "Download speed, storage limits, drives and automatic clean-up")
+                section("Search", "Preferred audio language and search providers") { app.push(SearchOptionsScreen(app)) }
+                section("Connectivity", "Phone remote and Continue watching sync")
+                section("About", "Torflix ${BuildConfig.VERSION_NAME} and updates")
+                message = null
+                app.redraw()
+                return
+            }
+        }
+        var category = ""
+        fun add(item: Entry) {
+            if (group == category || (query.isNotEmpty() &&
+                    "$category ${item.title} ${item.detail}".contains(query, ignoreCase = true))) entries.add(item)
+        }
+        category = "Downloads & storage"
+        add(Entry("Download speed", "Limit bandwidth to keep playback smooth. $change", null, speed.replaceFirstChar { it.uppercase() }, cycle = "speed") { cycle("speed", 1) })
+        add(Entry("Video storage limit", "Remove older cached videos when space runs low. $change", null, if (cache == null) "No limit" else "$cache GB", cycle = "cache") { cycle("cache", 1) })
+        val subtitles = s.obj("playback").yes("subtitlesByDefault")
+        category = "Playback"
+        add(Entry("Subtitles", "Show subtitles by default when available. You can change tracks during playback.", null, if (subtitles) "On" else "Off", cycle = "subs") { cycle("subs", 1) })
+        val smart = s.obj("playback")?.opt("switchDeadCopies") != false
+        add(Entry("Smart Playback", "Automatically try another copy if playback stalls. You can also switch copies manually.", null, if (smart) "On" else "Off") {
+            changeSetting("playback", "switchDeadCopies", !smart)
+        })
+        category = "Search"
+        add(Entry("Search", "Preferred audio language and search providers", null, submenu = true) { app.push(SearchOptionsScreen(app)) })
+        val permanent = s.obj("storage").str("offlineRetention") == "permanent"
+        category = "Downloads & storage"
+        add(Entry("Keep downloads", "Choose how long to keep new offline videos.", null, if (permanent) "Permanent" else "Temporary") {
+            changeSetting("storage", "offlineRetention", if (permanent) "temporary" else "permanent")
+        })
+        val clean = s.obj("storage").yes("cleanWatchedOnLowSpace")
+        add(Entry("Clear watched videos", "Free up space by removing eligible watched videos when storage runs low.", null, if (clean) "On" else "Off") {
+            changeSetting("storage", "cleanWatchedOnLowSpace", !clean)
+        })
+        add(Entry("Download storage", "Check free space, change drive or clear cached videos.", null, submenu = true) {
+            app.push(StorageScreen(app))
+        })
+        category = "Connectivity"
+        add(Entry("Phone remote", "Pair and manage phones on trusted Wi-Fi.", null, submenu = true) { app.push(RemoteScreen(app)) })
+        add(Entry("Continue watching sync", "Resume films and episodes on another device. Configure network access, TCP port and allowed computer.", null, submenu = true) { app.push(SyncScreen(app)) })
+        category = "About"
+        add(Entry("Check for updates", "Torflix ${BuildConfig.VERSION_NAME} for Android. Check GitHub for a newer release.", null) { app.checkForUpdates() })
+        if (query.isNotEmpty()) message = if (entries.size == 1) "No matches. Try another search." else "Results for \"$query\""
+        focus = focus.coerceIn(0, entries.lastIndex)
         app.redraw()
     }
 
     override fun otherAction(action: String) {
-        if (action == "left" || action == "right") cycle(listOf("speed", "cache", "subs", null)[focus], if (action == "right") 1 else -1)
+        if (action == "left" || action == "right") cycle(entries.getOrNull(focus)?.cycle, if (action == "right") 1 else -1)
     }
 
     private fun cycle(which: String?, step: Int) {
@@ -1176,32 +2000,9 @@ class SettingsScreen(app: TvShell) : ListScreen(app) {
         val m = app.margin
         val width = app.w - 2 * m
         app.header(c, crumb)
-        var y = 110f
-        for ((i, e) in entries.withIndex()) {
-            val on = i == focus && !app.touch
-            // On a TV one line each, as on the Pi; held upright, they wrap.
-            val titles = if (app.narrow) app.fonts.wrap(e.title, 23, width - 44, 2, bold = true) else listOf(e.title)
-            val details = if (app.narrow) app.fonts.wrap(e.detail, 17, width - 44, 3) else listOf(app.fonts.fit(e.detail, 17, width - 44))
-            val rect = RectF(m, y, app.w - m, y + 24 + titles.size * 30 + details.size * 22)
-            app.rect(c, rect, if (on) TEXT else SURFACE)
-            var ty = y + 10
-            for (t in titles) {
-                app.text(c, t, m + 22, ty, 23, if (on) BLACK else TEXT, bold = true)
-                ty += 30
-            }
-            ty += 4
-            for (t in details) {
-                app.text(c, t, m + 22, ty, 17, if (on) ON_FOCUS_DETAIL else MUTED)
-                ty += 22
-            }
-            app.target(rect) {
-                focus = i
-                onAction("a")
-            }
-            y = rect.bottom + 12
-        }
-        message?.let { app.text(c, it, m, y + 10, 20, YELLOW) }
-        app.hints(c, listOf("◀▶" to "Change", BACK to "Back"))
+        drawList(c, m, 100f, width, app.h - 50)
+        val action = if (entries.getOrNull(focus)?.cycle != null) "◀▶" to "Change" else OK to "Select"
+        app.hints(c, listOf(action, BACK to if (query.isBlank()) "Back" else "Clear search"))
     }
 
     companion object {
@@ -1242,9 +2043,14 @@ class QuitScreen(app: TvShell) : TvScreen(app) {
  * if it could not play. Back on the player, or the video's end, brings the viewer back here, and
  * the stream stops.
  */
-class PlayerScreen(app: TvShell, req: JSONObject, private val title: String, private val detail: String) : TvScreen(app) {
-    private val req = withoutNulls(req)
-    private val playId = ++lastPlayId
+class PlayerScreen(app: TvShell, req: JSONObject, private val title: String, private val detail: String, private val copies: List<JSONObject> = emptyList()) : TvScreen(app) {
+    private var req = withoutNulls(req)
+    private var playId = ++lastPlayId
+    private var previous: JSONObject? = null
+    private val tried = linkedSetOf<String>()
+    private var switching = false
+    private var started = false
+    private val smart get() = app.settings.obj("playback")?.opt("switchDeadCopies") != false
     private var info: JSONObject? = null
     private var error: String? = null
     private var stopped = false
@@ -1262,7 +2068,13 @@ class PlayerScreen(app: TvShell, req: JSONObject, private val title: String, pri
         }, { e -> if (!closed) failed(e.message ?: "This video would not start.") })
     }
 
+    private fun outcome(state: String) {
+        val id = req.remove("remoteId") ?: return
+        Rpc.post("phoneRemoteAck", org.json.JSONArray().put(id).put(true).put(JSONObject().put("state", state)))
+    }
+
     private fun failed(message: String) {
+        outcome("failed")
         error = message
         app.cancelPlayer(playId)
         app.redraw()
@@ -1272,15 +2084,23 @@ class PlayerScreen(app: TvShell, req: JSONObject, private val title: String, pri
         info = v
         val kind = v.str("kind")
         if (kind != null && kind != "video") return failed("${v.str("fileName")} is not a video Torflix can play.")
-        val start = v.num("resumePositionSecs") ?: 0.0
+        v.str("infoHash")?.let { tried.add(it.lowercase()) }
+        val start = req.num("positionSecs") ?: v.num("resumePositionSecs") ?: 0.0
         val spec = JSONObject()
             .put("playId", playId)
             .put("streamId", v.int("streamId") ?: -1)
             .put("url", v.str("url"))
             .put("title", v.str("fileName") ?: title)
-            .put("resumePositionSecs", if (start > 5) start else 0.0)
+            .put("resumePositionSecs", if (req.has("positionSecs") || start > 5) start else 0.0)
+            .put("smartPlayback", smart)
+            .put("canUndoCopy", previous != null)
+            .put("offlineOnly", v.yes("offlineOnly"))
+            .put("subtitlesByDefault", app.settings.obj("playback").yes("subtitlesByDefault"))
+            .put("defaultSpeed", app.settings.obj("playback").num("defaultSpeed") ?: 1.0)
+            .put("audioLanguage", app.settings.obj("search").str("audioLanguage"))
             .put("subtitles", subtitles(v))
         app.playVideo(spec)
+        outcome("opened")
         app.redraw()
     }
 
@@ -1296,13 +2116,57 @@ class PlayerScreen(app: TvShell, req: JSONObject, private val title: String, pri
         return out
     }
 
+    private fun notice(text: String) {
+        android.widget.Toast.makeText(app.context, text, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    private fun switch(p: JSONObject, manual: Boolean) {
+        val current = info ?: return
+        if (switching || current.yes("offlineOnly") || (!smart && !manual)) return
+        switching = true
+        val ask = JSONObject().put("name", current.str("torrentName") ?: current.str("fileName"))
+            .put("path", current.str("filePath")).put("episode", current.obj("episode") ?: req.obj("episode"))
+            .put("manual", manual).put("tried", org.json.JSONArray(tried))
+            .put("candidates", org.json.JSONArray(copies))
+        call("tvCopies", listOf(ask), { value ->
+            switching = false
+            if (current !== info) return@call
+            val next = (value as? org.json.JSONArray).objects().firstOrNull { TvDevice.plays(it.obj("quality")) }
+            if (next == null) notice("No other compatible copy found.")
+            else {
+                previous = withoutNulls(req).put("fileIndex", current.opt("fileIndex"))
+                replace(next, p)
+            }
+        }, {
+            switching = false
+            notice("Could not check other copies.")
+        })
+    }
+
+    private fun replace(next: JSONObject, event: JSONObject) {
+        // Until a frame arrives ExoPlayer can report zero for a pending seek.
+        val position = if (started) event.num("positionSecs") else null
+        val start = position ?: req.num("positionSecs") ?: info.num("resumePositionSecs") ?: 0.0
+        req = withoutNulls(next).put("positionSecs", start)
+        started = false
+        info = null
+        playId = ++lastPlayId
+        enter()
+    }
+
     /** What the device's player reports about this video. */
     fun onPlayer(p: JSONObject) {
-        val mine = p.int("playId") == playId || (info != null && p.int("streamId") == info.int("streamId"))
+        val mine = p.int("playId") == playId
         if (!mine || closed) return
         when (p.str("type")) {
             "error" -> failed(p.str("message") ?: "The ${app.device} could not play this file.")
-            "nodata" -> failed("${p.str("message") ?: "Nothing arrived."} No peer is sending this copy right now: try another one.")
+            "firstFrame" -> started = true
+            "nodata" -> switch(p, false)
+            "switchCopy" -> switch(p, true)
+            "undoCopy" -> if (!switching) previous?.let {
+                previous = null
+                replace(it, p)
+            }
             // Back on the player, or the end of the video.
             "closed" -> if (error == null) app.pop()
         }
@@ -1313,6 +2177,7 @@ class PlayerScreen(app: TvShell, req: JSONObject, private val title: String, pri
     }
 
     override fun leave() {
+        outcome("superseded")
         app.cancelPlayer(playId)
         val id = info.int("streamId") ?: return
         if (stopped) return
