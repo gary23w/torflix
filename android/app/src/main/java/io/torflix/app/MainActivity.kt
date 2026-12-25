@@ -39,6 +39,20 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
         private var current: WeakReference<MainActivity>? = null
 
         /** Delivers the TV player's report to the screens, from anywhere in the app. */
+        fun phoneCommand(request: JSONObject) {
+            val activity = current?.get() ?: return
+            val command = request.str("command")
+            if ((command == "playItem" || command == "browse") && PlayerActivity.isInFront()) {
+                activity.afterPlayer = request
+                PlayerActivity.closeFromApp(null)
+                return
+            }
+            val handled = PlayerActivity.phoneCommand(request)
+            if (handled != null || !activity.hasWindowFocus() || Updater.state !is Updater.State.Idle) {
+                Rpc.post("phoneRemoteAck", org.json.JSONArray().put(request.str("id")).put(handled == true))
+            } else activity.shell.phoneCommand(request)
+        }
+
         fun emit(name: String, payload: JSONObject?) {
             Handler(Looper.getMainLooper()).post {
                 if (name == "native-player" && payload != null) current?.get()?.shell?.onPlayer(payload)
@@ -46,6 +60,7 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
         }
     }
 
+    private var afterPlayer: JSONObject? = null
     private val main = Handler(Looper.getMainLooper())
     private var updatePrompt: AlertDialog? = null
     private var promptState: Updater.State? = null
@@ -218,6 +233,7 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
 
     /** Play was pressed: the TV's player opens now and waits for the stream (`openPlayer`). */
     fun preparePlayer(request: JSONObject) {
+        PlayerActivity.expectPreparation(request.optInt("playId", -1))
         request.put("pending", true)
         request.put("pressedAt", SystemClock.elapsedRealtime())
         startPlayer(request)
@@ -261,6 +277,14 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
 
     override fun onResume() {
         super.onResume()
+        afterPlayer?.let { request ->
+            afterPlayer = null
+            shell.post {
+                if (request.optLong("expires") > System.currentTimeMillis() && Updater.state is Updater.State.Idle) {
+                    shell.phoneCommand(request)
+                }
+            }
+        }
         Updater.attach(this, this)
     }
 

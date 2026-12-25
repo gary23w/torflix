@@ -18,11 +18,13 @@ const TAGS = new Set([
   'mx', 'lt', 'ag', 'torrent', 'torrents', 'hc', 'hardsub', 'hardsubbed', 'nordic', 'swesub', 'line', 'ld', 'md',
 ]);
 
-const SEASON_EP = /^s(\d{1,2})e(\d{1,3})(?:e\d{1,3})?$/i;
-const SEASON_ONLY = /^s(\d{1,2})$/i;
+const SEASON_EP = /^s(\d{1,3})e(\d{1,4})(?:e\d{1,4})?$/i;
+const SEASON_ONLY = /^s(\d{1,3})$/i;
 const SEASON_WORD = /^season$/i;
-const EP_X = /^(\d{1,2})x(\d{1,3})$/i;
-const YEAR = /^(19|20)\d{2}$/;
+const SEASON_RANGE = /^s\d{1,3}[-–]s?\d{1,3}$/i;
+const EP_X = /^(\d{1,2}|1\d{2})x(\d{1,4})$/i;
+export const FIRST_RELEASE_YEAR = 1888;
+const isReleaseYear = (word) => /^\d{4}$/.test(word) && Number(word) >= FIRST_RELEASE_YEAR && Number(word) < 2100;
 
 /**
  * `{ title, year, kind: 'movie' | 'tv' | 'unknown', season, episode }` for a release name, or
@@ -31,8 +33,9 @@ const YEAR = /^(19|20)\d{2}$/;
 export function parseRelease(name) {
   let text = String(name ?? '').trim();
   if (!text) return null;
-  // Drop a leading "[Group]" or "www.site.org - " prefix and anything in brackets.
-  text = text.replace(/^\[[^\]]*\]\s*/, '').replace(/^www\.[^\s]+\s*-\s*/i, '').replace(/\[[^\]]*\]/g, ' ');
+  // Strip leading tags before treating a bracketed year after the title as an edition hint.
+  text = text.replace(/^www\.[^\s]+\s*-\s*/i, '').replace(/^(?:\[[^\]]*\]\s*)+/, '')
+    .replace(/\[(\d{4})\]/g, (tag, year) => isReleaseYear(year) ? ` ${year} ` : tag).replace(/\[[^\]]*\]/g, ' ');
   const raw = text.split(/[.\s_]+/).filter(Boolean);
   const words = [];
   let year = null;
@@ -61,17 +64,21 @@ export function parseRelease(name) {
       kind = 'tv';
       break;
     }
-    if (SEASON_WORD.test(w) && /^\d{1,2}$/.test(raw[i + 1] ?? '') && words.length > 0) {
+    if (words.length && (SEASON_RANGE.test(w) || (SEASON_WORD.test(w) && /^\d{1,3}[-–]\d{1,3}$/.test(raw[i + 1] ?? '')))) {
+      kind = 'tv';
+      break;
+    }
+    if (SEASON_WORD.test(w) && /^\d{1,3}$/.test(raw[i + 1] ?? '') && words.length > 0) {
       season = Number(raw[i + 1]);
       kind = 'tv';
       break;
     }
-    if (YEAR.test(w) && words.length > 0) {
+    if (isReleaseYear(w) && words.length > 0) {
       year = Number(w);
       // Everything after the year is tags, but a series may still name its episode there
       // ("Show 2026 S01E08"), so the rest is checked for one.
-      for (const rest of raw.slice(i + 1)) {
-        const r = rest.replace(/^[(\-]+|[)\-,]+$/g, '');
+      for (let j = i + 1; j < raw.length; j++) {
+        const r = raw[j].replace(/^[(\-]+|[)\-,]+$/g, '');
         if ((m = SEASON_EP.exec(r) ?? EP_X.exec(r))) {
           season = Number(m[1]);
           episode = Number(m[2]);
@@ -80,6 +87,15 @@ export function parseRelease(name) {
         }
         if ((m = SEASON_ONLY.exec(r))) {
           season = Number(m[1]);
+          kind = 'tv';
+          break;
+        }
+        if (SEASON_WORD.test(r) && /^\d{1,3}$/.test(raw[j + 1] ?? '')) {
+          season = Number(raw[j + 1]);
+          kind = 'tv';
+          break;
+        }
+        if (SEASON_RANGE.test(r) || (SEASON_WORD.test(r) && /^\d{1,3}[-–]\d{1,3}$/.test(raw[j + 1] ?? ''))) {
           kind = 'tv';
           break;
         }
@@ -116,4 +132,11 @@ export function titleKey(title) {
 /** A lookup key for caching: the title's key plus year and kind. */
 export function releaseKey(parsed) {
   return `${parsed.kind}:${titleKey(parsed.title)}:${parsed.year ?? ''}`;
+}
+
+/** An undated series keeps its original key; dated remakes get distinct pages. */
+export const seriesKey = (title, year) => `tv:${titleKey(title)}${Number.isInteger(year) ? ':' + year : ''}`;
+
+export function seriesYearMatches(wanted, actual, years) {
+  return Number.isInteger(wanted) && Number.isInteger(actual) ? wanted === actual : years.size <= 1;
 }
