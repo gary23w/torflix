@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#191a20">
+  <title>Torflix Remote</title>
+  <link rel="stylesheet" href="/remote.css">
+  <script type="module" src="/remote.js"></script>
+</head>
+<body>
+  <div class="ambient" aria-hidden="true"><img id="ambient-art" alt="" hidden></div>
+  <header class="bar">
+    <span id="brand-mark" class="brand-mark" aria-hidden="true">T</span>
+    <button id="menu" class="icon-button" data-icon="menu" aria-label="Open menu" aria-controls="drawer" aria-expanded="false" hidden></button>
+    <h1 id="page-title">Torflix</h1>
+    <button id="library-search" class="icon-button" data-icon="search" aria-label="Search library" aria-controls="search-field" aria-expanded="false" hidden></button>
+    <button id="host" class="host" data-page="connection" title="Player connection" hidden>
+      <span class="host-icon" data-icon="connect" aria-hidden="true"><i></i></span><span id="device">Connecting…</span>
+    </button>
+  </header>
+
+  <dialog id="drawer" aria-label="Torflix menu">
+    <div class="drawer-head"><span class="brand-mark" aria-hidden="true">T</span><strong>Torflix</strong><button id="close-menu" class="icon-button" data-icon="close" aria-label="Close menu"></button></div>
+    <nav aria-label="Menu">
+      <button data-page="remote"><span data-icon="remote"></span>Remote</button>
+      <button data-page="library"><span data-icon="library"></span>Library</button>
+      <button data-page="offline"><span data-icon="offline"></span>Offline</button>
+      <button data-page="connection"><span data-icon="connect"></span>Connection</button>
+    </nav>
+  </dialog>
+
+  <main>
+    <section id="pair-panel" class="pair-panel" aria-labelledby="pair-heading">
+      <span class="pair-icon" data-icon="connect" aria-hidden="true"></span>
+      <h2 id="pair-heading">Pair your phone</h2>
+      <p>On your player, go to <strong>Settings → Phone remote</strong> and choose <strong>Get pairing code</strong>.</p>
+      <form id="pair-form">
+        <label for="code">Six-digit code</label>
+        <input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="000000" required>
+        <button class="primary" type="submit">Pair with player</button>
+      </form>
+    </section>
+
+    <section id="remote-panel" class="remote-screen" aria-label="Remote control" hidden>
+      <article class="now" aria-label="Current playback">
+        <div class="media">
+          <div class="cover"><span data-icon="film" aria-hidden="true"></span><img id="art" alt="" hidden></div>
+          <div class="media-copy">
+            <h2 id="now-title">Nothing playing</h2><p id="now-detail"></p>
+            <div class="transport" id="transport" hidden>
+              <button class="icon-button" data-cmd="rewind10" data-icon="rewind" aria-label="Back 10 seconds" title="Back 10 seconds"></button>
+              <button class="icon-button play" id="play" data-cmd="playPause" data-icon="play" aria-label="Play" title="Play"></button>
+              <button class="icon-button" data-cmd="forward10" data-icon="forward" aria-label="Forward 10 seconds" title="Forward 10 seconds"></button>
+            </div>
+            <button id="idle-library" class="text-button" data-page="library">Open library <span data-icon="right"></span></button>
+          </div>
+        </div>
+        <div id="levels" hidden>
+          <div class="seek-row">
+            <time id="position">0:00</time>
+            <div class="slider">
+              <progress id="seek-fill" aria-hidden="true" max="1" value="0"></progress>
+              <input id="timeline" type="range" min="0" max="1" value="0" step="1" aria-label="Playback position" disabled>
+            </div>
+            <time id="duration">0:00</time>
+          </div>
+          <div class="volume-row">
+            <button class="icon-button" data-cmd="volumeDown" data-icon="quieter" aria-label="Lower player volume" title="Lower volume"></button>
+            <div class="slider">
+              <progress id="volume-fill" aria-hidden="true" max="100" value="0"></progress>
+              <input id="volume" type="range" min="0" max="100" value="0" step="1" aria-label="Player volume" disabled>
+            </div>
+            <button class="icon-button" data-cmd="volumeUp" data-icon="speaker" aria-label="Raise player volume" title="Raise volume"></button>
+            <span id="volume-value" class="volume-value" aria-hidden="true">–</span>
+          </div>
+        </div>
+      </article>
+
+      <div class="pad-area">
+        <div class="pad" role="group" aria-label="Player controls">
+          <button class="corner upper-left" data-cmd="audioTracks" data-icon="audio" aria-label="Choose audio track on player" title="Audio tracks" disabled></button>
+          <button class="arm up" data-cmd="up" data-icon="up" aria-label="Up"></button>
+          <button class="corner upper-right" data-cmd="subtitles" data-icon="captions" aria-label="Choose subtitles on player" title="Subtitles" disabled></button>
+          <button class="arm left" data-cmd="left" data-icon="left" aria-label="Left"></button>
+          <button class="ok" data-cmd="select" aria-label="Select">OK</button>
+          <button class="arm right" data-cmd="right" data-icon="right" aria-label="Right"></button>
+          <button class="corner lower-left" data-cmd="back" data-icon="back" aria-label="Back on player" title="Back"></button>
+          <button class="arm down" data-cmd="down" data-icon="down" aria-label="Down"></button>
+          <button class="corner lower-right" data-cmd="browse" data-icon="home" aria-label="Browse on player" title="Browse on player"></button>
+        </div>
+      </div>
+    </section>
+
+    <section id="library-panel" class="library-screen" aria-label="Media library" hidden>
+      <div id="search-field" class="search-field" hidden>
+        <span data-icon="search" aria-hidden="true"></span>
+        <input id="filter" type="search" aria-label="Filter titles" placeholder="Filter titles">
+      </div>
+      <nav id="library-filters" class="filters" aria-label="Library filters">
+        <button data-page="library">All</button><button data-page="films">Films</button><button data-page="series">Series</button><button data-page="offline">Offline</button>
+      </nav>
+      <p id="library-status" role="status"></p><ul id="library"></ul>
+    </section>
+
+    <section id="connection-panel" class="connection-screen" aria-label="Player connection" hidden>
+      <div class="connection-player"><span class="device-tile" data-icon="connect"></span><div><h2 id="connected-device">Player</h2><code id="address"></code></div></div>
+      <button id="forget" class="text-button">Unpair this phone</button>
+      <details id="apps"><summary>Other remote apps</summary>
+        <p>Connect Unified Remote, Tasker, HTTP Shortcuts or Apple Shortcuts. On iPhone you can also <a href="/Torflix.js" download="Torflix.js">download the Scriptable remote</a>.</p>
+        <label for="action">Action</label><select id="action"></select>
+        <button id="show-request" class="secondary" aria-expanded="false" aria-controls="integration">Show connection details</button>
+        <div id="integration" hidden>
+          <p>Send a <strong>POST</strong> with this URL and header. For Unified Remote, enter the player address and the key following “Bearer”.</p>
+          <label for="request-url">Request URL</label><input id="request-url" readonly>
+          <label for="request-auth">Authorization header value</label><input id="request-auth" readonly>
+          <button id="copy-command" class="secondary">Copy cURL for HTTP Shortcuts</button>
+          <textarea id="curl" readonly hidden aria-label="cURL command"></textarea>
+        </div>
+      </details>
+    </section>
+  </main>
+
+  <footer id="dock" hidden>
+    <nav id="shortcuts" class="shortcuts" aria-label="Browse the library">
+      <button data-page="library"><span data-icon="library"></span>Library</button>
+      <button data-page="films"><span data-icon="film"></span>Films</button>
+      <button data-page="series"><span data-icon="series"></span>Series</button>
+      <button data-page="offline"><span data-icon="offline"></span>Offline</button>
+    </nav>
+    <div id="mini" class="mini" hidden>
+      <button id="return-remote" data-page="remote" aria-label="Return to remote">
+        <span class="mini-cover"><span data-icon="remote"></span><img id="mini-art" alt="" hidden></span>
+        <span><strong id="mini-title">Remote control</strong><small id="mini-detail"></small></span>
+      </button>
+      <button id="mini-play" class="icon-button play" data-cmd="playPause" data-icon="play" aria-label="Play" hidden></button>
+    </div>
+  </footer>
+  <p id="feedback" role="status" aria-live="polite" hidden></p>
+</body>
+</html>
