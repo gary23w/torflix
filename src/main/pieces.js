@@ -40,6 +40,18 @@ export function bufferedAfter(file, position) {
   return Math.max(0, endByte - pos);
 }
 
+/** Estimate the playhead from the player's last report for this range. For a fresh seek
+ * or a reader without a clock, use its current byte request until it reports again. */
+export function playbackBuffer(stream, reader) {
+  const { file, durationSecs } = stream;
+  const byteRate = durationSecs > 0 && file.length > 0 ? file.length / durationSecs : null;
+  const sameRange = stream.positionRequest === (reader?.requests ?? 0);
+  const byte = sameRange && byteRate ? stream.positionSecs * byteRate : reader?.positionBytes ?? 0;
+  const positionBytes = Math.min(file.length, Math.max(0, Math.floor(byte)));
+  const bufferedBytes = positionBytes === file.length ? 0 : bufferedAfter(file, positionBytes);
+  return { positionBytes, bufferedBytes, bufferedSecs: byteRate ? bufferedBytes / byteRate : null };
+}
+
 /** Verified bytes of the file (same as `file.downloaded`, but tolerant of a missing torrent). */
 export function downloadedOf(file) {
   try {
@@ -49,14 +61,19 @@ export function downloadedOf(file) {
   }
 }
 
-export function isComplete(file) {
-  return file.length > 0 && downloadedOf(file) >= file.length;
+export function isComplete(file, downloaded) {
+  return file.length > 0 && (downloaded ?? downloadedOf(file)) >= file.length;
+}
+
+/** All pieces covering a file are verified and stored, including shared boundary pieces. */
+export function isVerifiedFile(file) {
+  return rangeVerified(file, 0, file.length - 1);
 }
 
 /** The start and the end of the file are verified, so playing it starts at once. */
-export function startable(file) {
+export function startable(file, downloaded) {
   if (file.length === 0) return false;
-  if (isComplete(file)) return true;
+  if (isComplete(file, downloaded)) return true;
   const head = Math.min(file.length - 1, Math.max(HEAD_BYTES, Math.floor(file.length * 0.02)));
   const tailStart = Math.max(0, file.length - TAIL_BYTES);
   return rangeVerified(file, 0, head) && rangeVerified(file, tailStart, file.length - 1);

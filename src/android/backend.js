@@ -28,6 +28,9 @@ import { fileURLToPath } from 'node:url';
 import { createCore } from '../main/core.js';
 import { createCommands, invokeCommand } from '../main/commands.js';
 import { toWire, fromWire, hasToken } from './bridge.js';
+import { AUDIO_LANGUAGE_CHOICES } from '../shared/languages.js';
+import { INDEX_PROVIDERS } from '../shared/index-providers.js';
+import { tvCopies } from './tv-copies.js';
 import { createImages } from './images.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -80,12 +83,18 @@ async function main() {
     for (const res of clients) res.write(message);
   };
 
+  const privateDownloads = path.join(dataDir, 'downloads');
   const ctx = await createCore({
     dataDir,
     defaultDownloadDir: downloadDir,
+    fallbackDownloadVolume: process.env.TORFLIX_DOWNLOADS_FALLBACK === '1',
     send,
     version: process.env.TORFLIX_VERSION ?? '0.0.0',
     platform: 'android-tv',
+    recoverFolder: async (folder, reason) => {
+      if (folder === privateDownloads) throw new Error(reason);
+      return privateDownloads;
+    },
     share: {
       // The box's name as its owner set it (NodeBackend), else its model.
       deviceName: process.env.TORFLIX_DEVICE_NAME || 'Android TV',
@@ -103,6 +112,8 @@ async function main() {
     openPath: async () => false,
     openExternal: async () => {},
   });
+  commands.tvSearchOptions = () => ({ languages: AUDIO_LANGUAGE_CHOICES, providers: INDEX_PROVIDERS });
+  commands.tvCopies = (request) => tvCopies(ctx, request);
 
   let port = 0;
   const server = http.createServer((req, res) => {

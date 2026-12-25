@@ -218,6 +218,7 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
 
     /** Play was pressed: the TV's player opens now and waits for the stream (`openPlayer`). */
     fun preparePlayer(request: JSONObject) {
+        PlayerActivity.expectPreparation(request.optInt("playId", -1))
         request.put("pending", true)
         request.put("pressedAt", SystemClock.elapsedRealtime())
         startPlayer(request)
