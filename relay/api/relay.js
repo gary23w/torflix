@@ -8,7 +8,7 @@ import { createRelay } from '../relay.js';
 
 /** RELAY_ORIGINS: the pages that may use this copy, separated by commas; unset for any. */
 const origins = (process.env.RELAY_ORIGINS ?? '').split(',').map((o) => o.trim()).filter(Boolean);
-const gb = (name) => (Number(process.env[name]) > 0 ? { [name === 'RELAY_DAILY_GB' ? 'dailyBytes' : 'memberDailyBytes']: Number(process.env[name]) * 1024 ** 3 } : {});
+const gb = (name, limit) => (Number(process.env[name]) > 0 ? { [limit]: Number(process.env[name]) * 1024 ** 3 } : {});
 
 // The community's database (the one torflix-social uses), over Upstash's REST interface: it
 // says whose session a request comes with, and holds the allowances and the blocklists.
@@ -26,7 +26,7 @@ const store = {
   },
 };
 // Without the database and a secret this copy answers nobody: it is never left open.
-const handle = url && token && secret ? createRelay({ origins, store, secret, limits: { ...gb('RELAY_DAILY_GB'), ...gb('RELAY_MEMBER_DAILY_GB'), ...(Number(process.env.RELAY_STARTER_MB) > 0 ? { starterBytes: Number(process.env.RELAY_STARTER_MB) * 1024 ** 2 } : {}) } }) : null;
+const handle = url && token && secret ? createRelay({ origins, store, secret, limits: { ...gb('RELAY_DAILY_GB', 'dailyBytes'), ...gb('RELAY_MEMBER_DAILY_GB', 'memberDailyBytes'), ...gb('RELAY_MONTHLY_GB', 'monthlyBytes'), ...(Number(process.env.RELAY_STARTER_MB) > 0 ? { starterBytes: Number(process.env.RELAY_STARTER_MB) * 1024 ** 2 } : {}) } }) : null;
 
 export default async function handler(req, res) {
   if (!handle) return res.status(503).json({ error: 'notConfigured' });

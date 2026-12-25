@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Relay, relayOrder } from '../src/web/relay.js';
 import { nobodyMessage, relayDayEnds } from '../src/web/patience.js';
+import { limitedText } from '../src/renderer/views/browse.js';
 
 const A = 'https://a.test/v1/relay';
 const B = 'https://b.test/v1/relay';
@@ -136,6 +137,17 @@ test('a relay that refuses for its allowance says so, and the viewer is told tha
   await relay.details(hash);
   assert.equal(relay.refused, null);
   assert.match(nobodyMessage({ needsAccount: true }), /create a free account under Social/);
+});
+
+test('a used-up 30-day budget names the day the relay is back', async () => {
+  const at = Date.UTC(2026, 11, 24, 12);
+  const back = Date.UTC(2027, 0, 8);
+  const relay = new Relay({ addresses: [A, B], reach: null, social: member(), now: () => at, fetchImpl: async () => answer(429, { error: 'relayAllowance', resetsAt: back }) });
+  await relay.details(hashOf(7));
+  assert.equal(relay.spentNow().resetsAt, back);
+  const day = new Date(back).toLocaleDateString([], { day: 'numeric', month: 'long' });
+  assert.ok(nobodyMessage({ refused: relay.refused, resetsAt: back }, new Date(at)).startsWith(`The Torflix relay has used up this month's allowance for all members (it starts again on ${day}), `));
+  assert.ok(limitedText({ refused: 'relayAllowance', resetsAt: back }, at).startsWith(`The Torflix relay has used up this month's allowance for all members. It starts again on ${day}.`));
 });
 
 test('a ticket given before the allowance ran out is refused at the details, and that is said too', async () => {

@@ -190,8 +190,10 @@ function fakeStore(values = {}, sets = {}) {
   return {
     values,
     async many(commands) {
-      return commands.map(([name, key, arg]) => {
+      return commands.map(([name, key, arg, ...more]) => {
+        const rest = arg === undefined ? more : [arg, ...more];
         if (name === 'GET') return values[key] ?? null;
+        if (name === 'MGET') return [key, ...rest].map((k) => values[k] ?? null);
         if (name === 'SISMEMBER') return sets[key]?.includes(arg) ? 1 : 0;
         if (name === 'EXISTS') return key in values ? 1 : 0;
         if (name === 'INCRBY') return (values[key] = Number(values[key] ?? 0) + Number(arg));
@@ -235,10 +237,45 @@ test('with a database the relay serves members only, within a daily allowance', 
   // 6 + 1 bytes used of 10: the next 6 go over the member's allowance, and so does a new ticket.
   assert.equal((await get(`${ticket}/${A}/Film/a.mp4`, 'bytes=6-11')).status, 429);
   assert.equal((await ticketOf('good')).status, 429);
+  // What was refused is in the member's count, not in everyone's (the next step puts it right).
+  await get(`${ticket}/${A}.torrent`);
+  assert.equal(store.values['relay:use:2026-01-01:all'], 6);
   // The next day it is fresh; half a day later the ticket has run out.
   at += 86_400_000;
   assert.equal((await ticketOf('good')).status, 200);
   assert.equal((await get(`${ticket}/${A}/Film/a.mp4`, 'bytes=0-1')).status, 401);
+});
+
+test('the relay stops at its 30-day budget, says when it is back, and does not count what it refused', async () => {
+  const { createHash } = await import('node:crypto');
+  let at = Date.UTC(2026, 0, 20, 12);
+  const store = fakeStore({
+    [`sess:${createHash('sha256').update('good').digest('hex')}`]: 'Member',
+    // Out of the window (30 days back), then two days in it.
+    'relay:use:2025-12-21:all': 500,
+    'relay:use:2025-12-25:all': 6,
+    'relay:use:2026-01-10:all': 8,
+  });
+  const handle = createRelay({ makeClient: fakeClient, store, secret: 'k', now: () => at, limits: { monthlyBytes: 20, syncMs: 0 } });
+  const ask = async (bearer) => handle({ method: 'POST', path: 'ticket', bearer });
+  const { ticket } = JSON.parse((await ask('good')).body);
+  const get = (range) => handle({ method: 'GET', path: `${ticket}/${A}/Film/a.mp4`, range });
+  // 14 of 20 before today: 5 more fit, the next 5 do not, however often they are asked for.
+  assert.equal((await get('bytes=0-4')).status, 206);
+  for (let i = 0; i < 4; i++) {
+    const refused = await get('bytes=5-9');
+    assert.equal(refused.status, 429);
+    assert.deepEqual(JSON.parse(refused.body), { error: 'relayAllowance', resetsAt: Date.UTC(2026, 0, 24) });
+  }
+  assert.equal((await get('bytes=0-0')).status, 429, 'a request that would reach the budget is refused too');
+  assert.ok(store.values['relay:use:2026-01-20:all'] <= 10, 'refused bytes do not pile up');
+  // The day the oldest one leaves the window it serves again.
+  store.values['relay:use:2026-01-20:all'] = 6;
+  assert.deepEqual(JSON.parse((await ask('good')).body), { error: 'relayAllowance', resetsAt: Date.UTC(2026, 0, 24) });
+  at = Date.UTC(2026, 0, 23, 23);
+  assert.equal((await ask('good')).status, 429);
+  at = Date.UTC(2026, 0, 24);
+  assert.equal((await ask('good')).status, 200);
 });
 
 test('as a starter the relay gives a member the start of a torrent and no more', async () => {

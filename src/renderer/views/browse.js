@@ -64,12 +64,14 @@ const SCROLL_STEP = 0.8;
  * Why Browse shows only some titles in a browser tab (src/web/watchable.js: `refused` and
  * `resetsAt`), and where the rest plays.
  */
-export function limitedText({ refused = null, resetsAt = null } = {}) {
+export function limitedText({ refused = null, resetsAt = null } = {}, now = Date.now()) {
+  // More than a day off: the relay's 30-day budget is used up, not the day's allowance.
+  const month = refused === 'relayAllowance' && resetsAt && resetsAt - now > 24 * 3600_000 ? new Date(resetsAt).toLocaleDateString([], { day: 'numeric', month: 'long' }) : null;
   const at = resetsAt ? new Date(resetsAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : null;
   const back = at ? ` It starts again at ${at}.` : '';
   const why =
     {
-      relayAllowance: `The Torflix relay has used up today's allowance for all members.${back}`,
+      relayAllowance: month ? `The Torflix relay has used up this month's allowance for all members. It starts again on ${month}.` : `The Torflix relay has used up today's allowance for all members.${back}`,
       memberAllowance: `You have used up your Torflix relay allowance for today.${back}`,
       banned: 'The Torflix relay does not serve this account.',
     }[refused] ?? 'The Torflix relay is not answering right now, and no Torflix bridge is online.';

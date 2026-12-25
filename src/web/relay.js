@@ -252,17 +252,19 @@ export class Relay {
     /**
      * A refusal that stands for a member: `{ address, code, recheckAt, resetsAt }`. Until
      * `recheckAt` no relay is asked for a ticket (it would only say no again); after it, one
-     * is. `resetsAt` is when the day's allowances start again, null for a ban.
+     * is. `resetsAt` is when the allowance starts again (the next day, unless the relay named
+     * a later one: its 30-day budget is used up), null for a ban.
      */
     this.spent = null;
   }
 
   /** Records a refusal the viewer is told about (anything else is not one). */
-  #refuse(code) {
+  #refuse(body) {
+    const code = body?.error;
     if (!REFUSALS.has(code)) return;
     const now = this.now();
     this.refused = code;
-    this.spent = { address: this.social?.account?.address ?? null, code, recheckAt: now + RECHECK_MS, resetsAt: code === 'banned' ? null : nextUtcDay(now) };
+    this.spent = { address: this.social?.account?.address ?? null, code, recheckAt: now + RECHECK_MS, resetsAt: code === 'banned' ? null : Math.max(nextUtcDay(now), Number(body.resetsAt) || 0) };
   }
 
   /** The refusal that stands for this member now, or null. */
@@ -316,7 +318,7 @@ export class Relay {
         const res = await this.fetch(`${address}/ticket`, { method: 'POST', headers: { Authorization: `Bearer ${account.token}` }, signal: AbortSignal.timeout(10_000) });
         if (res.status === 401 && !renew) continue;
         if (!res.ok) {
-          this.#refuse(await res.json().then((b) => b?.error, () => null));
+          this.#refuse(await res.json().catch(() => null));
           return null;
         }
         const { ticket, expires } = await res.json();
@@ -371,7 +373,7 @@ export class Relay {
         const res = await this.fetch(`${address}/${ticket}/${infoHash}.torrent`, { signal: AbortSignal.timeout(DETAILS_TIMEOUT_MS) });
         if (res.ok) return new Uint8Array(await res.arrayBuffer());
         // A ticket given before the allowance ran out is refused here instead.
-        if (res.status === 429 || res.status === 403) this.#refuse(await res.json().then((b) => b?.error, () => null));
+        if (res.status === 429 || res.status === 403) this.#refuse(await res.json().catch(() => null));
         // The relay looked and found nobody with the details: the next relay would not either.
         if (res.status < 500 && res.status !== 429) return null;
       } catch {
@@ -406,6 +408,7 @@ export class Relay {
           } finally {
             // A relay that refused this member (its allowance, a ban): the notice says so.
             entry.relayRefused = entry.metadataKnown ? null : this.refused;
+            entry.relayResetsAt = this.spent?.resetsAt ?? null;
             entry.relayPending = false;
           }
         }, DETAILS_WAIT_MS);

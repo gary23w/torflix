@@ -24,6 +24,8 @@
 //
 //   a daily allowance   bytes per member and for everyone together, counted in the database
 //                       (in steps, not per request: the database has an allowance too)
+//   a 30-day budget     bytes for everyone over the last 30 days, all copies together, so the
+//                       relay stays inside its host's free allowance
 //   a blocklist         torrents (set `relay:blocked`) and members (set `relay:banned`) the
 //                       operator has refused, for instance after a complaint: see
 //                       tools/relay.mjs. A member the community's moderators banned
@@ -69,12 +71,18 @@ const LIMITS = {
   warmBytes: 16 * MIB,
   warmTailBytes: 2 * MIB,
   /**
-   * What one member may fetch in a day (UTC), and all members together: about a film. Sized
-   * for a host's free allowance of some 100 GB a month, which the relay shares with whatever
-   * else the account runs; RELAY_MEMBER_DAILY_GB and RELAY_DAILY_GB raise them.
+   * What one member may fetch in a day (UTC), and all members together: about a film.
+   * RELAY_MEMBER_DAILY_GB and RELAY_DAILY_GB change them.
    */
   memberDailyBytes: 3 * 1024 * MIB,
   dailyBytes: 3 * 1024 * MIB,
+  /**
+   * What all members may fetch in any 30 days, from every copy together. Everything the relay
+   * sends passes through a function, and Vercel's free plan allows 10 GB of that ("Fast Origin
+   * Transfer") for the whole account, then pauses every project on it. This leaves the rest
+   * for the account's other projects; RELAY_MONTHLY_GB changes it.
+   */
+  monthlyBytes: 6 * 1024 * MIB,
   /**
    * Most of one torrent a member gets from this relay in a day; 0 for no such limit. With it
    * (RELAY_STARTER_MB), the relay is a torrent's start and no more: Torflix bridges carry the
@@ -91,13 +99,23 @@ const LIMITS = {
   syncBytes: 128 * MIB,
 };
 
+const DAY_MS = 86_400_000;
+/** Days the budget looks back over, today included. */
+const MONTH_DAYS = 30;
+
 const HASH = /^[0-9a-f]{40}$/;
 
 class RelayError extends Error {
-  constructor(status, code) {
+  constructor(status, code, resetsAt = null) {
     super(code);
     this.status = status;
     this.code = code;
+    /** When what was refused is served again (ms), when that is not simply the next day. */
+    this.resetsAt = resetsAt;
+  }
+
+  get body() {
+    return this.resetsAt === null ? { error: this.code } : { error: this.code, resetsAt: this.resetsAt };
   }
 }
 
@@ -115,18 +133,39 @@ export function createRelay({ origins = [], limits = {}, makeClient = null, stor
   const lim = { ...LIMITS, ...limits };
   const members = Boolean(store && secret);
   const sign = (text) => createHmac('sha256', secret).update(text).digest('hex');
-  const day = () => new Date(now()).toISOString().slice(0, 10);
+  const dayAt = (t) => new Date(t).toISOString().slice(0, 10);
+  const day = () => dayAt(now());
   const useKey = (who) => `relay:use:${day()}:${who}`;
+  /** Asks for everyone's bytes on each of the 29 days before today, the latest first. */
+  const askPast = () => ['MGET', ...Array.from({ length: MONTH_DAYS - 1 }, (_, i) => `relay:use:${dayAt(now() - (i + 1) * DAY_MS)}:all`)];
+  /**
+   * The last hundredth of what everyone may fetch: a piece that does not fit leaves the count
+   * just short of the limit, so with this little left no ticket or torrent is started.
+   */
+  const LAST = 0.01;
+  /** Refuses when `today` and the days before it (`past`) have used up the 30-day budget. */
+  const checkMonth = (past, today) => {
+    let used = past.reduce((sum, n) => sum + Number(n ?? 0), today);
+    if (used < lim.monthlyBytes) return;
+    // Served again once enough of the oldest days are more than 30 days back.
+    let days = 1;
+    for (let i = past.length - 1; i >= 0; i--, days++) {
+      used -= Number(past[i] ?? 0);
+      if (used < lim.monthlyBytes) break;
+    }
+    throw new RelayError(429, 'relayAllowance', (Math.floor(now() / DAY_MS) + days) * DAY_MS);
+  };
 
   /** A ticket for the member whose session `bearer` is. */
   const issue = async (bearer) => {
     if (!bearer) throw new RelayError(401, 'signIn');
     const [address] = await store.many([['GET', `sess:${createHash('sha256').update(bearer).digest('hex')}`]]);
     if (!address) throw new RelayError(401, 'signIn');
-    const [banned, bannedInSocial, used, usedByAll] = await store.many([['SISMEMBER', 'relay:banned', address], ['EXISTS', `ban:${address}`], ['GET', useKey(address)], ['GET', useKey('all')]]);
+    const [banned, bannedInSocial, used, usedByAll, past] = await store.many([['SISMEMBER', 'relay:banned', address], ['EXISTS', `ban:${address}`], ['GET', useKey(address)], ['GET', useKey('all')], askPast()]);
     if (Number(banned) || Number(bannedInSocial)) throw new RelayError(403, 'banned');
+    checkMonth(past, Number(usedByAll ?? 0) + lim.monthlyBytes * LAST);
     if (Number(used ?? 0) >= lim.memberDailyBytes) throw new RelayError(429, 'memberAllowance');
-    if (Number(usedByAll ?? 0) >= lim.dailyBytes) throw new RelayError(429, 'relayAllowance');
+    if (Number(usedByAll ?? 0) + lim.dailyBytes * LAST >= lim.dailyBytes) throw new RelayError(429, 'relayAllowance');
     const expires = now() + lim.ticketMs;
     const body = `${address}.${expires.toString(36)}`;
     return { ticket: `${body}.${sign(body)}`, expires, usedBytes: Number(used ?? 0), dailyBytes: lim.memberDailyBytes };
@@ -150,7 +189,7 @@ export function createRelay({ origins = [], limits = {}, makeClient = null, stor
     let ledger = ledgers.get(address);
     if (!ledger || ledger.day !== day()) {
       if (ledgers.size > 5000) ledgers.clear();
-      ledger = { day: day(), syncedAt: -Infinity, pending: 0, used: 0, usedByAll: 0, banned: false, blocked: new Map(), ofTorrent: new Map() };
+      ledger = { day: day(), syncedAt: -Infinity, pending: 0, pendingAll: 0, used: 0, usedByAll: 0, past: [], banned: false, blocked: new Map(), ofTorrent: new Map() };
       ledgers.set(address, ledger);
     }
     if (lim.starterBytes > 0) {
@@ -159,29 +198,42 @@ export function createRelay({ origins = [], limits = {}, makeClient = null, stor
       ledger.ofTorrent.set(hash, had + bytes);
     }
     ledger.pending += bytes;
+    ledger.pendingAll += bytes;
     if (now() - ledger.syncedAt >= lim.syncMs || ledger.pending >= lim.syncBytes || !ledger.blocked.has(hash)) {
       const week = 7 * 86_400;
-      const sent = ledger.pending;
+      const { pending: sent, pendingAll: sentToAll } = ledger;
       ledger.pending = 0;
-      const [blocked, banned, bannedInSocial, used, usedByAll] = await store.many([
+      ledger.pendingAll = 0;
+      const [blocked, banned, bannedInSocial, used, usedByAll, , , past] = await store.many([
         ['SISMEMBER', 'relay:blocked', hash],
         ['SISMEMBER', 'relay:banned', address],
         ['EXISTS', `ban:${address}`],
         ['INCRBY', useKey(address), sent],
-        ['INCRBY', useKey('all'), sent],
+        ['INCRBY', useKey('all'), sentToAll],
         ['EXPIRE', useKey(address), week],
-        ['EXPIRE', useKey('all'), week],
+        // The day's total for everyone is kept as long as the budget looks back.
+        ['EXPIRE', useKey('all'), (MONTH_DAYS + 1) * 86_400],
+        askPast(),
       ]);
       // Asked afresh for every torrent of theirs at the next step.
       if (now() - ledger.syncedAt >= lim.syncMs) ledger.blocked.clear();
       ledger.blocked.set(hash, Boolean(Number(blocked)));
-      Object.assign(ledger, { syncedAt: now(), banned: Boolean(Number(banned) || Number(bannedInSocial)), used: Number(used), usedByAll: Number(usedByAll) });
+      Object.assign(ledger, { syncedAt: now(), banned: Boolean(Number(banned) || Number(bannedInSocial)), used: Number(used), usedByAll: Number(usedByAll), past });
     }
-    if (ledger.blocked.get(hash)) throw new RelayError(451, 'blocked');
-    if (ledger.banned) throw new RelayError(403, 'banned');
-    if (ledger.used + ledger.pending > lim.memberDailyBytes) throw new RelayError(429, 'memberAllowance');
-    // What others fetched since the last step is not known here: near enough for a daily limit.
-    if (ledger.usedByAll + ledger.pending > lim.dailyBytes) throw new RelayError(429, 'relayAllowance');
+    try {
+      if (ledger.blocked.get(hash)) throw new RelayError(451, 'blocked');
+      if (ledger.banned) throw new RelayError(403, 'banned');
+      // What others fetched since the last step is not known here: near enough for these limits.
+      const all = ledger.usedByAll + ledger.pendingAll;
+      const last = bytes === 0 ? LAST : 0;
+      checkMonth(ledger.past, all + lim.monthlyBytes * last);
+      if (ledger.used + ledger.pending > lim.memberDailyBytes) throw new RelayError(429, 'memberAllowance');
+      if (all + lim.dailyBytes * last > lim.dailyBytes) throw new RelayError(429, 'relayAllowance');
+    } catch (err) {
+      // Not sent, so not in everyone's total: a tab that keeps asking must not use up the budget.
+      ledger.pendingAll -= bytes;
+      throw err;
+    }
   };
   /** Pieces in memory, oldest first: `{ store, index, bytes }`. */
   const held = [];
@@ -405,7 +457,7 @@ export function createRelay({ origins = [], limits = {}, makeClient = null, stor
       try {
         return json(200, await issue(bearer));
       } catch (err) {
-        if (err instanceof RelayError) return json(err.status, { error: err.code });
+        if (err instanceof RelayError) return json(err.status, err.body);
         console.error(`[relay] ticket: ${err?.stack ?? err}`);
         return json(500, { error: 'internal' });
       }
@@ -458,7 +510,7 @@ export function createRelay({ origins = [], limits = {}, makeClient = null, stor
       const body = await read(torrent, file.offset + start, file.offset + end);
       return { status: 206, headers: { ...cors, 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${file.length}` }, body };
     } catch (err) {
-      if (err instanceof RelayError) return json(err.status, { error: err.code });
+      if (err instanceof RelayError) return json(err.status, err.body);
       console.error(`[relay] ${path}: ${err?.stack ?? err}`);
       return json(500, { error: 'internal' });
     } finally {

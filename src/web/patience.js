@@ -33,12 +33,20 @@ export function relayDayEnds(now = new Date()) {
   return next.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
+/** The day the relay serves again when its 30-day budget is used up, or null when that is just the next day. */
+export function relayMonthEnds(resetsAt, now = new Date()) {
+  if (!resetsAt || resetsAt - now.getTime() <= 24 * 3600_000) return null;
+  return new Date(resetsAt).toLocaleDateString([], { day: 'numeric', month: 'long' });
+}
+
 /**
  * What a viewer is told when nothing in reach sends a torrent's details: why the relay did not
  * either, when it said (src/web/relay.js `refused`), rather than that nobody is sharing it.
  */
-export function nobodyMessage({ needsAccount = false, refused = null } = {}, now = new Date()) {
+export function nobodyMessage({ needsAccount = false, refused = null, resetsAt = null } = {}, now = new Date()) {
   if (needsAccount) return NEEDS_ACCOUNT;
+  const month = relayMonthEnds(resetsAt, now);
+  if (refused === 'relayAllowance' && month) return `The Torflix relay has used up this month's allowance for all members (it starts again on ${month}), ${ELSEWHERE}`;
   if (refused === 'relayAllowance') return `The Torflix relay has used up today's allowance for all members (it starts again at ${relayDayEnds(now)}), ${ELSEWHERE}`;
   if (refused === 'memberAllowance') return `You have used up your Torflix relay allowance for today (it starts again at ${relayDayEnds(now)}), ${ELSEWHERE}`;
   if (refused === 'banned') return `The Torflix relay does not serve this account, ${ELSEWHERE}`;
@@ -97,7 +105,7 @@ export function watchReach(engine) {
       };
       if (!givesUp(reach)) return;
       clearInterval(timer);
-      entry.timeoutMessage = nobodyMessage({ needsAccount: entry.relayNeedsAccount, refused: entry.relayRefused });
+      entry.timeoutMessage = nobodyMessage({ needsAccount: entry.relayNeedsAccount, refused: entry.relayRefused, resetsAt: entry.relayResetsAt });
       entry.deadline(0);
     }, TICK_MS);
   });
