@@ -8,6 +8,7 @@
 
 import { Buffer } from 'node:buffer';
 import { fileKind, isImage } from '../shared/files.js';
+import { hasSeasonYear, tvmazeIdOf } from '../shared/meta/tvmaze.js';
 import { EngineError } from './engine.js';
 
 const MAX_LINK = 16 * 1024;
@@ -79,7 +80,10 @@ export function createCommands(ctx, platform) {
     const title = typeof req?.title === 'string' ? req.title.trim().slice(0, 300) : '';
     if (!key || !title) throw fail('invalid', 'Bad title.');
     const year = Number.isInteger(req.year) && req.year >= 1870 && req.year <= 2100 ? req.year : null;
-    return { key, kind: req.kind === 'tv' ? 'tv' : 'movie', title, year };
+    const kind = req.kind === 'tv' ? 'tv' : 'movie';
+    const tvmazeId = kind === 'tv' ? tvmazeIdOf(req) : null;
+    const season = kind === 'tv' && hasSeasonYear({ year, season: req.season }) ? req.season : null;
+    return { key, kind, title, year, ...(tvmazeId ? { tvmazeId } : {}), ...(season ? { season } : {}) };
   };
   /** An episode to pick in a season pack: `{ season, episode }`, or null. */
   const optionalPick = (pick) => (pick && isInt(pick.season) && isInt(pick.episode) && pick.season < 200 && pick.episode < 5000 ? { season: pick.season, episode: pick.episode } : null);
@@ -157,17 +161,20 @@ export function createCommands(ctx, platform) {
     if (!isInt(id)) throw fail('invalid', 'Bad stream id.');
     return streams.stats(id);
   });
-  handle('reportPlayback', (id, report) => {
+  handle('reportPlayback', async (id, report) => {
     if (!isInt(id) || !report || typeof report !== 'object') return false;
-    streams.report(id, {
+    const saved = await streams.report(id, {
       positionSecs: Number(report.positionSecs),
       durationSecs: Number(report.durationSecs),
       ended: report.ended === true,
+      playing: report.playing,
+      sampledAtMs: report.sampledAtMs,
+      playbackRate: report.playbackRate,
       seek: report.seek === true,
       firstFrameMs: typeof report.firstFrameMs === 'number' ? report.firstFrameMs : undefined,
       lastSeekMs: typeof report.lastSeekMs === 'number' ? report.lastSeekMs : undefined,
     });
-    return true;
+    return saved !== false;
   });
   handle('streamSubtitles', (id) => {
     if (!isInt(id)) throw fail('invalid', 'Bad stream id.');
@@ -266,17 +273,21 @@ export function createCommands(ctx, platform) {
 
   // ----- library and queue -----
   handle('libraryItems', () => library.list());
-  handle('libraryRemove', (infoHash, fileIndex) => {
+  handle('libraryRemove', async (infoHash, fileIndex) => {
     if (!isHash(infoHash) || !isInt(fileIndex)) throw fail('invalid', 'Bad request.');
-    library.remove(infoHash.toLowerCase(), fileIndex);
+    await library.remove(infoHash.toLowerCase(), fileIndex);
     return true;
   });
-  handle('libraryClear', () => {
-    library.clear();
+  handle('libraryClear', async () => {
+    await library.clear();
     return true;
   });
   handle('loadQueue', () => library.loadQueue());
-  handle('saveQueue', (q) => library.saveQueue(q));
+  handle('saveQueue', async (q) => {
+    const queue = await library.saveQueue(q);
+    if (queue === false) throw fail('queueSave', 'Could not save the queue.');
+    return queue;
+  });
   handle('queueDownloads', () => downloads.current());
   handle('queueReadiness', (ids) => downloads.readiness(Array.isArray(ids) ? ids.filter((i) => typeof i === 'string') : []));
 
@@ -286,11 +297,15 @@ export function createCommands(ctx, platform) {
     if (!patch || typeof patch !== 'object') throw fail('invalid', 'Bad settings.');
     return settings.update(patch);
   });
-  handle('chooseDownloadDir', () => platform.chooseFolder({ title: 'Choose the download folder', create: true }));
+  handle('chooseDownloadDir', async () => {
+    const folder = await platform.chooseFolder({ title: 'Choose the download folder', create: true });
+    if (folder) await ctx.verifyDownloadFolder(folder);
+    return folder;
+  });
   handle('cacheUsage', () => cache.usage());
   handle('shareStatus', () => ctx.share.status());
   handle('clearCache', () => cache.clear());
-  handle('openDownloadDir', () => platform.openPath(downloadDir));
+  handle('openDownloadDir', (which) => platform.openPath(which === 'cache' ? cache.downloadDir : downloadDir));
   handle('openLink', async (url) => {
     if (typeof url !== 'string' || !/^https?:\/\/[^\s]+$/i.test(url) || url.length > 4096) throw fail('invalid', 'Only http(s) links can be opened.');
     await platform.openExternal(url);
