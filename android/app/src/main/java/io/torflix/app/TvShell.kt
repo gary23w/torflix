@@ -375,6 +375,27 @@ class TvShell(private val host: MainActivity) : View(host) {
     }
 
     /** The picture at `url` filling `r` (in logical pixels); false until it has loaded. */
+    /** Size the banner in display pixels. Keep the poster available while it loads. */
+    fun backdrop(c: Canvas, info: JSONObject?, r: RectF): Boolean {
+        val id = info.str("imdbId") ?: info.obj("ids").str("imdb")
+        val width = (r.width() * scale).roundToInt()
+        val limited = Runtime.getRuntime().maxMemory() <= (192L shl 20)
+        val original = info.str("backdrop").takeUnless { limited && (info.int("backdropWidth") ?: 0) > 1920 }
+        if (settings.obj("browse").yes("fetchInfo") && id != null && imdb.matches(id) &&
+            (original == null || (info.int("backdropWidth") ?: 0) < width)) {
+            val size = when {
+                width <= 480 -> "small"
+                width <= 1280 -> "medium"
+                limited || width <= 1920 -> "large"
+                else -> "original"
+            }
+            if (picture(c, "https://images.metahub.space/background/$size/$id/img", r)) return true
+        }
+        return picture(c, original ?: info.str("backdropHD"), r) || picture(c, info.str("image") ?: info.str("poster"), r)
+    }
+
+    private val imdb = Regex("tt[0-9]{7,12}")
+
     fun picture(c: Canvas, url: String?, r: RectF): Boolean {
         val bitmap: Bitmap = pictures?.get(url, (r.width() * scale).roundToInt(), (r.height() * scale).roundToInt()) ?: return false
         c.drawBitmap(bitmap, null, r, picturePaint)
@@ -461,6 +482,30 @@ class TvShell(private val host: MainActivity) : View(host) {
         if (name == null && event.unicodeChar.toChar() in "-") name = "pageup"
         if (name == null && event.unicodeChar.toChar() in "+=") name = "pagedown"
         return action(name)
+    }
+
+    fun phoneCommand(request: JSONObject) {
+        val id = request.str("id") ?: return
+        val command = request.str("command")
+        touch = false
+        val handled = when (command) {
+            "select" -> action("a")
+            "back" -> action("b")
+            "up", "down", "left", "right" -> action(command)
+            "browse" -> {
+                while (stack.size > 1) pop()
+                stack.isNotEmpty()
+            }
+            "playItem" -> {
+                val item = request.obj("item") ?: return
+                if (stack.lastOrNull() is PlayerScreen) pop()
+                item.put("offlineOnly", request.yes("offline")).put("remoteId", id)
+                push(PlayerScreen(this, item, item.str("title") ?: "Video", ""))
+                true
+            }
+            else -> false
+        }
+        Rpc.post("phoneRemoteAck", org.json.JSONArray().put(id).put(handled))
     }
 
     private fun action(name: String?): Boolean {

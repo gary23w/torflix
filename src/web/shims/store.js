@@ -5,6 +5,7 @@
 // of the file they are on the desktop. localStorage reads synchronously, as start-up expects.
 
 const PREFIX = 'torflix:';
+const SAVED = Promise.resolve();
 
 export class JsonStore {
   /**
@@ -36,18 +37,21 @@ export class JsonStore {
     }
   }
 
-  save(value) {
+  saveSync(value) {
+    localStorage.setItem(this.key, JSON.stringify(value));
+  }
+
+  async save(value) {
     try {
-      localStorage.setItem(this.key, JSON.stringify(value));
+      this.saveSync(value);
+      return true;
     } catch (err) {
-      // Over the browser's quota (about 5 MB an origin): the lookup caches are the large ones,
-      // and they are only caches.
       console.error(`[store] could not save ${this.file}: ${err.message}`);
+      return false;
     }
-    return Promise.resolve();
   }
 
   flush() {
-    return Promise.resolve();
+    return SAVED;
   }
 }

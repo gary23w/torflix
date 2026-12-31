@@ -35,7 +35,7 @@ import { Reach, onlyPlayable } from './reach.js';
 import { Relay, relayAddresses } from './relay.js';
 import { WEB_TRACKERS } from '../shared/web-trackers.js';
 import { Bridges } from './bridges.js';
-import { Watchable } from './watchable.js';
+import { Watchable, watchCatalogue } from './watchable.js';
 
 /** Where the documents are named after; nothing is on a disk. */
 const DATA_DIR = '/torflix';
@@ -161,6 +161,7 @@ export async function createCore({ send, version = '0', base }) {
   onlyPlayable(social, reach, { everything: () => watchable.everything() });
   const rows = browse.rows.bind(browse);
   browse.rows = async (opts) => watchable.rows(await rows(opts));
+  watchCatalogue(browse, watchable, send);
   // A title page's copies too, so its Play picks one that starts here.
   for (const name of ['page', 'findCopies']) {
     const fn = titles[name].bind(titles);

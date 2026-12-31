@@ -15,13 +15,24 @@ export function indexFetch(serviceOf) {
     const u = new URL(url);
     let source;
     let req;
-    if (u.host === 'api.knaben.org') {
+    const chart = /^\/precompiled\/data_top100_(\d{3})\.json$/.exec(u.pathname);
+    if (u.host === 'api.knaben.org' && ['/v2/browse', '/v2/search'].includes(u.pathname)) {
+      source = 'knaben-chart';
+      req = { categories: u.searchParams.get('c'), year: u.searchParams.get('q') ?? '', offset: Number(u.searchParams.get('f')) };
+    } else if (u.host === 'apibay.org' && chart) {
+      source = 'tpb-chart';
+      req = { category: chart[1] };
+    } else if (u.host === 'api.knaben.org' && u.pathname === '/v1') {
       source = 'knaben';
       req = JSON.parse(init.body);
-    } else if (u.host === 'apibay.org') {
+    } else if (u.host === 'apibay.org' && u.pathname === '/q.php') {
       source = 'tpb';
       req = { q: u.searchParams.get('q') ?? '', cat: u.searchParams.get('cat') ?? '' };
     } else throw new Error(`${u.host} is not an index the service passes on`);
-    return fetch(`${service}/v1/index/${source}/${encodeRequest(req)}`, { headers: { Accept: 'application/json' }, signal: init.signal });
+    const response = await fetch(`${service}/v1/index/${source}/${encodeRequest(req)}`, { headers: { Accept: 'application/json' }, signal: init.signal });
+    if (source.endsWith('-chart') && [400, 404, 501].includes(response.status)) {
+      throw new Error('The metadata service does not support this Browse chart.');
+    }
+    return response;
   };
 }

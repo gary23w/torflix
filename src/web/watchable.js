@@ -109,3 +109,16 @@ export class Watchable {
     return limitRows(view, playable, s);
   }
 }
+
+/** Apply the same playable-copy check to catalogue pages and incremental matches. */
+export function watchCatalogue(browse, watchable, send) {
+  const filter = async (payload) => {
+    const view = await watchable.rows({ rows: [{ items: payload.items }] });
+    return { ...payload, items: view.rows.flatMap((row) => row.items) };
+  };
+  const catalogue = browse.catalogue.bind(browse);
+  browse.catalogue = async (...args) => filter(await catalogue(...args));
+  browse.on('catalogue-progress', (payload) => {
+    filter(payload).then((view) => send('catalogue-progress', view)).catch(() => {});
+  });
+}

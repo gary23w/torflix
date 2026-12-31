@@ -203,8 +203,8 @@ export class StreamServer {
     if (req.method === 'HEAD' || length === 0) return res.end();
 
     const pending = internal ? stream.internal : stream.pending;
+    const requestNumber = internal ? null : ++stream.requests;
     if (!internal) {
-      stream.requests += 1;
       stream.lastRequestAt = Date.now();
       stream.positionBytes = start;
     }
@@ -243,6 +243,7 @@ export class StreamServer {
           if (this.debug) console.log(`${tag} first byte after ${Date.now() - t0} ms`);
         }
         sent += value.length;
+        if (requestNumber === stream.requests) stream.positionBytes = start + sent;
         if (!res.write(value)) await once(res, 'drain', { signal });
       }
       if (!signal.aborted) res.end();

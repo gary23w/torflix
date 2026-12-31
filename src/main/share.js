@@ -220,7 +220,7 @@ const isLoopback = (remote) => /^127\./.test(plainAddress(remote)) || remote ===
  * The networks to share on. Android 11 and later refuse the interface list to apps, so then
  * the address the system would send to the SSDP group from stands in, as a /16.
  */
-async function currentNetworks() {
+export async function currentNetworks() {
   try {
     const list = lanNetworks(os.networkInterfaces());
     if (list.length > 0) return list;
@@ -511,7 +511,8 @@ export class ShareServer extends EventEmitter {
       });
       const attempt = (port) => {
         server.once('error', (err) => {
-          if (port !== 0 && err.code === 'EADDRINUSE') return attempt(0);
+          // Windows reports a reserved port as access denied even on a free interface.
+          if (port !== 0 && (err.code === 'EADDRINUSE' || (process.platform === 'win32' && err.code === 'EACCES'))) return attempt(0);
           reject(err);
         });
         server.listen(port, '0.0.0.0', () => {

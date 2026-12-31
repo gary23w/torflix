@@ -15,7 +15,7 @@
 import { str, titleSlug } from './util.js';
 import { filmSearchUrl, seriesSearchUrl, pagesUrl, pagesOf, pickFilmPage, pickSeriesPage, fromPage } from './wikipedia.js';
 import { entitiesUrl, filmFacts, idsToName, labelsFrom, genreName, ratingOf, isItemId, enwikiTitle } from './wikidata.js';
-import { showSearchUrl, showUrl, episodesUrl, splitCountry, pickShow, showInfo, episodesInfo } from './tvmaze.js';
+import { showSearchUrl, showUrl, episodesUrl, splitCountry, pickShow, showInfo, editionMeta, episodesInfo } from './tvmaze.js';
 
 /** The shape of title information; bumped when it changes, so old cached answers are dropped. */
 export const META_VERSION = 1;
@@ -113,15 +113,21 @@ export async function filmById(get, qid) {
   return page ? filmFromPage(get, page) : null;
 }
 
+/** A series by its stable TVmaze ID, including seasons and credits. */
+export async function showById(get, id) {
+  if (!Number.isSafeInteger(id) || id <= 0) return null;
+  const info = showInfo(await get(showUrl(id)));
+  return info?.sourceId === id ? { ...blank('tv'), ...info } : null;
+}
+
 /** A series by its title (and the year it is from, when a release says), or null. */
-export async function resolveShow(get, { title, year = null }) {
-  const want = { title: String(title ?? '').trim(), year: Number.isInteger(year) ? year : null };
+export async function resolveShow(get, { title, year = null, season = null }) {
+  const want = { kind: 'tv', title: String(title ?? '').trim(), year: Number.isInteger(year) ? year : null, season };
   if (want.title.length < 1) return null;
   const show = pickShow(await get(showSearchUrl(splitCountry(want.title).title)), want);
   if (show) {
-    const raw = await get(showUrl(show.id));
-    const info = raw ? showInfo(raw) : null;
-    if (info) return { ...blank('tv'), ...info };
+    const info = await showById(get, show.id);
+    if (editionMeta(want, info)) return info;
   }
   const page = pickSeriesPage(pagesOf(await get(seriesSearchUrl(want.title))), want);
   const base = page ? fromPage(page, 'tv') : null;
@@ -129,7 +135,7 @@ export async function resolveShow(get, { title, year = null }) {
   const info = { ...blank('tv'), ...base, credits: [wikipediaCredit(base.link)] };
   delete info.wikidata;
   info.ids.wikidata = base.wikidata;
-  return info;
+  return editionMeta({ kind: 'tv', year: want.year }, info);
 }
 
 /** A series' episodes, by its TVmaze id. */
@@ -139,9 +145,9 @@ export async function showEpisodes(get, tvmazeId) {
 }
 
 /** A title of any kind: series first when a release does not say (no year, no episode). */
-export async function resolveTitle(get, { kind, title, year = null }) {
+export async function resolveTitle(get, { kind, title, year = null, season = null }) {
   if (kind === 'movie') return resolveFilm(get, { title, year });
-  if (kind === 'tv') return resolveShow(get, { title, year });
+  if (kind === 'tv') return resolveShow(get, { title, year, season });
   return (await resolveShow(get, { title, year })) ?? resolveFilm(get, { title, year });
 }
 

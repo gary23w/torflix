@@ -6,7 +6,7 @@
 // through the IPC commands in ipc.js.
 
 import './threadpool.js';
-import { app, BrowserWindow, Menu, session, shell, nativeImage, protocol } from 'electron';
+import { app, BrowserWindow, dialog, Menu, session, shell, nativeImage, protocol } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -19,8 +19,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(here, '..', '..');
 const SMOKE = process.argv.includes('--smoke');
 const DEV = process.argv.includes('--dev') || Boolean(process.env.TORRENTPLAYER_DEV);
-/** Hosts the window may load poster images from (TVmaze and Wikimedia; no key, no account). */
-const IMAGE_HOSTS = /(^|\.)(tvmaze\.com|wikimedia\.org)$/i;
+/** Hosts the window may load artwork from (TVmaze, Wikimedia and MetaHub). */
+const IMAGE_HOSTS = /(^|\.)(tvmaze\.com|wikimedia\.org)$|^images\.metahub\.space$/i;
 
 app.setName('Torflix');
 app.setAppUserModelId('io.torflix.app');
@@ -72,6 +72,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   main().catch((err) => {
     console.error('[main] start-up failed:', err?.stack ?? err);
+    if (!SMOKE && err?.kind === 'offlineCatalogue') dialog.showErrorBox('Torflix storage', err.message);
     app.exit(1);
   });
 }
@@ -91,11 +92,13 @@ async function main() {
     send,
     version: app.getVersion(),
     platform: 'desktop',
+    recoverFolder: recoverDownloadFolder,
     share: { iconPath: path.join(ROOT, 'assets', 'icon.png') },
     // Electron sets this when Torflix runs from its Microsoft Store package (MSIX): the same
     // files as the release zip, so the edition is chosen here rather than at build time.
     storeEdition: process.windowsStore === true,
   });
+  if (!ctx) return app.quit();
   win = createWindow();
   ctx.win = win;
 
@@ -211,6 +214,20 @@ async function main() {
     });
     await shutdown();
     app.exit(ok ? 0 : 1);
+  }
+}
+
+async function recoverDownloadFolder(folder, reason) {
+  for (;;) {
+    const { response } = await dialog.showMessageBox({
+      type: 'warning', title: 'Torflix storage', message: 'The download folder is unavailable.',
+      detail: `${folder}\n${reason}\n\nReconnect the drive and retry, or choose another folder. Existing offline downloads stay on their original drive. Choosing a different folder pauses the playback queue.`,
+      buttons: ['Retry', 'Choose folder…', 'Quit'], defaultId: 0, cancelId: 2, noLink: true,
+    });
+    if (response === 0) return folder;
+    if (response !== 1) return null;
+    const pick = await dialog.showOpenDialog({ title: 'Choose a download folder', properties: ['openDirectory', 'createDirectory'] });
+    if (!pick.canceled && pick.filePaths[0]) return { folder: pick.filePaths[0], replaceMissing: true };
   }
 }
 

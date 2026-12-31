@@ -96,7 +96,7 @@ function container(words) {
 }
 
 function audio(words, lower, releaseLike) {
-  const stem = (name) => words.list.some((w) => w.startsWith(name) && isDigits(w.slice(name.length)));
+  const stem = (name) => words.list.some((w) => w === name ? releaseLike : w.startsWith(name) && isDigits(w.slice(name.length)));
   let ddPlus = false;
   let at = lower.indexOf('dd+');
   while (at >= 0) {

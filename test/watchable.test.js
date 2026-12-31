@@ -3,7 +3,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Watchable, limitRows, hashesOf, BRIDGES_FOR_ALL } from '../src/web/watchable.js';
+import { EventEmitter } from 'node:events';
+import { Watchable, limitRows, hashesOf, BRIDGES_FOR_ALL, watchCatalogue } from '../src/web/watchable.js';
 import { appLink, linkFromAppUrl, APP_URL } from '../src/shared/app-link.js';
 import { limitedText } from '../src/renderer/views/browse.js';
 import { BRIDGE_SWARM } from '../src/shared/social/pass.js';
@@ -77,6 +78,32 @@ test('a visitor sees Browse whole (joining is what lets them play it), and the r
   assert.equal(await visitor.w.rows(v), v);
   assert.equal(await visitor.w.everything(), false, 'the community lists stay limited for a visitor, as before');
   assert.equal((await watchable({}).w.status()).refused, 'unavailable');
+});
+
+test('catalogue pages and incremental results use the browser playable-copy check', async () => {
+  const source = new EventEmitter();
+  const items = [title('a', torrent(1), torrent(2)), title('b', torrent(3))];
+  source.catalogue = async () => ({ items, cursor: { movie: 2 }, hasMore: true });
+  const { w } = watchable({ playable: [hash(2)] });
+  const progress = Promise.withResolvers();
+  watchCatalogue(source, w, (event, payload) => progress.resolve({ event, payload }));
+  const result = await source.catalogue({ page: 1 });
+  assert.deepEqual(result.items.map((t) => t.key), ['a']);
+  assert.equal(result.items[0].best.infoHash, hash(2));
+  assert.deepEqual(result.cursor, { movie: 2 });
+  assert.equal(result.hasMore, true);
+  source.emit('catalogue-progress', { id: 'request', page: 1, items });
+  const update = await progress.promise;
+  assert.equal(update.event, 'catalogue-progress');
+  assert.equal(update.payload.id, 'request');
+  assert.deepEqual(update.payload.items.map((t) => t.key), ['a']);
+
+  for (const standing of [{ member: false }, { relayOk: true }]) {
+    const unrestricted = new EventEmitter();
+    unrestricted.catalogue = async () => ({ items });
+    watchCatalogue(unrestricted, watchable(standing).w, () => {});
+    assert.deepEqual((await unrestricted.catalogue({})).items, items);
+  }
 });
 
 test('what Browse says when it is limited names the reason and where the rest plays', () => {

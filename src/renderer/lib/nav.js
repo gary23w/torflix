@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Browser-style history over small view descriptors: `{ view: 'search', searchId }`,
-// `{ view: 'files', torrentId }`, `{ view: 'title', key }`, `{ view: 'player' }`, ... Each
+// `{ view: 'files', torrentId, chooseDownload? }`, `{ view: 'title', key }`, `{ view: 'player' }`, ... Each
 // search and each title is its own entry, so Back moves between them.
 
 import { Emitter } from './state.js';
 
-export const VIEWS = ['browse', 'title', 'search', 'open', 'library', 'files', 'player', 'settings'];
+export const VIEWS = ['browse', 'title', 'search', 'community', 'open', 'library', 'downloads', 'files', 'player', 'settings'];
 const MAX_ENTRIES = 100;
 
 export class Nav extends Emitter {
@@ -75,5 +75,10 @@ export class Nav extends Emitter {
 }
 
 export function same(a, b) {
-  return a.view === b.view && (a.searchId ?? null) === (b.searchId ?? null) && (a.torrentId ?? null) === (b.torrentId ?? null) && (a.key ?? null) === (b.key ?? null);
+  return a.view === b.view && (a.searchId ?? null) === (b.searchId ?? null) && (a.torrentId ?? null) === (b.torrentId ?? null)
+    && (a.key ?? null) === (b.key ?? null) && (a.tvmazeId ?? null) === (b.tvmazeId ?? null) && Boolean(a.chooseDownload) === Boolean(b.chooseDownload)
+    && (a.resumeFile ?? null) === (b.resumeFile ?? null) && (a.file ?? null) === (b.file ?? null)
+    && (a.resumeEpisode?.season ?? null) === (b.resumeEpisode?.season ?? null)
+    && (a.resumeEpisode?.episode ?? null) === (b.resumeEpisode?.episode ?? null)
+    && Boolean(a.choosePlay) === Boolean(b.choosePlay);
 }

@@ -257,7 +257,16 @@ test('the same identity across restarts', async (t) => {
   assert.equal(await describe(make()), await describe(make()));
 });
 
-test('disabling sharing cancels pending playback and closes a late stream', async (t) => {
+test('disabling sharing cancels pending playback and closes a late stream', { timeout: 10_000 }, async (t) => {
+  const listen = http.Server.prototype.listen;
+  const ports = [];
+  t.mock.method(http.Server.prototype, 'listen', function (port, ...args) {
+    ports.push(port);
+    if (port === 0) return listen.call(this, port, ...args);
+    const code = process.platform === 'win32' ? 'EACCES' : 'EADDRINUSE';
+    queueMicrotask(() => this.emit('error', Object.assign(new Error(code), { code })));
+    return this;
+  });
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-share-'));
   const s = services(1);
   const enable = { shareOnLan: true };
@@ -274,6 +283,8 @@ test('disabling sharing cancels pending playback and closes a late stream', asyn
   t.after(async () => { await share.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
   await share.apply();
   const port = (await share.status()).port;
+  assert.deepEqual(ports, [8327, 0]);
+  assert.ok(port > 0);
   const client = fetch(`http://127.0.0.1:${port}/media/${encodeURIComponent('continue/l:' + HASH + ':0')}`).catch(() => null);
   const signal = await requested.promise;
   enable.shareOnLan = false;
