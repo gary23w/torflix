@@ -29,6 +29,17 @@ function cacheRecord(dataDir, canonical) {
   return path.join(dataDir, 'cache-roots', key);
 }
 
+// Android can deny hard links even in the app's private directory. Copy the
+// completed record exclusively there, keeping any concurrent registration.
+async function publishCacheRecord(source, destination) {
+  try {
+    await fsp.link(source, destination);
+  } catch (error) {
+    if (!['EACCES', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes(error.code)) throw error;
+    await fsp.copyFile(source, destination, fs.constants.COPYFILE_EXCL);
+  }
+}
+
 // Path-only offline entries predate volume binding. Never give those jobs to
 // a replacement mounted at the same path, even after another restart.
 export function originalCache(dataDir, cacheDir) {
@@ -90,12 +101,12 @@ export async function managedCacheDir(dataDir, root, { inspect = false, replaceM
     await fsp.writeFile(temporary, id, { flag: 'wx' });
     if (previous === null) {
       // Publish a complete record without replacing a concurrent registration.
-      await fsp.link(temporary, record);
+      await publishCacheRecord(temporary, record);
       await fsp.unlink(temporary).catch(() => {});
     } else {
       // An explicitly chosen replacement gets a separate cache identity. Keep
       // the previous record if the replacement cannot be saved.
-      await fsp.link(record, record + '.original').catch((error) => {
+      await publishCacheRecord(record, record + '.original').catch((error) => {
         if (error.code !== 'EEXIST') throw error;
       });
       await fsp.rename(temporary, record);

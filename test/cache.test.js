@@ -7,7 +7,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import parseTorrent, { toTorrentFile } from 'parse-torrent';
-import { Cache, diskBytes, managedCacheDir, TORRENT_STORAGE, torrentStoragePath, verifyDownloadFolder } from '../src/main/cache.js';
+import { Cache, diskBytes, managedCacheDir, originalCache, TORRENT_STORAGE, torrentStoragePath, verifyDownloadFolder } from '../src/main/cache.js';
 import { ResumeStore } from '../src/main/resume.js';
 import { Library } from '../src/main/library.js';
 import { Engine } from '../src/main/engine.js';
@@ -287,6 +287,30 @@ test('an expiry scan rechecks a pack when a fresh sibling arrives during the sca
   cache.offline.items.push({ infoHash, expired: false });
   await scan;
   assert.equal(fs.readFileSync(file, 'utf8'), 'keep the fresh episode');
+});
+
+test('Android can register a cache and preserve the original volume when hard links are denied', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'torflix-android-cache-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const profile = path.join(root, 'profile');
+  const drive = path.join(root, 'drive');
+  fs.mkdirSync(drive);
+  t.mock.method(fs.promises, 'link', async () => {
+    throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+  });
+  const [first, second] = await Promise.all([managedCacheDir(profile, drive), managedCacheDir(profile, drive)]);
+  assert.equal(first, second);
+  assert.equal(await managedCacheDir(profile, drive), first);
+  assert.equal(fs.readdirSync(drive).length, 2);
+  for (const name of ['drive-one', 'drive-two']) {
+    fs.renameSync(drive, path.join(root, name));
+    fs.mkdirSync(drive);
+    await assert.rejects(managedCacheDir(profile, drive), /registered Torflix cache is missing/);
+    const current = await managedCacheDir(profile, drive, { replaceMissing: true });
+    assert.notEqual(current, first);
+    assert.equal(originalCache(profile, current), first);
+    assert.equal(await managedCacheDir(profile, drive), current);
+  }
 });
 
 test('an interrupted cache registration can be retried without overwriting a concurrent winner', async (t) => {
