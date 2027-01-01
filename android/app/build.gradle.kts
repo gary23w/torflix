@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //
-// Torflix for Android TV. What it ships besides its own code is made by two tools:
+// Torflix for Android phones and TV. What it ships besides its own code is made by two tools:
 //   tools/android/build.mjs       (npm run android:build)  the backend → src/main/assets/torflix/
 //   tools/android/build-node.sh   (in WSL)                  Node.js → src/main/jniLibs/<abi>/libnode.so
 //   tools/android/build-ffmpeg.sh (in WSL)                  FFmpeg's audio decoders → src/main/jniLibs/<abi>/libffmpegJNI.so,
@@ -12,7 +12,6 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 val pkg = JsonSlurper().parse(rootDir.resolve("../package.json")) as Map<*, *>
@@ -28,14 +27,16 @@ val updateFeed = providers.gradleProperty("torflix.updateFeed").orNull
 
 android {
     namespace = "io.torflix.app"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "io.torflix.app"
         minSdk = 24
-        targetSdk = 34
+        testInstrumentationRunner = "io.torflix.app.PlaybackStress"
+        targetSdk = 37
         versionCode = major * 10_000 + minor * 100 + patch
         versionName = torflixVersion
+        buildConfigField("boolean", "SELF_UPDATE", "false")
         buildConfigField("String", "UPDATE_FEED", "\"$updateFeed\"")
     }
 
@@ -52,7 +53,7 @@ android {
     sourceSets {
         // Without the extension the player still builds and plays, but a video whose sound the TV
         // cannot decode (Dolby on many boxes) plays silent.
-        getByName("main").java.srcDir("src/main/ffmpeg/java")
+        getByName("main").java.directories.add("src/main/ffmpeg/java")
     }
 
     packaging {
@@ -62,7 +63,20 @@ android {
         }
     }
 
+    // Only standalone APKs manage their own upgrades. Store-managed builds
+    // have neither the installer permission nor a debug signing key.
     buildTypes {
+        // A lab install must never replace the normal app or share its data.
+        if (providers.gradleProperty("torflix.deviceTest").orNull == "true") {
+            getByName("debug").applicationIdSuffix = ".devicetest"
+        }
+        create("managed") {
+            matchingFallbacks += "release"
+        }
+        for (name in listOf("debug", "release")) {
+            getByName(name).buildConfigField("boolean", "SELF_UPDATE", "true")
+            sourceSets.getByName(name).manifest.srcFile("src/selfUpdate/AndroidManifest.xml")
+        }
         release {
             isMinifyEnabled = false
             // A test build: signed with the debug key, like the debug build. Updates install only
@@ -82,6 +96,16 @@ android {
     }
 }
 
+// Keep the managed build covered even when the plugin defaults to debug tests only.
+androidComponents.beforeVariants { variant ->
+    variant.hostTests[com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE]?.enable = true
+}
+
+// APKs generated from bundles must also extract the Node executable.
+androidComponents.onVariants { variant ->
+    variant.packaging.jniLibs.useLegacyPackagingFromBundle.set(true)
+}
+
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
@@ -90,9 +114,9 @@ kotlin {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
-    implementation("androidx.media3:media3-exoplayer:1.11.1")
-    implementation("androidx.media3:media3-ui:1.11.1")
-    // The annotations Media3's FFmpeg extension classes are written with; needed to compile them only.
-    compileOnly("androidx.annotation:annotation:1.6.0")
-    compileOnly("org.checkerframework:checker-qual:3.43.0")
+    implementation("androidx.media3:media3-exoplayer:1.11.2")
+    implementation("androidx.media3:media3-ui:1.11.2")
+    // Keep the app and Media3 on the same annotation version at compile time and runtime.
+    implementation("androidx.annotation:annotation:1.11.0")
+    compileOnly("org.checkerframework:checker-qual:4.5.0")
 }

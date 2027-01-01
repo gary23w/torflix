@@ -205,6 +205,7 @@ object Updater {
     fun canInstall(context: Context) = Build.VERSION.SDK_INT < 26 || context.packageManager.canRequestPackageInstalls()
 
     private fun openPermission(activity: Activity, release: Release) {
+        if (Build.VERSION.SDK_INT < 26) return download(activity, release)
         try {
             activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")))
         } catch (e: ActivityNotFoundException) {

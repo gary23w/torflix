@@ -130,7 +130,8 @@ for ARCH in "${ARCHES[@]}"; do
   CPUFEATURES="$WORK/cpu-features-$ARCH.o"
   "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/$TRIPLE$API_LEVEL-clang" -c -O2 -fPIC \
     -I"$NDK/sources/android/cpufeatures" "$NDK/sources/android/cpufeatures/cpu-features.c" -o "$CPUFEATURES"
-  export LDFLAGS="$CPUFEATURES -static-libstdc++"
+  # Keep the executable loadable on Android devices with 16 KiB memory pages.
+  export LDFLAGS="$CPUFEATURES -static-libstdc++ -Wl,-z,max-page-size=16384"
   # Only the executable: Node's own C++ tests (cctest) use aligned_alloc, which Android has
   # only from API 28.
   (cd "$SRC" && ./android-configure "$NDK" "$API_LEVEL" "$ARCH" && make -j"$JOBS" -C out BUILDTYPE=Release node)

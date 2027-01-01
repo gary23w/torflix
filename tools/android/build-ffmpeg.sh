@@ -26,7 +26,7 @@ FFMPEG_VERSION=6.0.1
 # Checked against the release signature (FFmpeg release signing key FCF986EA15E6E293A5644F10B4322F04D67658D8).
 FFMPEG_SHA256=9b16b8731d78e596b4be0d720428ca42df642bb2d78342881ff7f5bc29fc9623
 # The Media3 the app is built with (android/app/build.gradle.kts); its extension wants FFmpeg 6.0.
-MEDIA3_VERSION=1.11.1
+MEDIA3_VERSION=1.11.2
 NDK_VERSION=r27d
 NDK_SHA1=22105e410cf29afcf163760cc95522b9fb981121
 API_LEVEL=24

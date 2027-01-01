@@ -34,6 +34,7 @@ import java.lang.ref.WeakReference
 class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
     companion object {
         private const val TAG = "TorflixApp"
+        private const val REQUEST_LAN = 3002
         private const val START_TIMEOUT_MS = 45_000L
 
         private var current: WeakReference<MainActivity>? = null
@@ -105,19 +106,25 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
         }
         update = UpdateScreen(this)
         setContentView(FrameLayout(this).apply {
+            if (!shell.isTv) fitPhoneInsets(this)
             addView(shell, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(startupPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(update, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         })
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
+            ) { navigateBack() }
+        }
         startEngine()
         // A start of the app, not the window coming back (after a configuration change).
-        if (savedInstanceState == null) Updater.check(this)
-        if (intent?.action == Updater.ACTION_STATUS) Updater.onStatus(this, intent)
+        if (BuildConfig.SELF_UPDATE && savedInstanceState == null) Updater.check(this)
+        if (BuildConfig.SELF_UPDATE && intent?.action == Updater.ACTION_STATUS) Updater.onStatus(this, intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.action == Updater.ACTION_STATUS) Updater.onStatus(this, intent)
+        if (BuildConfig.SELF_UPDATE && intent.action == Updater.ACTION_STATUS) Updater.onStatus(this, intent)
     }
 
     override fun onUpdateState(state: Updater.State) {
@@ -160,6 +167,29 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
         updatePrompt?.getButton(AlertDialog.BUTTON_NEGATIVE)?.requestFocus()
     }
 
+    private var afterLanGrant: (() -> Unit)? = null
+
+    fun hasLanAccess() = android.os.Build.VERSION.SDK_INT < 37 ||
+        checkSelfPermission(android.Manifest.permission.ACCESS_LOCAL_NETWORK) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    fun withLanAccess(action: () -> Unit) {
+        if (android.os.Build.VERSION.SDK_INT < 37 || hasLanAccess()) return action()
+        if (afterLanGrant != null) return
+        afterLanGrant = action
+        requestPermissions(arrayOf(android.Manifest.permission.ACCESS_LOCAL_NETWORK), REQUEST_LAN)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQUEST_LAN) return
+        val next = afterLanGrant ?: return
+        afterLanGrant = null
+        if (isFinishing || isDestroyed) return
+        if (hasLanAccess()) next()
+        else android.widget.Toast.makeText(this, R.string.lan_denied, android.widget.Toast.LENGTH_LONG).show()
+    }
+
     private fun startEngine(restart: Boolean = false) {
         status.text = getString(R.string.starting)
         retryButton.visibility = View.GONE
@@ -192,32 +222,38 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
         retryButton.requestFocus()
     }
 
+    private fun navigateBack() {
+        when {
+            Updater.state !is Updater.State.Idle -> Updater.later(this)
+            startupPanel.visibility == View.VISIBLE -> leave()
+            else -> shell.handleBack()
+        }
+    }
+
+    // Plain Activity has no dispatcher on API 24-32. Newer Android uses the
+    // OnBackInvokedCallback registered in onCreate, including gesture navigation.
+    @android.annotation.SuppressLint("GestureBackNavigation")
+    @Deprecated("Legacy Android back dispatch through API 32")
+    override fun onBackPressed() = navigateBack()
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val key = event.keyCode
         if (Updater.state !is Updater.State.Idle) {
-            // The update screen has the remote: OK goes on, Back puts the update off.
-            if (event.action == KeyEvent.ACTION_DOWN && update.visibility == View.VISIBLE) {
-                when (key) {
-                    KeyEvent.KEYCODE_DPAD_UP -> update.scrollPage(View.FOCUS_UP)
-                    KeyEvent.KEYCODE_DPAD_DOWN -> update.scrollPage(View.FOCUS_DOWN)
+            // Leave Back to Android so system gestures and TV keys use the same callback.
+            when (key) {
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    if (event.action == KeyEvent.ACTION_DOWN && update.visibility == View.VISIBLE) {
+                        update.scrollPage(if (key == KeyEvent.KEYCODE_DPAD_UP) View.FOCUS_UP else View.FOCUS_DOWN)
+                    }
                 }
-            }
-            if (event.action == KeyEvent.ACTION_UP) {
-                when (key) {
-                    KeyEvent.KEYCODE_BACK -> Updater.later(this)
-                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> Updater.ok(this)
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    if (event.action == KeyEvent.ACTION_UP) Updater.ok(this)
                 }
+                else -> return super.dispatchKeyEvent(event)
             }
             return true
         }
-        if (startupPanel.visibility == View.VISIBLE) {
-            // Starting, or the engine failed: Back leaves, the rest goes to the Retry button.
-            if (key == KeyEvent.KEYCODE_BACK) {
-                if (event.action == KeyEvent.ACTION_UP) leave()
-                return true
-            }
-            return super.dispatchKeyEvent(event)
-        }
+        if (startupPanel.visibility == View.VISIBLE) return super.dispatchKeyEvent(event)
         return shell.handleKey(event) || super.dispatchKeyEvent(event)
     }
 
@@ -270,6 +306,13 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
         shell.visible(true)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && ::shell.isInitialized) {
+            shell.trimPictures()
+        }
+    }
+
     override fun onStop() {
         shell.visible(false)
         super.onStop()
@@ -285,7 +328,7 @@ class MainActivity : Activity(), NodeBackend.Listener, Updater.Listener {
                 }
             }
         }
-        Updater.attach(this, this)
+        if (BuildConfig.SELF_UPDATE) Updater.attach(this, this)
     }
 
     override fun onPause() {

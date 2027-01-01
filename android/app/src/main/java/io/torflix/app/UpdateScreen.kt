@@ -35,6 +35,16 @@ import kotlin.math.roundToLong
  * It covers the page until the update is done or put off.
  */
 class UpdateScreen(context: Context) : FrameLayout(context) {
+    private val touchAction = if (TvDevice.isTv(context)) null else android.widget.Button(context).apply {
+        setOnClickListener {
+            val host = context as? android.app.Activity ?: return@setOnClickListener
+            val state = Updater.state
+            if (state is Updater.State.Installing && state.waitingForOk || state is Updater.State.Failed) {
+                Updater.ok(host)
+            } else Updater.later(host)
+        }
+    }
+
     private companion object {
         const val BACKGROUND = 0xFF0B0B0F.toInt()
         const val SURFACE = 0xFF262626.toInt()
@@ -108,7 +118,8 @@ class UpdateScreen(context: Context) : FrameLayout(context) {
             // The bar's view is taller than the bar, for its glow.
             addView(bar, spaced(MATCH_PARENT, 28).apply { height = (28 * dp).toInt() })
             addView(row, spaced(MATCH_PARENT, 2))
-            addView(hint, spaced(WRAP_CONTENT, 24))
+            if (touchAction == null) addView(hint, spaced(WRAP_CONTENT, 24))
+            else addView(touchAction, spaced(WRAP_CONTENT, 24))
         }
         // Centre the content when it fits. Short windows and larger text can scroll.
         val content = FrameLayout(context).apply {
@@ -167,7 +178,7 @@ class UpdateScreen(context: Context) : FrameLayout(context) {
                 detail.text = context.getString(R.string.update_downloading, state.release.version)
                 if (state.total > 0) {
                     bar.progress = state.done.toFloat() / state.total
-                    percent.text = "${(100 * state.done / state.total).coerceIn(0, 100)}%"
+                    percent.text = context.getString(R.string.update_percent, (100 * state.done / state.total).coerceIn(0, 100))
                     amount.text = context.getString(R.string.update_amount, bytes(state.done), bytes(state.total))
                 } else {
                     bar.progress = -1f
@@ -194,6 +205,11 @@ class UpdateScreen(context: Context) : FrameLayout(context) {
             }
             else -> Unit
         }
+        touchAction?.setText(when {
+            state is Updater.State.Failed -> R.string.update_close_action
+            state is Updater.State.Installing && state.waitingForOk -> R.string.update_install_action
+            else -> R.string.update_later_action
+        })
         appear()
     }
 

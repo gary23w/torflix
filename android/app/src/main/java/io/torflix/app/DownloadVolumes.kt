@@ -145,7 +145,10 @@ internal object DownloadVolumes {
         val previous = prefs.getString(PREFERRED, PRIMARY) ?: PRIMARY
         if (prefs.edit().putString(PREFERRED, drive.id).commit()) return true
         // commit() changes the process's preference before it writes the file.
-        prefs.edit().putString(PREFERRED, previous).commit()
+        // select runs on a worker. Report a failed rollback without logging drive paths.
+        if (!prefs.edit().putString(PREFERRED, previous).commit()) {
+            android.util.Log.w("TorflixStorage", "Could not persist the previous download volume")
+        }
         false
     }.getOrDefault(false)
 
