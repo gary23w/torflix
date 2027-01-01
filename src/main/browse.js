@@ -541,7 +541,7 @@ export class Browse extends EventEmitter {
     const audioLanguage = this.audioLanguage;
     const indexScope = this.providerScope;
     if (!this.enabled || !this.hasIndexes || !rows || this.#rowScope(rows) !== indexScope) {
-      return { fetchedAt: 0, error: null, hero: null, rows: [], audioLanguage, indexScope, disabled: !this.enabled };
+      return { fetchedAt: 0, error: null, hero: null, rows: [], audioLanguage, indexScope, disabled: !this.enabled, noIndexes: !this.hasIndexes };
     }
     return {
       fetchedAt: rows.fetchedAt,

@@ -35,6 +35,9 @@ class TvEngine(private val bridge: NodeBackend.Bridge) {
     private val main = Handler(Looper.getMainLooper())
     /** One thread a command, as on the Pi: a title page or a search may take a while. */
     private val calls: ExecutorService = Executors.newCachedThreadPool()
+    // The backend has one interactive search. Preserve start/cancel order even
+    // when the user leaves Search and immediately opens it again.
+    private val searches = Executors.newSingleThreadExecutor()
     @Volatile private var closed = false
     @Volatile private var eventsConnection: HttpURLConnection? = null
 
@@ -44,11 +47,13 @@ class TvEngine(private val bridge: NodeBackend.Bridge) {
     /** Runs a command off the main thread. Its value or failure comes back on the main thread. */
     fun call(name: String, args: List<Any?>, then: ((Any?) -> Unit)? = null, fail: ((Failure) -> Unit)? = null) {
         if (closed) return
-        calls.execute {
+        val searchCommand = name == "searchTorrents" || name == "cancelSearch"
+        val executor = if (searchCommand) searches else calls
+        executor.execute {
             var value: Any? = null
             var failure: Failure? = null
             try {
-                value = rpc(name, args)
+                value = rpc(name, args, searchCommand)
             } catch (e: Failure) {
                 failure = e
             } catch (e: Exception) {
@@ -72,11 +77,12 @@ class TvEngine(private val bridge: NodeBackend.Bridge) {
         }
     }
 
-    private fun rpc(name: String, args: List<Any?>): Any? {
+    private fun rpc(name: String, args: List<Any?>, searchCommand: Boolean): Any? {
         val c = open("/rpc/$name")
         c.requestMethod = "POST"
         c.doOutput = true
-        c.readTimeout = 180_000
+        // Starting a search returns its ID immediately. Results arrive separately.
+        c.readTimeout = if (searchCommand) 10_000 else 180_000
         c.setRequestProperty("Content-Type", "application/json")
         try {
             c.outputStream.use { it.write(JSONArray(args.map { it ?: JSONObject.NULL }).toString().toByteArray()) }
@@ -177,6 +183,7 @@ class TvEngine(private val bridge: NodeBackend.Bridge) {
 
     fun close() {
         closed = true
+        searches.shutdownNow()
         calls.shutdown()
         eventsConnection?.disconnect()
     }
@@ -198,6 +205,8 @@ class TvPictures(private val engine: TvEngine, private val onLoaded: () -> Unit)
     /** Least recently drawn first. Null: a picture that could not be had. */
     private val cache = LinkedHashMap<Key, Bitmap?>(64, 0.75f, true)
     private val pending = HashSet<Key>()
+    private val retryAt = HashMap<Key, Long>()
+    @Volatile private var generation = 0L
     private var bytes = 0L
     /** A TV box has little memory: older pictures go once these add up past this. */
     private val budget = min(48L shl 20, Runtime.getRuntime().maxMemory() / 4)
@@ -207,25 +216,35 @@ class TvPictures(private val engine: TvEngine, private val onLoaded: () -> Unit)
     fun get(url: String?, width: Int, height: Int): Bitmap? {
         if (url.isNullOrEmpty() || width <= 0 || height <= 0 || closed) return null
         val key = Key(url, width, height)
-        if (cache.containsKey(key)) return cache[key]
-        if (pending.add(key)) workers.execute { load(key) }
+        if (cache.containsKey(key)) {
+            val until = retryAt[key]
+            if (until == null || android.os.SystemClock.elapsedRealtime() < until) return cache[key]
+            cache.remove(key)
+            retryAt.remove(key)
+        }
+        // Scrolling through large rows must not build an unbounded download queue.
+        val ticket = generation
+        if (pending.size < 24 && pending.add(key)) workers.execute {
+            if (generation == ticket) load(key, ticket)
+        }
         return null
     }
 
-    private fun load(key: Key) {
+    private fun load(key: Key, ticket: Long) {
         val bitmap = try {
-            engine.image(key.url)?.let { decode(it, key.width, key.height) }
+            engine.image(key.url)?.takeIf { generation == ticket }?.let { decode(it, key.width, key.height) }
         } catch (e: Exception) {
             // A picture that fails is left out.
             Log.w("TorflixTv", "picture ${key.url}: ${e.message}")
             null
         }
-        main.post { loaded(key, bitmap) }
+        main.post { if (generation == ticket) loaded(key, bitmap) }
     }
 
     private fun loaded(key: Key, bitmap: Bitmap?) {
         pending.remove(key)
         if (closed) return
+        if (bitmap == null) retryAt[key] = android.os.SystemClock.elapsedRealtime() + 30_000L
         cache[key] = bitmap
         bytes += bitmap?.byteCount ?: 0
         // Not recycled: the frame being drawn may still hold one.
@@ -234,6 +253,7 @@ class TvPictures(private val engine: TvEngine, private val onLoaded: () -> Unit)
             val entry = entries.next()
             if (entry.key == key) continue
             bytes -= entry.value?.byteCount ?: 0
+            retryAt.remove(entry.key)
             entries.remove()
         }
         onLoaded()
@@ -244,9 +264,7 @@ class TvPictures(private val engine: TvEngine, private val onLoaded: () -> Unit)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        val wanted = max(width.toFloat() / bounds.outWidth, height.toFloat() / bounds.outHeight)
-        var sample = 1
-        while (sample * 2 * wanted <= 1f) sample *= 2
+        val sample = PictureSampling.sample(bounds.outWidth, bounds.outHeight, width, height, budget) ?: return null
         val options = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.RGB_565
@@ -263,10 +281,18 @@ class TvPictures(private val engine: TvEngine, private val onLoaded: () -> Unit)
         return out
     }
 
+    fun trim() {
+        generation++
+        pending.clear()
+        cache.clear()
+        retryAt.clear()
+        bytes = 0
+    }
+
     fun close() {
         closed = true
         workers.shutdownNow()
-        cache.clear()
+        trim()
     }
 
     companion object {

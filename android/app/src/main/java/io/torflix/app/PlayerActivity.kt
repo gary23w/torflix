@@ -7,6 +7,7 @@ package io.torflix.app
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
@@ -39,7 +40,9 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.video.MediaCodecVideoDecoderException
 import androidx.media3.exoplayer.util.EventLogger
 import androidx.media3.ui.PlayerView
 import org.json.JSONArray
@@ -71,6 +74,7 @@ class PlayerActivity : Activity() {
         private const val PENDING_MS = 90_000L
 
         private var current: WeakReference<PlayerActivity>? = null
+        private val processSession = java.util.UUID.randomUUID().toString()
 
         fun isInFront() = current?.get()?.resumed == true
 
@@ -130,21 +134,36 @@ class PlayerActivity : Activity() {
         }
         if (key != null) {
             if (trackControls.sendRemoteKey(key)) return true
-            if (key == KeyEvent.KEYCODE_BACK) { finish(); return true }
+            if (action == "back") { finish(); return true }
             val down = dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
             return dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key)) || down
         }
         val p = player ?: return false
-        if (request.optInt("streamId", -1) != streamId) return false
+        if (streamId < 0 || request.optInt("streamId", -1) != streamId) return false
         when (action) {
-            "play" -> p.play()
+            "play" -> {
+                if (p.playerError != null) p.prepare()
+                p.play()
+            }
             "pause" -> p.pause()
-            "playPause" -> if (p.playWhenReady) p.pause() else p.play()
+            "playPause" -> if (p.playerError != null) {
+                p.prepare()
+                p.play()
+            } else if (p.playWhenReady) p.pause() else p.play()
             "rewind10" -> p.seekBack()
             "forward10" -> p.seekForward()
-            "seek" -> p.seekTo((request.getDouble("seconds") * 1000).toLong())
+            "seek" -> {
+                val seconds = request.optDouble("seconds")
+                if (!seconds.isFinite() || seconds < 0) return false
+                val limit = p.duration.takeIf { it >= 0 } ?: Long.MAX_VALUE
+                p.seekTo((seconds * 1000).toLong().coerceAtMost(limit))
+            }
             "volumeUp" -> p.volume = (p.volume + 0.1f).coerceAtMost(1f)
-            "setVolume" -> p.volume = request.getDouble("volume").toFloat().coerceIn(0f, 1f)
+            "setVolume" -> {
+                val volume = request.optDouble("volume")
+                if (!volume.isFinite()) return false
+                p.volume = volume.coerceIn(0.0, 1.0).toFloat()
+            }
             "volumeDown" -> p.volume = (p.volume - 0.1f).coerceAtLeast(0f)
             "audioTracks" -> trackControls.showAudio()
             "subtitles" -> trackControls.showSubtitles()
@@ -153,9 +172,12 @@ class PlayerActivity : Activity() {
         report()
         return true
     }
+    private val isTv by lazy { TvDevice.isTv(this) }
+    private val copyHint get() = if (isTv) "Press Up then OK to change copy." else "Tap Change copy in the player controls."
+    private lateinit var layout: PlayerLayout
     private lateinit var view: PlayerView
     private lateinit var trackControls: PlaybackTrackControls
-    private var subtitlePickerStream: Int? = null
+    private var subtitlePickerStream: Any? = null
     private var subtitlePickerWasPlaying = false
     /** What the swarm is doing while the video starts or buffers: the screen that says so is hidden. */
     private lateinit var status: TextView
@@ -164,14 +186,20 @@ class PlayerActivity : Activity() {
     private val hideNoticeLater = Runnable { hideNotice() }
     private var player: ExoPlayer? = null
     private var streamId = -1
-    private var streamGeneration = 0
+    private var streamGeneration = Any()
+    private var streamBridge: NodeBackend.Bridge? = null
     private var positionReady = false
     private var previousStreamId = -1
     private var previousPositionMs = 0L
     /** The Play press this player is for, and when it was pressed (for the timing in the log). */
     private var playId = -1
     private var pressedAt = 0L
-    private val pendingTimeout = Runnable { if (streamId < 0) finish() }
+    private val pendingTimeout = Runnable {
+        if (streamId < 0 && !isFinishing) {
+            emit("error", "Opening took too long. Check your connection or try another copy.")
+            finish()
+        }
+    }
     private var openedAt = 0L
     private var firstFrameMs: Long? = null
     private var seekStartedAt = 0L
@@ -179,6 +207,42 @@ class PlayerActivity : Activity() {
     private var ended = false
     private var closedSent = false
     private val health = PlaybackHealth()
+    private var recovery = PlaybackRecovery()
+    @Volatile private var failedVideoDecoder: String? = null
+    private var retry: Runnable? = null
+
+    private fun cancelRetry() {
+        retry?.let { main.removeCallbacks(it) }
+        retry = null
+    }
+
+    private fun retryConnection(p: ExoPlayer, error: PlaybackException): Boolean {
+        val transient = when (error.errorCode) {
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            PlaybackException.ERROR_CODE_TIMEOUT -> true
+            else -> false
+        }
+        val delay = recovery.nextDelay(SystemClock.elapsedRealtime(),
+            transient && smartPlayback && !offline && video && resumed && p.playWhenReady && !isFinishing
+        ) ?: return false
+        showStatus("Connection interrupted. Retrying shortly...")
+        val generation = streamGeneration
+        val task = Runnable {
+            retry = null
+            if (generation !== streamGeneration || player !== p || p.playerError !== error || isFinishing) return@Runnable
+            if (streamBridge !== NodeBackend.bridge || !resumed || !p.playWhenReady) {
+                showStatus("Playback interrupted. Press Play to retry.")
+                return@Runnable
+            }
+            // Media3 retains the media item and position after a network error.
+            showStatus("Reconnecting...")
+            p.prepare()
+        }
+        retry = task
+        main.postDelayed(task, delay)
+        return true
+    }
     private var smartPlayback = false
     private var offline = false
     private var video = false
@@ -195,9 +259,31 @@ class PlayerActivity : Activity() {
         }
     }
 
+    // Keep only in-memory state across activity replacement. A restarted process
+    // must never reopen a URL belonging to the old local stream server.
+    private class Continuation(val request: Intent, val bridge: NodeBackend.Bridge?,
+        val position: Long, val playing: Boolean, val speed: Float, val volume: Float,
+        val recovery: PlaybackRecovery, val failedDecoder: String?)
+
+    override fun onRetainNonConfigurationInstance(): Any? {
+        val p = player ?: return null
+        if (!positionReady || isFinishing || ended) return null
+        return Continuation(intent, streamBridge, p.currentPosition, playingBeforeStop,
+            p.playbackParameters.speed, p.volume, recovery, failedVideoDecoder)
+    }
+
+    private var playingBeforeStop = false
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("playerSession", processSession)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         current = WeakReference(this)
+        // Phones follow the user's rotation preference. Keep TV playback landscape.
+        if (isTv) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         view = PlayerView(this).apply {
             keepScreenOn = true
@@ -207,13 +293,14 @@ class PlayerActivity : Activity() {
             setShowPreviousButton(false)
             setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
         }
-        trackControls = PlaybackTrackControls(this, view, ::chooseSubtitleFile) { action ->
+        trackControls = PlaybackTrackControls(this, view, isTv, ::chooseSubtitleFile) { action ->
             report()
             emit(action)
         }
         status = messageView()
         notice = messageView().apply { visibility = View.GONE }
         setContentView(FrameLayout(this).apply {
+            if (!isTv) fitPhoneInsets(this)
             addView(view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(trackControls.buttons, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
             addView(status, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER))
@@ -221,7 +308,14 @@ class PlayerActivity : Activity() {
         })
         trackControls.buttons.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> positionNotice() }
         applyDisplayMetrics()
-        open(intent)
+        val previous = lastNonConfigurationInstance as? Continuation
+        if ((savedInstanceState != null && savedInstanceState.getString("playerSession") != processSession) ||
+            (previous != null && previous.bridge !== NodeBackend.bridge)) {
+            closedSent = true
+            finish()
+            return
+        }
+        open(previous?.request ?: intent, previous)
     }
 
     private fun messageView() = TextView(this).apply {
@@ -243,31 +337,29 @@ class PlayerActivity : Activity() {
     }
 
     private fun positionNotice() {
-        val dp = resources.displayMetrics.density
         val buttons = trackControls.buttons
-        val bottom = if (buttons.visibility == View.VISIBLE) buttons.bottom else 0
-        notice.setTopMargin(maxOf((84 * dp).toInt(), bottom + (16 * dp).toInt()))
+        notice.setTopMargin(layout.noticeTop(if (buttons.visibility == View.VISIBLE) buttons.height else 0))
     }
 
     private fun applyDisplayMetrics() {
         val dp = resources.displayMetrics.density
+        layout = PlayerLayout(isTv, dp)
         for (message in listOf(status, notice)) {
-            message.textSize = 18f
+            message.textSize = if (isTv) 18f else 16f
             message.setShadowLayer(6f * dp, 0f, 0f, Color.BLACK)
         }
-        trackControls.applyDisplayMetrics()
-        trackControls.buttons.setTopMargin((20 * dp).toInt())
-        status.setTopMargin((110 * dp).toInt())
+        trackControls.applyDisplayMetrics(layout)
+        trackControls.buttons.setTopMargin(layout.controlsTop)
+        status.setTopMargin(layout.statusOffset)
         positionNotice()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
         open(intent)
     }
 
-    private fun open(intent: Intent) {
+    private fun open(intent: Intent, previous: Continuation? = null) {
         val spec = try {
             JSONObject(intent.getStringExtra(EXTRA_SPEC) ?: "{}")
         } catch (e: Exception) {
@@ -276,19 +368,29 @@ class PlayerActivity : Activity() {
         }
         val pending = spec.optBoolean("pending")
         val press = spec.optInt("playId", -1)
+        if (!pending && (spec.optInt("streamId", -1) < 0 || spec.optString("url").isBlank() || spec.isNull("url"))) {
+            android.widget.Toast.makeText(this, "Unable to open this video. Try again.", android.widget.Toast.LENGTH_SHORT).show()
+            return finish()
+        }
         // A fast failure can reach MainActivity before Android delivers its Opening intent.
         if (pending && press != latestPreparation) {
             if (latestPreparation == null) finish()
             return
         }
         if (press == latestPreparation && preparationCancelled) return finish()
+        setIntent(intent)
         if (streamId >= 0) {
             previousStreamId = streamId
             previousPositionMs = if (ended) 0L else player?.currentPosition ?: 0L
             report()
             sendClosed()
         }
-        streamGeneration++
+        cancelRetry()
+        hideNotice()
+        recovery = previous?.recovery ?: PlaybackRecovery()
+        failedVideoDecoder = previous?.failedDecoder
+        streamGeneration = Any()
+        streamBridge = if (pending) null else NodeBackend.bridge
         positionReady = false
         trackControls.clearControls()
         if (pending) {
@@ -316,7 +418,7 @@ class PlayerActivity : Activity() {
         if (press < 0 || press != playId) pressedAt = SystemClock.elapsedRealtime()
         playId = press
         streamId = spec.optInt("streamId", -1)
-        Log.i(TAG, "stream $streamId: opening \"${spec.optString("title")}\" at ${spec.optDouble("resumePositionSecs", 0.0)} s")
+        Log.i(TAG, "stream $streamId: opening")
         openedAt = SystemClock.elapsedRealtime()
         firstFrameMs = null
         lastSeekMs = null
@@ -344,7 +446,7 @@ class PlayerActivity : Activity() {
             .filter { it.isNotBlank() }.distinct()
         val media = trackControls.prepareItem(p, item, subtitles(spec.optJSONArray("subtitles")),
             spec.optBoolean("subtitlesByDefault"), subtitleLanguages, audioLanguages)
-        val speed = spec.optDouble("defaultSpeed", 1.0)
+        val speed = previous?.speed?.toDouble() ?: spec.optDouble("defaultSpeed", 1.0)
         // A second Play on this stream can reach the renderer before the old close event.
         // The activity has the exact prior position even in that ordering.
         val startMs = if (spec.optBoolean("resumeCurrent") && streamId == previousStreamId) {
@@ -353,11 +455,12 @@ class PlayerActivity : Activity() {
             (spec.optDouble("resumePositionSecs", 0.0) * 1000).toLong().coerceAtLeast(0)
         }
         previousStreamId = -1
-        p.setMediaItem(media, startMs)
+        p.setMediaItem(media, previous?.position ?: startMs)
+        if (previous != null) p.volume = previous.volume
         p.setPlaybackSpeed(if (speed in 0.5..3.0) speed.toFloat() else 1f)
         positionReady = true
         p.prepare()
-        p.playWhenReady = true
+        p.playWhenReady = previous?.playing ?: true
         main.removeCallbacks(tick)
         main.postDelayed(tick, REPORT_MS)
     }
@@ -392,7 +495,7 @@ class PlayerActivity : Activity() {
             type = "*/*"
         }
         try {
-            subtitlePickerStream = streamId
+            subtitlePickerStream = streamGeneration
             subtitlePickerWasPlaying = p.playWhenReady
             startActivityForResult(picker, CHOOSE_SUBTITLE_FILE)
         } catch (_: ActivityNotFoundException) {
@@ -407,7 +510,7 @@ class PlayerActivity : Activity() {
         if (requestCode != CHOOSE_SUBTITLE_FILE) return
         val currentStream = subtitlePickerStream
         subtitlePickerStream = null
-        if (currentStream != streamId || isFinishing) return
+        if (currentStream !== streamGeneration || isFinishing) return
         player?.playWhenReady = subtitlePickerWasPlaying
         if (resultCode == RESULT_OK) data?.data?.let(trackControls::importSubtitle)
     }
@@ -424,11 +527,18 @@ class PlayerActivity : Activity() {
         // The TV's decoders first; FFmpeg's only for sound they cannot decode.
         val renderers = DefaultRenderersFactory(this)
             .setEnableDecoderFallback(true)
+            .setMediaCodecSelector { mime, secure, tunneling ->
+                val candidates = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
+                val failed = failedVideoDecoder
+                if (failed == null || !MimeTypes.isVideo(mime)) candidates
+                else candidates.filterNot { it.name == failed }.ifEmpty { candidates }
+            }
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         return ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(sources)
             .setTrackSelector(tracks)
             .setAudioAttributes(audio, true)
+            .setHandleAudioBecomingNoisy(true)
             .setSeekBackIncrementMs(SKIP_MS)
             .setSeekForwardIncrementMs(SKIP_MS)
             // A seek (and Resume) starts at the nearest keyframe: shown at once, not decoded up to.
@@ -453,7 +563,7 @@ class PlayerActivity : Activity() {
             if (audio.isEmpty() || tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)) return hideNotice()
             val kinds = audio.map { soundName(it.getTrackFormat(0).sampleMimeType) }.distinct().joinToString(", ")
             Log.w(TAG, "stream $streamId: no audio track this TV can play ($kinds)")
-            showNotice("This copy's sound ($kinds) can't play on this TV.")
+            showNotice("This copy's sound ($kinds) can't play on this ${TvDevice.noun(this@PlayerActivity)}.")
         }
 
         override fun onPlaybackStateChanged(state: Int) {
@@ -461,8 +571,9 @@ class PlayerActivity : Activity() {
             if (streamId < 0) return
             Log.i(TAG, "stream $streamId: ${stateName(state)} at ${p.currentPosition / 1000} s, buffered to ${p.bufferedPosition / 1000} s")
             if (state == Player.STATE_READY) {
+                if (firstFrameMs != null) hideStatus()
                 if (video && p.currentTracks.groups.none { it.type == C.TRACK_TYPE_AUDIO }) {
-                    showNotice(if (offline) "No audio track." else "No audio track. Press Up then OK to change copy.")
+                    showNotice(if (offline) "No audio track." else "No audio track. $copyHint")
                 }
                 // Audio alone has no frame to render: ready to play is its first frame.
                 if (!p.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) firstFrame()
@@ -480,6 +591,7 @@ class PlayerActivity : Activity() {
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            recovery.playing(SystemClock.elapsedRealtime(), isPlaying)
             report()
         }
 
@@ -507,18 +619,45 @@ class PlayerActivity : Activity() {
             if (streamId < 0) return
             Log.w(TAG, "playback failed", error)
             val p = player ?: return
+            cancelRetry()
+            // Replace the earlier stall warning with a single recovery instruction.
+            hideNotice()
+            health.clearWait()
+            if (retryConnection(p, error)) return
             val format = (error as? androidx.media3.exoplayer.ExoPlaybackException)?.rendererFormat
+            // Media3 handles decoder initialisation failures. Some decoders initialise
+            // successfully but reject the first sample. Retry once on the same item.
+            val failed = (error.cause as? MediaCodecVideoDecoderException)?.codecInfo
+            if (smartPlayback && failed != null && resumed && !isFinishing) {
+                val names = runCatching {
+                    MediaCodecSelector.DEFAULT.getDecoderInfos(failed.mimeType, failed.secure, failed.tunneling).map { it.name }
+                }.getOrDefault(emptyList())
+                if (recovery.tryOtherDecoder(failed.name, names)) {
+                    failedVideoDecoder = failed.name
+                    showStatus("Trying another video decoder...")
+                    val generation = streamGeneration
+                    main.post {
+                        if (generation === streamGeneration && player === p && p.playerError === error && !isFinishing) p.prepare()
+                    }
+                    return
+                }
+            }
             if (smartPlayback && format != null && MimeTypes.isAudio(format.sampleMimeType) && trackControls.retryAudio(p, format)) {
                 showNotice("Trying another audio track…")
                 return
             }
             if (video) {
-                showStatus(if (offline) "Cannot read this download. Check the storage device."
-                    else "Playback failed. Press Up then OK to change copy.")
+                showStatus(when {
+                    offline -> "Cannot read this download. Check the storage device."
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+                        "Connection lost. Press Play to retry. $copyHint"
+                    else -> "Playback failed. $copyHint"
+                })
                 view.showController()
                 return
             }
-            emit("error", "The TV could not play this file (${error.errorCodeName}).")
+            emit("error", "This ${TvDevice.noun(this@PlayerActivity)} could not play this file (${error.errorCodeName}).")
             finish()
         }
     }
@@ -534,7 +673,7 @@ class PlayerActivity : Activity() {
             (p.duration == C.TIME_UNSET || p.duration - p.currentPosition > 2_000)
         val frames = p.videoDecoderCounters?.run { ensureUpdated(); renderedOutputBufferCount }
         when (health.sample(SystemClock.elapsedRealtime(), active, starting, p.currentPosition, p.totalBufferedDuration, frames)) {
-            PlaybackHealth.Action.WARN -> showNotice("Playback is stuck. Press Up then OK to change copy.")
+            PlaybackHealth.Action.WARN -> showNotice("Playback is stuck. $copyHint")
             PlaybackHealth.Action.RETRY -> {
                 showNotice("Restarting playback here…")
                 val position = p.currentPosition
@@ -550,11 +689,12 @@ class PlayerActivity : Activity() {
         }
         if (!starting && p.playbackState != Player.STATE_BUFFERING) return hideStatus()
         val generation = streamGeneration
-        Rpc.call("streamStats", JSONArray().put(streamId)) { value ->
-            val s = value as? JSONObject ?: return@call
+        val bridge = streamBridge ?: return
+        if (bridge !== NodeBackend.bridge) return
+        Rpc.stats(bridge, streamId) { s ->
             // A late reply must not replace an error or bring buffering back after playback starts.
-            if (generation != streamGeneration || isFinishing || player !== p || p.playerError != null) return@call
-            if (firstFrameMs != null && p.playbackState != Player.STATE_BUFFERING) return@call
+            if (generation !== streamGeneration || isFinishing || player !== p || p.playerError != null) return@stats
+            if (firstFrameMs != null && p.playbackState != Player.STATE_BUFFERING) return@stats
             val peers = s.optInt("peersLive")
             val rate = rateText(s.optDouble("downloadBps"))
             val peersText = "$peers peer${if (peers == 1) "" else "s"}"
@@ -623,6 +763,8 @@ class PlayerActivity : Activity() {
     /** The position, to the engine (library resume, buffering ahead), as the desktop player reports it. */
     private fun report(seek: Boolean = false) {
         if (!positionReady) return
+        val bridge = streamBridge ?: return
+        if (bridge !== NodeBackend.bridge) return
         val p = player ?: return
         if (streamId < 0) return
         val audio = p.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
@@ -645,10 +787,9 @@ class PlayerActivity : Activity() {
             .put("audioState", audioState)
             .put("volume", p.volume.toDouble())
             .put("ended", ended)
-            .put("seek", seek)
         firstFrameMs?.let { r.put("firstFrameMs", it) }
         lastSeekMs?.let { r.put("lastSeekMs", it) }
-        Rpc.post("reportPlayback", JSONArray().put(streamId).put(r))
+        Rpc.report(bridge, streamGeneration, streamId, r, seek)
     }
 
     private fun durationSecs(p: ExoPlayer) = if (p.duration == C.TIME_UNSET || p.duration < 0) 0.0 else p.duration / 1000.0
@@ -713,6 +854,11 @@ class PlayerActivity : Activity() {
     override fun onStop() {
         super.onStop()
         // Home pressed, or the TV went to sleep: pause where it is.
+        if (retry != null) {
+            cancelRetry()
+            showStatus("Playback interrupted. Press Play to retry.")
+        }
+        playingBeforeStop = player?.playWhenReady == true
         if (!isFinishing) player?.pause()
         report()
     }
@@ -720,10 +866,11 @@ class PlayerActivity : Activity() {
     override fun onDestroy() {
         main.removeCallbacks(tick)
         main.removeCallbacks(statusTick)
+        cancelRetry()
         main.removeCallbacks(hideNoticeLater)
         main.removeCallbacks(pendingTimeout)
         report()
-        sendClosed()
+        if (!isChangingConfigurations) sendClosed()
         view.player = null
         player?.release()
         trackControls.release()
