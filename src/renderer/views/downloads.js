@@ -413,7 +413,7 @@ export class DownloadsView {
     const library = h('button.btn.primary.small', { type: 'button', disabled: true, onclick: () => this.onViewLibrary(row.item) }, 'Open Library');
     const find = h('button.btn.small', { type: 'button', hidden: true, onclick: () => {
       const { episode, title } = row.item;
-      this.onSearch?.(episode ? `${episode.series} ${episodeTag(episode.season, episode.episode)}` : title, episode ? 'tv' : 'all');
+      this.onSearch?.(episode ? `${episode.series} ${episodeTag(episode.season, episode.episode)}` : title);
     } }, 'Find another copy');
     const remove = h('button.btn.small', { type: 'button', onclick: async () => {
       if (row.removing) return;

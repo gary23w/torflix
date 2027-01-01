@@ -135,18 +135,25 @@ export class Metadata extends EventEmitter {
     if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
-      this.store.save({ version: 2, entries: this.entries });
-      this.episodeStore.save({ version: 1, lists: this.episodeLists });
+      this.#save();
     }, SAVE_DELAY_MS);
     this.saveTimer.unref?.();
+  }
+
+  // Settings may change while a lookup waits in either queue. A disabled
+  // lookup must not count as a missing title or trigger a retry cooldown.
+  #checkEnabled() {
+    if (!this.enabled) throw new MetaError('disabled', 'Title information is turned off.');
   }
 
   /** Direct requests: one at a time per host, spaced. */
   #paced(url) {
     const host = new URL(url).host;
     const run = async () => {
+      this.#checkEnabled();
       const wait = (PACE_MS[host] ?? 250) - (Date.now() - (this.lastRequest[host] ?? 0));
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      this.#checkEnabled();
       this.lastRequest[host] = Date.now();
       return this.direct(url);
     };
@@ -185,23 +192,31 @@ export class Metadata extends EventEmitter {
    * fails), else from the sources. `viaService` returns the answer from the service's body.
    */
   async #lookup(lane, servicePaths, viaService, viaSources, { fallbackOnMissing = false } = {}) {
-    if (this.service) {
+    const service = this.service;
+    if (service) {
       try {
         const result = await this.lanes.run(lane, async () => {
           for (const p of servicePaths) {
+            this.#checkEnabled();
+            if (this.service !== service) break;
             const body = await this.#ask(p);
+            this.#checkEnabled();
             const value = body ? viaService(body) : null;
             if (value) return value;
           }
           return null;
         });
-        if (result || !fallbackOnMissing) return result;
+        if (result || (!fallbackOnMissing && this.service === service)) return result;
       } catch (err) {
-        if (!(err instanceof MetaError)) throw err;
+        if (!(err instanceof MetaError) || err.kind === 'disabled') throw err;
+        this.#checkEnabled();
         console.warn(`[metadata] ${err.message} Asking the sources directly.`);
       }
     }
-    return viaSources((url) => this.#paced(url));
+    this.#checkEnabled();
+    const result = await viaSources((url) => this.#paced(url));
+    this.#checkEnabled();
+    return result;
   }
 
   /** Caches, de-duplicates and cools off one keyed lookup. */
@@ -211,9 +226,13 @@ export class Metadata extends EventEmitter {
     if (this.pending.has(key)) return this.pending.get(key);
     const cooling = this.coolOff.get(key);
     if (cooling && Date.now() < cooling) return Promise.reject(new MetaError('coolOff', 'Asked a moment ago; will ask again later.'));
+    this.coolOff.delete(key);
     const p = run()
       .then((value) => this.#remember(key, value, ttlOf(value)))
       .catch((err) => {
+        this.#checkEnabled();
+        if (err.kind === 'disabled') throw err;
+        if (this.coolOff.size >= MAX_ENTRIES) this.coolOff.delete(this.coolOff.keys().next().value);
         this.coolOff.set(key, Date.now() + COOL_OFF_MS);
         throw err;
       })
@@ -279,6 +298,14 @@ export class Metadata extends EventEmitter {
     if (!this.enabled || !Number.isInteger(tvmazeId)) return [];
     const kept = this.episodeLists[tvmazeId];
     if (kept && Date.now() - kept.at <= TTL_MS.running) return kept.episodes;
+    const key = `episodes:${tvmazeId}`;
+    if (!this.pending.has(key)) {
+      this.pending.set(key, this.#loadEpisodes(tvmazeId, lane).finally(() => this.pending.delete(key)));
+    }
+    return this.pending.get(key);
+  }
+
+  async #loadEpisodes(tvmazeId, lane) {
     const episodes = await this.#lookup(
       lane,
       [episodesPath(tvmazeId)],
@@ -310,6 +337,7 @@ export class Metadata extends EventEmitter {
 
   /** Today's TVmaze schedule (`/schedule/web` for streaming, `/schedule` for TV) as titles. */
   async schedule(kind) {
+    if (!this.enabled) return [];
     const date = new Date().toISOString().slice(0, 10);
     const url = new URL(`${TVMAZE}${kind === 'web' ? '/schedule/web' : '/schedule'}`);
     url.search = new URLSearchParams({ date, country: this.settings.settings.browse.region }).toString();
@@ -322,12 +350,17 @@ export class Metadata extends EventEmitter {
     return out;
   }
 
+  #save() {
+    this.#prune();
+    this.store.save({ version: 2, entries: this.entries });
+    this.episodeStore.save({ version: 1, lists: this.episodeLists });
+  }
+
   flush() {
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
-      this.store.save({ version: 2, entries: this.entries });
-      this.episodeStore.save({ version: 1, lists: this.episodeLists });
+      this.#save();
     }
     return Promise.all([this.store.flush(), this.episodeStore.flush()]);
   }

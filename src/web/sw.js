@@ -32,6 +32,14 @@ const PUSH_AHEAD = 6;
 /** Running conversions by id: `{ controller, wake }`. */
 const conversions = new Map();
 
+// A seek or cancellation must also release a converter waiting on a full queue.
+function removeConversion(id) {
+  const conversion = conversions.get(id);
+  conversions.delete(id);
+  conversion?.wake?.();
+  return conversion;
+}
+
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
 
@@ -53,21 +61,29 @@ async function pushed(request, id, end) {
   if (!conversion) return new Response(null, { status: 410 });
   try {
     if (end) {
-      conversions.delete(id);
+      removeConversion(id);
       conversion.controller.close();
       return new Response(null, { status: 200 });
     }
     const bytes = new Uint8Array(await request.arrayBuffer());
+    if (conversions.get(id) !== conversion) return new Response(null, { status: 410 });
     if (conversion.controller.desiredSize <= 0) {
-      await Promise.race([new Promise((resolve) => (conversion.wake = resolve)), new Promise((resolve) => setTimeout(resolve, PUSH_WAIT_MS))]);
-      if (!conversions.has(id)) return new Response(null, { status: 410 });
+      await new Promise((resolve) => {
+        conversion.wake = () => {
+          clearTimeout(timer);
+          conversion.wake = null;
+          resolve();
+        };
+        const timer = setTimeout(conversion.wake, PUSH_WAIT_MS);
+      });
+      if (conversions.get(id) !== conversion) return new Response(null, { status: 410 });
       // Still no room (the video is paused): the worker asks again, and nothing waits long.
       if (conversion.controller.desiredSize <= 0) return new Response(null, { status: 202 });
     }
     conversion.controller.enqueue(bytes);
     return new Response(null, { status: 200 });
   } catch {
-    conversions.delete(id);
+    if (conversions.get(id) === conversion) removeConversion(id);
     return new Response(null, { status: 410 });
   }
 }
@@ -110,7 +126,7 @@ function ask(page, request) {
           // Converted audio: its bytes come from the worker's posts, not from the page.
           const id = data.conversion;
           const stop = () => {
-            if (!conversions.delete(id)) return;
+            if (!removeConversion(id)) return;
             port1.postMessage({ type: 'cancel' });
             port1.close();
           };
@@ -130,8 +146,7 @@ function ask(page, request) {
           port1.onmessage = ({ data: later }) => {
             // The page: the conversion failed or its stream closed.
             if (later.type !== 'end') return;
-            const conversion = conversions.get(id);
-            conversions.delete(id);
+            const conversion = removeConversion(id);
             try {
               conversion?.controller.close();
             } catch {

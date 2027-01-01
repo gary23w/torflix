@@ -9,7 +9,7 @@ export const INDEX_PROVIDERS = [
 ];
 
 export function indexEnabled(search, key) {
-  return !key || (search?.[key] ?? (key === 'knaben' || key === 'thePirateBay')) === true;
+  return !key || (search?.[key] ?? true) === true;
 }
 
 export function indexScope(search) {

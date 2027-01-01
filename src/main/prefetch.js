@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //
 // Metadata prefetch for the search results on screen, and pictures from inside the torrents.
-// The top results are added two at a time with nothing selected; once a torrent's metadata is
+// The top results are added three at a time with nothing selected; once a torrent's metadata is
 // known, playing it skips the metadata lookup ("details ready"), and a small picture in it
 // (a poster, a cover) is fetched for the results list. Prefetched torrents are paused after
 // that so they hold no connections, kept for the session (a few at most), and dropped when a
@@ -24,6 +24,11 @@ const IMAGE_MAX_BYTES = 400 * 1024;
 const KEEP = 12;
 const MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif' };
 
+// A title preview can take over a prefetch before Play claims it.
+function disposable(entry) {
+  return entry.origin === 'prefetch' && !entry.claimed && !entry.warming;
+}
+
 export class Prefetch extends EventEmitter {
   constructor({ engine }) {
     super();
@@ -31,6 +36,7 @@ export class Prefetch extends EventEmitter {
     this.generation = 0;
     this.queue = [];
     this.active = 0;
+    this.pending = new Map();
     /** @type {Map<string, {image:string|null, ready:boolean, error:string|null}>} by result key */
     this.results = new Map();
   }
@@ -40,10 +46,15 @@ export class Prefetch extends EventEmitter {
     this.generation += 1;
     const gen = this.generation;
     const seen = new Set();
-    this.queue = list
-      .slice(0, MAX_RESULTS)
-      .filter((r) => r.link && r.key && !this.results.has(r.key) && !seen.has(r.key) && seen.add(r.key))
-      .map((r) => ({ key: r.key, link: r.link, infoHash: r.infoHash ?? null, gen }));
+    this.queue = [];
+    for (const { key, link, infoHash = null } of list.slice(0, MAX_RESULTS)) {
+      if (!link || !key || this.results.has(key) || seen.has(key)) continue;
+      seen.add(key);
+      // Progress updates often repeat the same results while metadata is in flight.
+      const pending = this.pending.get(key);
+      if (pending) pending.gen = gen;
+      else this.queue.push({ key, link, infoHash, gen });
+    }
     this.#pump();
     return this.snapshot(list.map((r) => r.key));
   }
@@ -66,9 +77,10 @@ export class Prefetch extends EventEmitter {
     this.generation += 1;
     this.queue = [];
     this.results.clear();
+    this.pending.clear();
     const removals = [];
     for (const e of [...this.engine.entries.values()]) {
-      if (e.origin === 'prefetch' && !e.claimed) removals.push(this.engine.remove(e, { destroyStore: true }).catch(() => {}));
+      if (disposable(e)) removals.push(this.engine.remove(e, { destroyStore: true }).catch(() => {}));
     }
     return Promise.all(removals);
   }
@@ -77,6 +89,7 @@ export class Prefetch extends EventEmitter {
     while (this.active < CONCURRENCY && this.queue.length > 0) {
       const job = this.queue.shift();
       this.active += 1;
+      this.pending.set(job.key, job);
       this.#run(job).finally(() => {
         this.active -= 1;
         this.#pump();
@@ -90,21 +103,30 @@ export class Prefetch extends EventEmitter {
     try {
       entry = await this.engine.add(job.link, { infoHash: job.infoHash, origin: 'prefetch', timeoutMs: METADATA_TIMEOUT_MS });
     } catch (err) {
+      if (job.gen !== this.generation) return;
       this.results.set(job.key, { image: null, ready: false, error: err?.message ?? String(err) });
+      return;
+    } finally {
+      if (this.pending.get(job.key) === job) this.pending.delete(job.key);
+    }
+    if (job.gen !== this.generation) {
+      // A new search may already be sharing the engine's lookup for this key.
+      if (!this.pending.has(job.key) && !this.results.get(job.key)?.ready) this.#release(entry);
       return;
     }
     const record = { image: null, ready: true, error: null };
     this.results.set(job.key, record);
     this.emit('prefetched', { key: job.key });
-    if (job.gen !== this.generation) return this.#release(entry);
+    if (this.results.get(job.key) !== record) return;
     try {
       record.image = await this.#picture(entry);
-      if (record.image) this.emit('thumbnail', { key: job.key, image: record.image });
     } catch {
       // no picture; the row keeps its placeholder
     }
+    if (this.results.get(job.key) !== record) return;
+    if (record.image) this.emit('thumbnail', { key: job.key, image: record.image });
     // Only a torrent the prefetch itself added is parked; the preload's or the user's keep running.
-    if (entry.origin === 'prefetch') this.#park(entry);
+    if (disposable(entry)) this.#park(entry);
     this.#trim();
   }
 
@@ -140,18 +162,18 @@ export class Prefetch extends EventEmitter {
   /** Keeps the metadata but drops the connections. */
   #park(entry) {
     const t = entry.torrent;
-    if (!t || t.destroyed || entry.claimed) return;
+    if (!t || t.destroyed) return;
     entry.pausedForPrefetch = true;
     t.pause();
     for (const w of [...t.wires]) w.destroy();
   }
 
   #release(entry) {
-    if (!entry.claimed && entry.origin === 'prefetch') this.engine.remove(entry, { destroyStore: true }).catch(() => {});
+    if (disposable(entry)) this.engine.remove(entry, { destroyStore: true }).catch(() => {});
   }
 
   #trim() {
-    const parked = [...this.engine.entries.values()].filter((e) => e.origin === 'prefetch' && !e.claimed).sort((a, b) => b.lastUsedAt - a.lastUsedAt);
+    const parked = [...this.engine.entries.values()].filter(disposable).sort((a, b) => b.lastUsedAt - a.lastUsedAt);
     for (const e of parked.slice(KEEP)) this.engine.remove(e, { destroyStore: true }).catch(() => {});
   }
 }

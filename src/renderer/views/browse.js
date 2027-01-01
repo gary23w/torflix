@@ -15,7 +15,7 @@ import { watchedRelease } from '../../shared/copies.js';
 import { editionMeta, titleSeriesId, tvmazeIdOf } from '../../shared/meta/tvmaze.js';
 import { formatTime } from '../../shared/format.js';
 import { fileKey, resumePosition } from '../../shared/watch.js';
-import { BROWSE_GENRES, FIRST_RELEASE_YEAR, browseYear, genreKey, indexCategoryKind, matchesBrowseFilters } from '../../shared/browse-filters.js';
+import { BROWSE_GENRES, FIRST_RELEASE_YEAR, browseYear, genreKey, matchesBrowseFilters } from '../../shared/browse-filters.js';
 import { DEFAULT_INDEX_SCOPE, INDEX_PROVIDERS, indexEnabled, indexScope } from '../../shared/index-providers.js';
 import { APP_URL, appLink } from '../../shared/app-link.js';
 
@@ -135,6 +135,7 @@ export class BrowseView {
     this.visible = false;
     this.loadRequest = 0;
     this.continueRequest = 0;
+    this.watchingRequest = 0;
     this.continueDeferred = false;
     this.loading = false;
     this.cards = new Map();
@@ -143,7 +144,6 @@ export class BrowseView {
     this.catalogue = null;
     this.catalogueSettings = '';
     this.optionsRequest = 0;
-    this.explicitCategory = false;
     this.filterFrame = null;
     this.render();
   }
@@ -164,11 +164,7 @@ export class BrowseView {
     const field = (key, label, options, layout) => {
       const choice = new ChoiceField(label, options, {
         layout, attrs: { dataset: { key: 'browse-' + key } },
-        onSelect: key === 'kind' ? () => { this.explicitCategory = true; } : undefined,
-        onChange: (value) => {
-          if (key === 'genre' && value && !this.explicitCategory && !this.fields.kind.value) this.fields.kind.value = 'movie';
-          this.changeFilters();
-        },
+        onChange: () => this.changeFilters(),
       });
       this.fields[key] = choice;
       return h('div.browse-field', null, h('span', { 'aria-hidden': 'true' }, label), choice.button);
@@ -211,9 +207,14 @@ export class BrowseView {
    */
   async loadWatching() {
     if (!this.api.social || this.watchingEl.contains(document.activeElement)) return;
+    const request = ++this.watchingRequest;
     const heading = h('h2', null, 'What people are watching');
     const status = await this.api.social('status').catch(() => null);
-    if (!status?.available) return clear(this.watchingEl);
+    if (request !== this.watchingRequest) return;
+    if (!status?.available) {
+      this.watchingSignature = null;
+      return clear(this.watchingEl);
+    }
     if (!status.account) {
       if (this.watchingSignature === 'gate') return;
       this.watchingSignature = 'gate';
@@ -223,10 +224,10 @@ export class BrowseView {
       );
     }
     const listed = (await this.api.social('watching').catch(() => null))?.posts ?? null;
-    if (!listed) return;
+    if (request !== this.watchingRequest || !listed || this.watchingEl.contains(document.activeElement)) return;
     // Only what this device can play (in a browser, what WebRTC peers have).
     const posts = listed.filter((p) => p.playable !== false);
-    const signature = posts.map((p) => `${p.id}|${p.plays}`).join(',');
+    const signature = JSON.stringify(posts.map((p) => [p.id, p.title, p.plays, p.watched, p.authorName]));
     if (signature === this.watchingSignature) return;
     this.watchingSignature = signature;
     if (posts.length === 0) {
@@ -242,7 +243,7 @@ export class BrowseView {
         card.querySelector('.card-sub').textContent = `${post.watched ? `${post.plays} ${post.plays === 1 ? 'play' : 'plays'}` : 'new'} · ${post.authorName}`;
       };
       fill(null);
-      this.api.lookupRelease(post.title).then((meta) => meta && fill(meta), () => {});
+      this.api.lookupRelease(post.title).then((meta) => meta && this.watchingEl.contains(card) && fill(meta), () => {});
       return card;
     });
     replace(this.watchingEl, h('section.browse-row', { 'aria-label': 'What people are watching' }, heading, h('div.row-scroller', null, h('ul.poster-row', { role: 'list', dataset: { row: 'watching' } }, cards))));
@@ -278,7 +279,7 @@ export class BrowseView {
         if (progress && progress.parentElement !== poster) poster.append(progress);
       };
       fill(known?.meta);
-      if (!t.meta) this.api.lookupRelease(t.release).then((meta) => meta && fill(meta), () => {});
+      if (!t.meta) this.api.lookupRelease(t.release).then((meta) => meta && this.continueEl.contains(card) && fill(meta), () => {});
       return card;
     });
     replace(this.continueEl, h('section.browse-row', { 'aria-label': 'Continue watching' }, h('h2', null, 'Continue watching'), h('div.row-scroller', null, h('ul.poster-row', { role: 'list', dataset: { row: 'continue' } }, cards))));
@@ -286,6 +287,7 @@ export class BrowseView {
 
   hide() {
     this.visible = false;
+    this.watchingRequest++;
     if (this.catalogue?.loading) {
       this.catalogue.request++;
       this.catalogue.loading = false;
@@ -341,7 +343,6 @@ export class BrowseView {
 
   resetFilters() {
     for (const field of Object.values(this.fields)) field.value = '';
-    this.explicitCategory = false;
     this.changeFilters();
   }
 
@@ -486,12 +487,7 @@ export class BrowseView {
     const categories = new Map(DEFAULT_CATEGORIES);
     const native = [...(this.indexOptions?.categories ?? [])].sort((a, b) => a[1].localeCompare(b[1]));
     for (const [id, label] of native) categories.set(String(id), label);
-    const previousCategory = this.fields.kind.value;
     this.fields.kind.setOptions([...categories], !this.indexOptions);
-    if (this.indexOptions && !categories.has(previousCategory)) {
-      const parent = indexCategoryKind(Number(previousCategory));
-      this.fields.kind.value = categories.has(parent) ? parent : '';
-    }
     const years = new Set();
     for (let y = new Date().getFullYear(); y >= FIRST_RELEASE_YEAR; y--) years.add(String(y));
     for (const t of titles) {
@@ -705,7 +701,7 @@ export class BrowseView {
           null,
           primary,
           !series ? h('button.btn', { type: 'button', dataset: { key: 'hero-info' }, onclick: openTitle }, icon(ICONS.info, { size: 16 }), 'More info') : null,
-      h('button.btn.secondary', { type: 'button', dataset: { key: 'hero-search' }, onclick: () => this.onSearch(searchQuery(t), t.kind) }, 'Search'),
+      h('button.btn.secondary', { type: 'button', dataset: { key: 'hero-search' }, onclick: () => this.onSearch(searchQuery(t)) }, 'Search'),
         ),
       ),
     );

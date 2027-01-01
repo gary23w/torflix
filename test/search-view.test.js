@@ -105,7 +105,47 @@ test('leaving Search keeps late results without replacing the active title prelo
   assert.deepEqual(preloads, [hash]);
 });
 
-test('a title search selects its media category and Back returns directly to the title', async () => {
+test('hidden Search keeps incoming data and redraws only on return', () => {
+  const view = new SearchView(new Element('main'), {});
+  let draws = 0;
+  view.drawResults = () => { draws++; };
+  view.searches.set(1, { id: 1, query: 'Fixture', categories: [] });
+  view.show(1);
+  view.hide();
+  view.handleThumbnail({ key: 'one', image: 'data:image/png;base64,AAA' });
+  view.handlePrefetched({ key: 'one' });
+  view.refreshQueuedStates();
+  assert.equal(draws, 1);
+  view.show(1);
+  assert.equal(draws, 2);
+  assert.ok(view.thumbnails.has('one') && view.prefetched.has('one'));
+});
+
+test('preview requests coalesce and late frames cannot overwrite newer or cancelled preloads', async () => {
+  const requests = [];
+  const view = new SearchView(new Element('main'), { api: { previewFrame() {
+    const pending = Promise.withResolvers();
+    requests.push(pending);
+    return pending.promise;
+  } } });
+  const ready = (infoHash) => view.setPreload({ infoHash, phase: 'ready' });
+  ready('first');
+  ready('first');
+  ready('next');
+  assert.equal(requests.length, 2);
+  requests[1].resolve({ infoHash: 'next' });
+  await Promise.resolve();
+  requests[0].resolve({ infoHash: 'first' });
+  await Promise.resolve();
+  assert.equal(view.frame.infoHash, 'next');
+  ready('last');
+  view.setPreload(null);
+  requests[2].resolve({ infoHash: 'last' });
+  await Promise.resolve();
+  assert.equal(view.frame, null);
+});
+
+test('a title search starts on All and Back returns directly to the title', async () => {
   const categories = [];
   const nav = new Nav({ view: 'title', key: 'test', title: 'Fixture' });
   const search = new SearchView(new Element('main'), {
@@ -114,11 +154,35 @@ test('a title search selects its media category and Back returns directly to the
   });
   for (const kind of ['tv', 'movie']) {
     nav.go({ view: 'search', searchId: null });
-    await search.search('Fixture', { kind, replaceEntry: true });
+    search.category.choose(kind === 'tv' ? '2' : '1');
+    await search.search('Fixture', { replaceEntry: true });
+    assert.equal(search.category.value, '0');
     nav.back();
     assert.equal(nav.current.view, 'title');
   }
-  assert.deepEqual(categories, [[5000], [2000]]);
+  assert.deepEqual(categories, [[], []]);
+});
+
+test('a manual category applies to the submitted search only', async () => {
+  const requests = [];
+  const view = new SearchView(new Element('main'), {
+    api: { searchTorrents: async (_, { categories }) => requests.push(categories) },
+    onSearchStarted: () => {}, onError: assert.fail,
+  });
+  view.input.value = 'Fixture';
+  view.category.choose('2');
+  view.form.events.submit({ preventDefault() {} });
+  await Promise.resolve();
+  view.show(1);
+  assert.equal(view.category.value, '2');
+  view.input.value = 'New query';
+  view.input.events.input();
+  assert.equal(view.category.value, '0');
+  view.form.events.submit({ preventDefault() {} });
+  assert.deepEqual(requests, [[5000], []]);
+  view.category.choose('1');
+  view.show(null);
+  assert.equal(view.category.value, '0');
 });
 
 test('Filter titles keeps the text field mounted while typing and when new sources arrive', () => {
@@ -127,8 +191,10 @@ test('Filter titles keeps the text field mounted while typing and when new sourc
   root.connected = true;
   const search = { filters: { ...DEFAULT_FILTERS }, expanded: new Set(), progress: { done: false, response: { results: [result], indexers: [] } } };
   const view = Object.assign(Object.create(SearchView.prototype), {
-    results: root, currentId: 1, searches: new Map([[1, search]]), rowCache: new Map(), renderResult: () => new Element('li'),
+    visible: true, results: root, currentId: 1, searches: new Map([[1, search]]), rowCache: new Map(), renderResult: () => new Element('li'),
   });
+  const scheduled = [];
+  view.schedulePrefetch = () => scheduled.push(search.filters.text);
   view.drawResults(false);
   const input = root.querySelector('input');
   input.focus();
@@ -139,6 +205,7 @@ test('Filter titles keeps the text field mounted while typing and when new sourc
     assert.equal(document.activeElement, input);
     assert.equal(search.filters.text, text);
   }
+  assert.deepEqual(scheduled, ['f', 'fi', 'fix']);
   result.indexers.push('B');
   view.drawResults(true);
   assert.equal(document.activeElement, input);
@@ -154,14 +221,17 @@ test('Search keeps active filters accessible when their results disappear', () =
   const response = { results: [video, audio], indexers: [] };
   const search = { filters: { ...DEFAULT_FILTERS, indexer: 'B', kind: 'audio' }, expanded: new Set(), progress: { done: false, response } };
   const view = Object.assign(Object.create(SearchView.prototype), {
-    results: root, currentId: 1, searches: new Map([[1, search]]), rowCache: new Map(), renderResult: () => new Element('li'),
+    visible: true, results: root, currentId: 1, searches: new Map([[1, search]]), rowCache: new Map(), renderResult: () => new Element('li'),
   });
   view.drawResults(false);
   response.results.pop();
   view.drawResults(true);
   const { indexer, kind, reset } = view.filterControls;
   assert.deepEqual([indexer.button.hidden, kind.button.hidden, indexer.value, kind.value], [false, false, 'B', 'audio']);
+  let rescheduled = false;
+  view.schedulePrefetch = () => { rescheduled = true; };
   reset.events.click();
+  assert.equal(rescheduled, true);
   assert.deepEqual([indexer.button.hidden, kind.button.hidden, indexer.value, kind.value], [true, true, '', 'any']);
 });
 
@@ -193,4 +263,19 @@ test('Search restores focus and blocks duplicate Download while replacing a busy
   assert.equal(replacement.getAttribute('aria-disabled'), 'true');
   replacement.events.click();
   assert.equal(downloads, 1);
+});
+
+test('a delayed thumbnail replaces a poster without rebuilding unchanged rows', () => {
+  const view = new SearchView(new Element('main'), { queuedState: () => null, isBusy: () => false });
+  const row = { key: 'one', title: 'Fixture' };
+  const search = { expanded: new Set() };
+  view.buildResult = (_, __, { picture }) => ({ picture });
+  view.posters.set(row.key, 'poster.jpg');
+  const poster = view.renderResult(row, search);
+  assert.equal(poster.picture, 'poster.jpg');
+  const image = 'data:image/png;base64,AAA';
+  view.handleThumbnail({ key: row.key, image });
+  const updated = view.renderResult(row, search);
+  assert.equal(updated.picture, image);
+  assert.equal(view.renderResult(row, search), updated);
 });

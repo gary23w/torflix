@@ -154,6 +154,7 @@ export class SearchView {
     this.prefetched = new Set();
     /** The preloaded best pick's video, for a frame of its start. */
     this.frame = null;
+    this.previewRequest = null;
     this.frameFailed = null;
     this.prefetchTimer = null;
     this.held = false;
@@ -169,13 +170,20 @@ export class SearchView {
 
   render() {
     this.input = h('input', { type: 'search', placeholder: 'Search for a film, show, album, lecture…', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Search' });
-    this.category = new ChoiceField('Category', CATEGORIES.map((c, i) => [String(i), c.label]));
+    this.category = new ChoiceField('Category', CATEGORIES.map((c, i) => [String(i), c.label]), {
+      onSelect: () => { this.restoredCategory = false; },
+    });
+    // A category restored with Back belongs to that query, not the next one.
+    this.input.addEventListener('input', () => {
+      if (this.restoredCategory) this.category.value = '0';
+      this.restoredCategory = false;
+    });
     this.form = h(
       'form.search-form',
       {
         onsubmit: (e) => {
           e.preventDefault();
-          this.search(this.input.value);
+          this.search(this.input.value, { categories: CATEGORIES[Number(this.category.value)].ids });
         },
       },
       h('div.search-box', null, this.input, this.category.button),
@@ -187,7 +195,7 @@ export class SearchView {
       null,
       h('h1', null, 'Torflix'),
       this.form,
-      h('p.search-hint', null, 'Or paste a magnet link or a .torrent link here. Search asks a public index; what you play is your responsibility.'),
+      h('p.search-hint', null, 'Or paste a magnet link or a .torrent link here. Search asks public indexes; what you play is your responsibility.'),
       this.recent,
     );
     this.results = h('section.results', { 'aria-label': 'Search results' });
@@ -221,15 +229,12 @@ export class SearchView {
     this.currentId = searchId;
     const s = this.current;
     this.hero.classList.toggle('compact', s !== null);
-    if (s) {
-      this.input.value = s.query;
-      const ci = CATEGORIES.findIndex((c) => JSON.stringify(c.ids) === JSON.stringify(s.categories));
-      this.category.value = String(Math.max(0, ci));
-    }
+    if (s) this.input.value = s.query;
+    this.setCategories(s?.categories ?? []);
     this.renderResults();
     this.schedulePreload();
     this.schedulePrefetch();
-    if (s?.progress && !this.hasCurrentSettings(s.progress)) this.search(s.query, { replaceEntry: true });
+    if (s?.progress && !this.hasCurrentSettings(s.progress)) this.search(s.query, { categories: s.categories, replaceEntry: true });
   }
 
   hide() {
@@ -294,7 +299,13 @@ export class SearchView {
     if (this.current) this.renderResults(true);
   }
 
-  async search(text, { replaceEntry = false, kind } = {}) {
+  setCategories(categories) {
+    const index = CATEGORIES.findIndex((c) => JSON.stringify(c.ids) === JSON.stringify(categories));
+    this.category.value = String(Math.max(0, index));
+    this.restoredCategory = index > 0;
+  }
+
+  async search(text, { replaceEntry = false, categories = [] } = {}) {
     const query = text.trim();
     if (!query) return;
     const request = ++this.searchRequest;
@@ -308,11 +319,7 @@ export class SearchView {
       }
       return;
     }
-    if (kind !== undefined) {
-      const label = kind === 'tv' ? 'TV' : kind === 'movie' ? 'Movies' : 'All';
-      this.category.value = String(CATEGORIES.findIndex((category) => category.label === label));
-    }
-    const categories = CATEGORIES[Number(this.category.value)]?.ids ?? [];
+    this.setCategories(categories);
     rememberSearch(query);
     this.renderRecent();
     let id;
@@ -362,18 +369,21 @@ export class SearchView {
 
   setPreload(status) {
     this.preload = status;
-    if (status && status.phase === 'ready') {
-      if (this.frame?.infoHash !== status.infoHash) {
-        this.api.previewFrame().then(
-          (frame) => {
-            this.frame = frame;
-            if (this.current) this.renderResults(true);
-          },
-          () => {},
-        );
-      }
-    } else if (!status || status.phase === 'cancelled' || status.phase === 'failed' || this.frame?.infoHash !== status.infoHash) {
+    if (!status || status.phase === 'cancelled' || status.phase === 'failed' || this.frame?.infoHash !== status.infoHash) {
       this.frame = null;
+    }
+    if (status?.phase !== 'ready') this.previewRequest = null;
+    else if (!this.frame && this.previewRequest?.infoHash !== status.infoHash) {
+      this.previewRequest = status;
+      this.api.previewFrame().then((frame) => {
+        if (this.previewRequest !== status) return;
+        this.previewRequest = null;
+        if (frame?.infoHash !== status.infoHash) return;
+        this.frame = frame;
+        if (this.current) this.renderResults(true);
+      }, () => {
+        if (this.previewRequest === status) this.previewRequest = null;
+      });
     }
     if (this.current) this.renderResults(true);
   }
@@ -417,6 +427,8 @@ export class SearchView {
    * this one is done, not inside it.
    */
   renderResults(soft = false) {
+    // Keep late updates in memory. show() redraws the current snapshot on return.
+    if (!this.visible) return;
     if (this.rendering) {
       this.renderAgain = this.renderAgain === null ? soft : this.renderAgain && soft;
       return;
@@ -439,7 +451,7 @@ export class SearchView {
     if (!this.hasCurrentSettings(p)) {
       return replace(this.results,
         h('p.empty', null, 'The search settings have changed.'),
-        h('button.btn.small', { type: 'button', onclick: () => this.search(s.query, { replaceEntry: true }) }, 'Search again'));
+        h('button.btn.small', { type: 'button', onclick: () => this.search(s.query, { categories: s.categories, replaceEntry: true }) }, 'Search again'));
     }
     const focused = this.results.contains(document.activeElement) ? document.activeElement : null;
     const action = focused?.dataset.resultAction;
@@ -549,6 +561,7 @@ export class SearchView {
     const set = (patch) => {
       Object.assign(f, patch);
       this.renderResults(true);
+      this.schedulePrefetch();
     };
     const indexers = new Set(s.progress.response.results.flatMap((r) => r.indexers));
     if (f.indexer) indexers.add(f.indexer);
@@ -600,11 +613,11 @@ export class SearchView {
     const frameUrl = r.bestPick && this.frame && this.frame.infoHash === r.infoHash && this.frameFailed !== this.frame.url && framePossible(r.quality) ? this.frame.url : null;
     const ready = !preloaded && this.prefetched.has(r.key);
     // Everything the row is built from; an unchanged row is reused, so pictures and the frame never reload.
-    const signature = JSON.stringify([r.title, r.link, r.infoHash, r.seeders, r.peers, r.sizeBytes, r.indexers, r.health, r.reason, r.bestPick, r.suspicious, r.published, open, queued, busy, preloaded, picture !== null, frameUrl, ready]);
+    const signature = JSON.stringify([r.title, r.link, r.infoHash, r.seeders, r.peers, r.sizeBytes, r.indexers, r.health, r.reason, r.bestPick, r.suspicious, r.published, open, queued, busy, preloaded, frameUrl, ready]);
     const cached = this.rowCache.get(r.key);
-    if (cached && cached.signature === signature) return cached.el;
+    if (cached && cached.signature === signature && cached.picture === picture) return cached.el;
     const el = this.buildResult(r, s, { open, queued, busy, preloaded, picture, frameUrl, ready });
-    this.rowCache.set(r.key, { el, signature });
+    this.rowCache.set(r.key, { el, signature, picture });
     return el;
   }
 

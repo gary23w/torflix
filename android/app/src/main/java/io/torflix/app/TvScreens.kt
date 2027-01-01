@@ -307,7 +307,9 @@ class BrowseScreen(app: TvShell) : TvScreen(app) {
     private fun keepInView() {
         if (row < 0 || row >= rows.size) return
         val r = rows[row]
-        val first = scrolled[r.id] ?: return
+        if (r.id !in scrolled) return
+        // A live refresh can shorten the row, and resizing changes how many cards fit.
+        val first = firstCard(row, visibleCards)
         cols[r.id] = col().coerceIn(first, min(r.items.size - 1, first + visibleCards - 1))
     }
 
@@ -363,7 +365,10 @@ class BrowseScreen(app: TvShell) : TvScreen(app) {
 
     override fun draw(c: Canvas) {
         shownRows.clear()
-        val narrow = app.narrow
+        // Stack the artwork above the rows only if a whole card fits below the title.
+        val bottom = app.w * 9 / 16
+        val stackedRowsTop = bottom - 24 + 214
+        val narrow = app.narrow && app.h >= app.w && app.h >= stackedRowsTop + 36 + 180
         val m = app.margin
         val item = shown()
         val meta = item.obj("meta")
@@ -373,11 +378,10 @@ class BrowseScreen(app: TvShell) : TvScreen(app) {
         val cardH: Float
         if (narrow) {
             // Held upright: the picture across the top, the title under it, the rows below.
-            val bottom = app.w * 9 / 16
             if (app.backdrop(c, meta, RectF(0f, 0f, app.w, bottom))) app.fadeBackdrop(c, 0f, bottom, side = false)
             app.fadeTop(c)
             infoTop = bottom - 24
-            rowsTop = infoTop + 214
+            rowsTop = stackedRowsTop
             cardH = 180f
         } else {
             // The focused title, large, with its picture behind the right side.
@@ -387,7 +391,7 @@ class BrowseScreen(app: TvShell) : TvScreen(app) {
             cardH = min(POSTER_H, app.h - rowsTop - 60).coerceAtLeast(120f)
         }
         app.header(c)
-        drawNav(c, narrow)
+        drawNav(c, app.narrow)
         if (item != null) {
             val title = pick(meta.str("title"), item.str("title")) ?: ""
             val facts = mutableListOf(pick(meta.str("year"), item.str("year")) ?: "")
@@ -404,8 +408,9 @@ class BrowseScreen(app: TvShell) : TvScreen(app) {
                 app.text(c, app.fonts.fit(line, 18, width), m, infoTop + 72, 18, GREEN)
                 for ((i, t) in app.fonts.wrap(meta.str("overview"), 19, width, 3).withIndex()) app.text(c, t, m, infoTop + 104 + i * 26, 19, TEXT)
             } else {
-                app.text(c, app.fonts.fit(title, 40, 640f, true), m, infoTop, 40, TEXT, bold = true)
-                app.text(c, factLine, m, 160f, 20, MUTED)
+                val width = min(640f, app.w - 2 * m)
+                app.text(c, app.fonts.fit(title, 40, width, true), m, infoTop, 40, TEXT, bold = true)
+                app.text(c, if (app.narrow) app.fonts.fit(factLine, 20, width) else factLine, m, 160f, 20, MUTED)
                 app.text(c, line, m, 192f, 20, GREEN)
                 val lines = ((rowsTop - 30 - 236) / 28).toInt().coerceIn(0, 4)
                 for ((i, t) in app.fonts.wrap(meta.str("overview"), 20, 600f, lines).withIndex()) app.text(c, t, m, 236f + i * 28, 20, TEXT)
@@ -460,7 +465,12 @@ class BrowseScreen(app: TvShell) : TvScreen(app) {
         val col = col(ri)
         val visible = max(1, ((app.w - m) / (cardW + CARD_GAP)).toInt())
         visibleCards = visible
-        val first = firstCard(ri, visible)
+        var first = firstCard(ri, visible)
+        if (ri == row && r.id in scrolled) {
+            // A resize or refresh may have put the focused title outside the swiped window.
+            first = first.coerceIn(col - visible + 1, col)
+            scrolled[r.id] = first
+        }
         var x = m
         for (ci in first until min(r.items.size, first + visible + 1)) {
             val item = r.items[ci]
@@ -2124,6 +2134,7 @@ class PlayerScreen(app: TvShell, req: JSONObject, private val title: String, pri
         val current = info ?: return
         if (switching || current.yes("offlineOnly") || (!smart && !manual)) return
         switching = true
+        if (manual) notice("Looking for another copy\u2026")
         val ask = JSONObject().put("name", current.str("torrentName") ?: current.str("fileName"))
             .put("path", current.str("filePath")).put("episode", current.obj("episode") ?: req.obj("episode"))
             .put("manual", manual).put("tried", org.json.JSONArray(tried))

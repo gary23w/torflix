@@ -127,9 +127,15 @@ export class Titles {
     this.copies = new Map();
   }
 
+  #cached(key) {
+    const entry = this.copies.get(key);
+    if (entry && entry.scope === this.search?.providerScope && Date.now() - entry.at < COPIES_TTL_MS) return entry;
+    this.copies.delete(key);
+    return null;
+  }
+
   #known(key) {
-    const c = this.copies.get(key);
-    return c && c.scope === this.search?.providerScope && Date.now() - c.at < COPIES_TTL_MS ? c.torrents : [];
+    return this.#cached(key)?.torrents ?? [];
   }
 
   #edition(req) {
@@ -144,9 +150,7 @@ export class Titles {
   #seriesYears(req, copies = []) {
     if (req.kind !== 'tv') return new Set();
     const key = titleKey(req.title);
-    const cached = this.copies.get(req.key);
-    const known = cached && cached.scope === this.search?.providerScope && Date.now() - cached.at < COPIES_TTL_MS ? cached.years : [];
-    const years = new Set(known);
+    const years = new Set(this.#cached(req.key)?.years);
     if (Number.isInteger(req.year)) years.add(req.year);
     for (const t of this.browse.titles.values()) {
       if (t.kind === 'tv' && titleKey(t.title) === key && Number.isInteger(t.year)) years.add(t.year);
@@ -183,7 +187,14 @@ export class Titles {
     const matches = forEdition(req, fresh, years).filter((copy) => matchesAudioLanguage(copy, audioLanguage));
     const known = forEdition(req, this.#known(req.key), years).filter((copy) => matchesAudioLanguage(copy, audioLanguage));
     const torrents = mergeTorrents(known, matches);
-    this.copies.set(req.key, { at: Date.now(), scope: this.search?.providerScope, torrents, years });
+    // Entries are ordered by their last refresh, so only inspect the expired prefix.
+    const now = Date.now();
+    for (const [key, entry] of this.copies) {
+      if (now - entry.at < COPIES_TTL_MS) break;
+      this.copies.delete(key);
+    }
+    this.copies.delete(req.key);
+    this.copies.set(req.key, { at: now, scope: this.search?.providerScope, torrents, years });
     return mergeTorrents(matches);
   }
 

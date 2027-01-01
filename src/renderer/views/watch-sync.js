@@ -55,9 +55,12 @@ export class WatchSyncView {
     const previousInvite = this.status?.invite?.expires;
     this.status = status;
     const { paired, online, invite, issue } = status;
-    const message = paired ? (online ? 'Connected. Watch progress syncs automatically.' : issue ?? 'Waiting for the paired device.') : '';
+    const message = paired && online ? 'Connected. Watch progress syncs automatically.'
+      : issue ?? (paired ? 'Waiting for the paired device.' : '');
     setIfChanged(this.statusLine, 'textContent', message);
     this.statusLine.hidden = !message;
+    // A failed action can arrive before its status event or after it.
+    if (message && this.error.textContent === message) this.error.hidden = true;
     this.connection.hidden = !status.port;
     const mode = status.routed ? 'Trusted subnets' : 'Same subnet';
     const peer = status.peer ? ' · ' + status.peer : '';
@@ -93,7 +96,7 @@ export class WatchSyncView {
       this.setStatus(await action());
     } catch (error) {
       this.error.textContent = error.message;
-      this.error.hidden = false;
+      this.error.hidden = this.statusLine.textContent === error.message;
     } finally {
       this.busy = false;
       for (const button of [this.submit, this.showCode, this.disconnect]) button.removeAttribute('aria-disabled');

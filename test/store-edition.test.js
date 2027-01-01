@@ -20,6 +20,44 @@ function withDir(fn) {
   };
 }
 
+test('missing indexes default on while saved choices survive a restart', withDir(async (dir) => {
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ search: { theRarBg: false, knaben: false } }));
+  const { search } = new SettingsStore(dir, dir).settings;
+  assert.equal(search.theRarBg, false);
+  assert.equal(search.knaben, false);
+  assert.equal(search.thePirateBay, true);
+  assert.equal(search.kickassTorrents, true);
+  assert.equal(search.knaben1337x, true);
+}));
+
+test('restart notices track only saved settings still different from startup', withDir(async (dir) => {
+  const s = new SettingsStore(dir, dir);
+  const folder = path.join(dir, 'downloads');
+  const peer = (enabled) => ({ network: { incomingPeers: { enabled } } });
+  assert.deepEqual(s.update({ storage: { downloadDir: dir } }).restartRequired, []);
+  s.update({ storage: { downloadDir: folder } });
+  assert.deepEqual(s.update(peer(true)).restartRequired, ['storage.downloadDir', 'network.incomingPeers.enabled']);
+  assert.deepEqual(s.update(peer(false)).restartRequired, ['storage.downloadDir']);
+  assert.throws(() => s.update({ storage: { downloadDir: null }, search: { resultsPerSearch: 0 } }));
+  assert.deepEqual(s.view().restartRequired, ['storage.downloadDir']);
+  const restarted = new SettingsStore(dir, dir);
+  assert.deepEqual(restarted.view().restartRequired, []);
+  assert.deepEqual(restarted.update({ storage: { downloadDir: null } }).restartRequired, ['storage.downloadDir']);
+  assert.deepEqual(restarted.update({ storage: { downloadDir: folder } }).restartRequired, []);
+}));
+
+test('restart notices compare with the folder opened after startup recovery', withDir(async (dir) => {
+  const original = path.join(dir, 'unavailable');
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ storage: { downloadDir: original } }));
+  const s = new SettingsStore(dir, dir);
+  // Mirror createCore recovering to the default folder.
+  s.update({ storage: { downloadDir: null } });
+  s.activeDownloadDir = dir;
+  s.restartRequired.delete('storage.downloadDir');
+  assert.deepEqual(s.update({ storage: { downloadDir: original } }).restartRequired, ['storage.downloadDir']);
+  assert.deepEqual(s.update({ storage: { downloadDir: null } }).restartRequired, []);
+}));
+
 // What core.js passes on a computer: the direct download switches the bridge on, a store
 // edition does not and adds its locks.
 const direct = { shareAfterWatching: true, bridge: true };

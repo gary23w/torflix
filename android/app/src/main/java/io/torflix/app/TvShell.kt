@@ -3,6 +3,7 @@
 package io.torflix.app
 
 import android.annotation.SuppressLint
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -304,6 +305,16 @@ class TvShell(private val host: MainActivity) : View(host) {
     fun quit() = host.leave()
 
     override fun onSizeChanged(width: Int, height: Int, oldw: Int, oldh: Int) {
+        updateFrame(width, height)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // MainActivity handles density changes even when the view stays the same pixel size.
+        if (width > 0 && height > 0) updateFrame(width, height)
+    }
+
+    private fun updateFrame(width: Int, height: Int) {
         scale = if (isTv) {
             min(width, height) / 720f
         } else {

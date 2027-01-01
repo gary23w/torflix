@@ -12,7 +12,7 @@ export function startPhoneNavigation({ nav }) {
   /** The last control focused anywhere, to find its stand-in when a redraw replaces it. */
   let last = null;
   /** The control last focused on each page outside its menus and panels, to come back to it. */
-  const lastOnPage = new Map();
+  const lastOnPage = new WeakMap();
   /** The control last focused in each row of cards or set of buttons (see `entryPoint`). */
   const groupMemory = new WeakMap();
 
@@ -23,13 +23,17 @@ export function startPhoneNavigation({ nav }) {
     if (group) groupMemory.set(group, e.target);
     if (overlay()?.contains(e.target)) return;
     const page = pageKey(e.target.closest('.view'));
-    if (page) lastOnPage.set(page, e.target);
+    if (page) lastOnPage.set(page, {
+      el: new WeakRef(e.target),
+      key: e.target.dataset.key,
+      row: e.target.closest('[data-row]')?.dataset.row,
+    });
   });
 
-  /** Which page a view shows: its name, and for a title page which title (each is its own). */
+  // Use the persistent view element except for titles, whose history entries
+  // own their focus memory. A redraw can release the old control and its DOM.
   function pageKey(view) {
-    const name = view?.dataset.view;
-    return name === 'title' ? `title:${nav.current?.key ?? ''}` : name;
+    return view?.dataset.view === 'title' ? nav.current : view;
   }
 
   function move(dir) {
@@ -54,11 +58,12 @@ export function startPhoneNavigation({ nav }) {
     // its first card still reaches the rail).
     const row = dir === 'left' || dir === 'right' ? current.closest('.poster-row') : null;
     const along = row ? focusables(row).filter((el) => el !== current) : null;
-    const pool = along && (dir === 'right' || along.some((el) => el.getBoundingClientRect().right <= current.getBoundingClientRect().left + 1)) ? along : focusables(scope);
+    const from = current.getBoundingClientRect();
+    const pool = along && (dir === 'right' || along.some((el) => el.getBoundingClientRect().right <= from.left + 1)) ? along : focusables(scope);
     const candidates = pool
       .filter((el) => el !== current && (dir === 'left' || dir === 'right' || rail?.contains(el) === inRail))
       .map((el) => ({ rect: el.getBoundingClientRect(), item: el }));
-    const next = pickNext(current.getBoundingClientRect(), candidates, dir);
+    const next = pickNext(from, candidates, dir);
     if (!next) {
       // Up with nothing above: the top of the page (the hero, a title's poster) comes into view.
       const view = current.closest('.view');
@@ -135,13 +140,20 @@ export function startPhoneNavigation({ nav }) {
       return document.activeElement === last.el;
     }
     const scope = overlay() ?? document.querySelector('.view.active') ?? document.body;
-    const near = (el) => {
+    const rail = document.getElementById('rail');
+    const candidates = focusables(scope);
+    if (rail && !scope.contains(rail)) candidates.push(...focusables(rail));
+    let standIn = null;
+    let nearest = Infinity;
+    for (const el of candidates) {
+      if (signature(el) !== last.sig) continue;
       const r = el.getBoundingClientRect();
-      return Math.hypot(r.left - last.rect.left, r.top - last.rect.top);
-    };
-    const standIn = [...focusables(scope), ...focusables(document.getElementById('rail') ?? scope)]
-      .filter((el) => signature(el) === last.sig)
-      .sort((a, b) => near(a) - near(b))[0];
+      const distance = Math.hypot(r.left - last.rect.left, r.top - last.rect.top);
+      if (distance < nearest) {
+        nearest = distance;
+        standIn = el;
+      }
+    }
     if (!standIn) return false;
     focus(standIn);
     return document.activeElement === standIn;
@@ -158,11 +170,12 @@ export function startPhoneNavigation({ nav }) {
     const scope = overlay();
     if (current instanceof HTMLElement && current !== document.body && shown(current) && (!scope || scope.contains(current))) return;
     const view = document.querySelector('.view.active');
-    const before = view && !scope ? lastOnPage.get(pageKey(view)) : null;
+    const saved = view && !scope ? lastOnPage.get(pageKey(view)) : null;
+    const before = saved?.el.deref();
     if (before?.isConnected && view.contains(before) && shown(before)) return focus(before);
-    const key = before?.dataset.key;
+    const key = saved?.key;
     if (view && !scope && key) {
-      const row = before.closest('[data-row]')?.dataset.row;
+      const row = saved.row;
       const same = (row ? view.querySelector(`[data-row="${CSS.escape(row)}"] [data-key="${CSS.escape(key)}"]`) : null) ?? view.querySelector(`[data-key="${CSS.escape(key)}"]`);
       if (same && shown(same)) return focus(same);
     }
@@ -177,12 +190,15 @@ export function startPhoneNavigation({ nav }) {
    */
   function focusFirst(scope) {
     const typing = (el) => (el.matches('input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea') ? 1 : 0);
-    const first = focusables(scope).sort((a, b) => {
-      const ra = a.getBoundingClientRect();
-      const rb = b.getBoundingClientRect();
-      return typing(a) - typing(b) || ra.top - rb.top || ra.left - rb.left;
-    })[0];
-    if (first) focus(first);
+    let first = null;
+    for (const el of focusables(scope)) {
+      const rank = typing(el);
+      const { top, left } = el.getBoundingClientRect();
+      if (!first || (rank - first.rank || top - first.top || left - first.left) < 0) {
+        first = { el, rank, top, left };
+      }
+    }
+    if (first) focus(first.el);
     else if (scope !== document.body) focusFirst(document.body);
   }
 

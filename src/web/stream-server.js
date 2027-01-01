@@ -56,8 +56,9 @@ export class StreamServer {
     this.streams = new Map();
     /** `(streamId, fileIndex) => Promise<string>`: a subtitle file as SRT (set by core.js). */
     this.subtitleSrt = null;
-    /** The running audio conversion of each stream (one at a time): its worker. */
+    /** Ends both the worker and its open service worker response, one per stream. */
     this.conversions = new Map();
+    this.listener = null;
     this.keepalive = null;
     this.debug = false;
   }
@@ -65,28 +66,41 @@ export class StreamServer {
   /** Registers the worker and waits until it answers for this page. */
   async listen() {
     if (!('serviceWorker' in navigator)) throw new Error('This browser has no service workers, which Torflix needs to play video.');
-    await navigator.serviceWorker.register(new URL('sw.js', this.base), { scope: this.base });
-    await navigator.serviceWorker.ready;
-    if (!navigator.serviceWorker.controller) {
+    this.listener?.abort();
+    this.listener = new AbortController();
+    const { signal } = this.listener;
+    const sw = navigator.serviceWorker;
+    await sw.register(new URL('sw.js', this.base), { scope: this.base });
+    await sw.ready;
+    if (signal.aborted) return 0;
+    if (!sw.controller) {
       await new Promise((resolve) => {
-        navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true });
-        setTimeout(resolve, 4000);
+        const done = () => {
+          clearTimeout(timer);
+          sw.removeEventListener('controllerchange', done);
+          signal.removeEventListener('abort', done);
+          resolve();
+        };
+        const timer = setTimeout(done, 4000);
+        sw.addEventListener('controllerchange', done);
+        signal.addEventListener('abort', done);
       });
     }
+    if (signal.aborted) return 0;
     // A forced reload (Ctrl+Shift+R) leaves the page without its worker for as long as it is
     // open: every video address would then answer "not found". A plain reload gets the worker
     // back, so do that once.
-    if (!navigator.serviceWorker.controller && mayReload(sessionStorage, Date.now())) {
+    if (!sw.controller && mayReload(sessionStorage, Date.now())) {
       location.reload();
       await new Promise(() => {});
     }
-    navigator.serviceWorker.addEventListener('message', (event) => {
+    sw.addEventListener('message', (event) => {
       if (event.data?.type !== 'tp-stream' || !event.ports[0]) return;
       this.#handle(event.data, event.ports[0]).catch((err) => {
         console.error('[stream] request failed:', err?.message ?? err);
         event.ports[0].postMessage({ type: 'end', error: 'failed' });
       });
-    });
+    }, { signal });
     return 0;
   }
 
@@ -100,8 +114,7 @@ export class StreamServer {
     if (!s) return;
     for (const reader of s.pending) reader.cancel();
     for (const reader of s.internal) reader.cancel();
-    this.conversions.get(id)?.terminate();
-    this.conversions.delete(id);
+    this.conversions.get(id)?.();
     this.streams.delete(id);
     if (this.streams.size === 0) {
       clearInterval(this.keepalive);
@@ -243,13 +256,13 @@ export class StreamServer {
     if (method === 'HEAD') return head(200, headers);
     const start = Math.min(Math.max(Number(params.get('t')) || 0, 0), 1e6);
     const track = Math.min(Math.max(Math.trunc(Number(params.get('track')) || 0), 0), 64);
-    this.conversions.get(stream.id)?.terminate();
+    this.conversions.get(stream.id)?.();
     const conversion = hex(crypto.getRandomValues(new Uint8Array(8)));
     const worker = new Worker(new URL('audio-worker.js', this.base));
-    this.conversions.set(stream.id, worker);
     const finish = () => {
+      if (this.conversions.get(stream.id) !== finish) return;
+      this.conversions.delete(stream.id);
       worker.terminate();
-      if (this.conversions.get(stream.id) === worker) this.conversions.delete(stream.id);
       try {
         port.postMessage({ type: 'end' });
       } catch {
@@ -257,6 +270,7 @@ export class StreamServer {
       }
       port.close();
     };
+    this.conversions.set(stream.id, finish);
     worker.onmessage = ({ data }) => {
       if (data.error || (data.done && data.code < 0)) console.error(`[audio] conversion ended: ${data.error ?? data.code}`);
       // At the end of the file the worker closed the audio itself; this covers the rest.
@@ -295,6 +309,8 @@ export class StreamServer {
   }
 
   close() {
+    this.listener?.abort();
+    this.listener = null;
     for (const id of [...this.streams.keys()]) this.unregister(id);
     return Promise.resolve();
   }

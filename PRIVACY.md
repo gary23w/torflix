@@ -4,13 +4,13 @@ lang: en-GB
 
 # Torflix privacy information
 
-Last updated: December 9, 2026
+Last updated: January 1, 2027
 
 Torflix does not require a Torflix account and does not include advertising or telemetry. The community is optional, and has accounts (below). Its network features still send information to the services and peers described below.
 
 Torflix stores settings, playback history and resume positions, title caches, torrent metadata, and downloaded torrent data on your device. Storage and sharing behavior can be controlled in Settings. The Android application disables Android's automatic app backup.
 
-When you search or browse, Torflix sends search queries directly from your device to Knaben (`api.knaben.org`) and The Pirate Bay (`apibay.org`). Settings → Search can also enable The RarBg (`therarbg.com`) and KickassTorrents (`kickasstorrents.xyz`). The optional 1337x provider uses Knaben’s 1337x RSS search (`rss.knaben.org`). These external services may receive your IP address and request information.
+The installed app enables all five indexes by default for Search and Browse. It sends requests directly to Knaben (`api.knaben.org`), The Pirate Bay (`apibay.org`), The RarBg (`therarbg.com`), KickassTorrents (`kickasstorrents.xyz`) and 1337x via Knaben (`rss.knaben.org` and `api.knaben.org`). These services can see your IP address and request details. You can turn off individual indexes in Settings → Search. The browser app uses the metadata service to query Knaben and The Pirate Bay.
 
 For title information and artwork, Torflix sends a title's kind, name, and year to `torflix-meta.vercel.app`. The metadata service queries Wikipedia, Wikidata, and TVmaze. Its source is included in this repository under `meta/`. The service does not maintain its own database of users or requests. Its hosting platform may retain its usual request logs. If the service is disabled, unavailable or returns a different edition, Torflix may contact the information source directly. If the service cannot find a series and Torflix knows its TVmaze ID, it can request that ID directly from TVmaze. Posters load from TVmaze and Wikimedia image hosts. Requests for wide artwork send an IMDb ID to `images.metahub.space`. These services receive ordinary network request information, including your IP address.
 

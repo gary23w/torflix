@@ -42,8 +42,8 @@ Torflix in a browser), wherever you got it, and to the online services it uses.
   endorse it. Torflix is not affiliated with or endorsed by any studio, distributor, streaming
   service, torrent index or data source, and their names and marks belong to their owners.
 - **Torflix hosts no media.** It hosts, indexes and distributes no media. It is a BitTorrent
-  client with a TV-style front end: Browse and Search ask public torrent indexes (Knaben and
-  The Pirate Bay) what is listed and how many people share it, posters and descriptions come
+  client with a TV-style front end: Browse and Search ask public torrent indexes
+  what is listed and how many people share it, posters and descriptions come
   from Wikipedia, Wikidata and TVmaze, and what plays is the torrent you choose. Torflix does
   not control, check or vouch for what those indexes list: a torrent can be mislabeled, fake,
   unsuitable for some viewers, or harmful.
@@ -108,8 +108,9 @@ on a modest box.
   and cast; for a series, its seasons and episodes, with how far each was watched; and every
   copy on the swarm, the ones this TV's decoders may not play marked. **Resume** when it was
   watched before.
-- **Play starts a stream.** Switch copy tries another release of the same film or episode.
-  Undo switch returns to the previous copy at the current playback position.
+- **Play starts a stream.** Press **Up** to focus **Change copy**, then **OK** to try another
+  release of the same film or episode. **Undo change** returns to the previous copy at the
+  current playback position.
 - **The TV's own player** (Media3 ExoPlayer), which handles Matroska and HEVC on the TV's
   hardware decoder, with subtitles from the torrent. **Dolby Digital, Dolby Digital Plus, TrueHD
   and DTS sound** plays even on boxes that give apps no decoder for it: FFmpeg's audio decoders
@@ -372,9 +373,10 @@ Torflix has no telemetry. Its traffic is:
 
 - BitTorrent traffic for what you play, for the title page you are on (getting its first choice
   ready), and for what you preload, prefetch or keep sharing with those switches turned on.
-- The torrent indexes, for your searches, the Browse rows and a title page's copies. Knaben
-  and The Pirate Bay are on by default. The RarBg, KickassTorrents and Knaben's 1337x feed
-  can be enabled in Settings → Search.
+- The torrent indexes, for searches, Browse and title pages. The installed app enables
+  Knaben, The Pirate Bay, The RarBg, KickassTorrents and 1337x via Knaben by default.
+  Turn individual indexes off in Settings → Search. The browser uses Knaben and The Pirate Bay.
+  Searches start on **All** unless you choose a category for that search.
 - The Torflix metadata service (`torflix-meta.vercel.app`, the code in `meta/`), for posters
   and information about titles, with a title's kind, name and year as the only things sent. It
   asks Wikipedia, Wikidata and TVmaze, and Vercel's CDN keeps each answer for every user; it
@@ -514,7 +516,7 @@ src/main/        the services behind the window (Electron main process on the de
   streams.js     playback streams: open, stats, playback reports, subtitles, audio tracks
   media-tools.js optional FFmpeg: finding it, probing audio tracks, converting Dolby/DTS audio
   search.js      search: asks every index at once, merge, rank, cache, quiet searches
-  indexers.js    the torrent indexes searched (Knaben, The Pirate Bay), asked directly
+  indexers.js    the torrent indexes asked directly by the installed app
   browse.js      Browse rows: index queries, title grouping, enrichment
   titles.js      title pages: copies, what was watched, which copy plays an episode
   metadata.js    title information: the metadata service, else the sources; a disk cache

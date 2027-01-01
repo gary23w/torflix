@@ -207,6 +207,8 @@ class Search extends EventEmitter {
 
   /** Emits progress, at most every 150 ms (and always when done). */
   notify(force = false) {
+    // Internal lookups rank once per caller, never for intermediate progress.
+    if (!this.listenerCount('progress')) return;
     const now = Date.now();
     const wait = PROGRESS_INTERVAL_MS - (now - this.lastEmit);
     if (force || wait <= 0) {

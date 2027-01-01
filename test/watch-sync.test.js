@@ -13,6 +13,8 @@ import { localWatchSnapshot, MAX_WATCH_RECORDS, syncedWatchHistory } from '../sr
 import { WatchSync, allowsWatchPeer } from '../src/main/watch-sync.js';
 import { titleActions } from '../src/renderer/lib/title-actions.js';
 import { continueWatching } from '../src/renderer/views/browse.js';
+import { WatchSyncView } from '../src/renderer/views/watch-sync.js';
+import './helpers/renderer-dom.js';
 
 const networks = async () => [{ address: '127.0.0.1', netmask: '255.255.255.255' }];
 const networkTimeout = () => ({ signal: AbortSignal.timeout(4500) });
@@ -52,16 +54,26 @@ test('paired profiles exchange film and episode progress, resume local copies an
   let tv = device('tv', offline);
   let pc = device('pc');
   const unpaired = device('unpaired');
+  tv.sync.start();
+  pc.sync.start();
+  assert.equal(pc.sync.timer, null);
   played(tv.library, tvFilm, 1510);
   played(pc.library, pcEpisode, 782);
 
   const { invite: { codes: [code] } } = await tv.sync.makeInvite();
+  assert.equal(tv.sync.timer, null, 'an invite only needs its expiry timer');
   const wrong = code.replace(/[0-9A-F]$/, (last) => last === '0' ? '1' : '0');
   await assert.rejects(unpaired.sync.connect(wrong), /Could not sync/);
   assert.equal(tv.sync.status().paired, false);
   assert.equal(unpaired.sync.history().length, 0);
 
   assert.equal((await pc.sync.connect(code)).online, true);
+  for (const { sync } of [tv, pc]) {
+    const timer = sync.timer;
+    assert.ok(timer);
+    sync.start();
+    assert.equal(sync.timer, timer, 'starting twice keeps a single interval');
+  }
   assert.equal(tv.sync.status().online, true);
   assert.equal(tv.sync.status().invite, null);
   await assert.rejects(unpaired.sync.connect(code), /Could not sync/, 'one invite connects one device');
@@ -87,6 +99,8 @@ test('paired profiles exchange film and episode progress, resume local copies an
   assert.deepEqual(continueWatching(tv.sync.history()).find((item) => item.kind === 'tv').resumeEpisode, { season: 2, episode: 4 });
 
   await Promise.all([tv.sync.close(), pc.sync.close(), tv.library.flush(), pc.library.flush()]);
+  assert.equal(tv.sync.timer, null);
+  assert.equal(pc.sync.timer, null);
   const saved = await readFile(path.join(pc.dataDir, 'watch-sync-peer.json'), 'utf8');
   assert.doesNotMatch(saved, /magnet:|fixture\/cache|infoHash|fileIndex/);
   tv = device('tv', offline);
@@ -113,6 +127,7 @@ test('paired profiles exchange film and episode progress, resume local copies an
   assert.equal(replay.resumeSecs, 333, 'the next automatic exchange updates the running app');
 
   await pc.sync.disconnect();
+  assert.equal(pc.sync.timer, null);
   assert.equal(pc.sync.status().paired, false);
   assert.equal(result(pc.sync, series).last.resumeSecs, 782, 'disconnect restores the local view of progress');
   await pc.sync.close();
@@ -267,6 +282,37 @@ test('disconnect reports failed history removal, revokes the link and retries cl
   pc = client();
   assert.equal(pc.status().paired, false);
   assert.deepEqual(JSON.parse(await readFile(path.join(dataDir, 'watch-sync-peer.json'), 'utf8')), {});
+});
+
+test('unpaired cleanup warnings stay visible until a newer clean status arrives', () => {
+  const view = new WatchSyncView({});
+  const warning = { revision: 2, paired: false, issue: 'Could not remove peer history.' };
+  view.setStatus(warning);
+  assert.equal(view.statusLine.hidden, false);
+  assert.equal(view.statusLine.textContent, warning.issue);
+  view.setStatus({ revision: 3, paired: false });
+  view.setStatus(warning);
+  assert.equal(view.statusLine.hidden, true);
+});
+
+test('a delayed sync warning takes over its alert without hiding unrelated errors', async () => {
+  const view = new WatchSyncView({});
+  const issue = 'Could not remove peer history.';
+  await view.run(async () => { throw new Error(issue); });
+  assert.equal(view.error.hidden, false);
+  view.setStatus({ revision: 1, paired: false, issue });
+  assert.equal(view.statusLine.textContent, issue);
+  assert.equal(view.error.hidden, true);
+  view.setStatus({ revision: 2, paired: false });
+  assert.equal(view.statusLine.hidden, true);
+  assert.equal(view.error.hidden, true);
+
+  view.setStatus({ revision: 3, paired: false, issue });
+  await view.run(async () => { throw new Error(issue); });
+  assert.equal(view.error.hidden, true);
+  await view.run(async () => { throw new Error('Invalid pairing code.'); });
+  view.setStatus({ revision: 4, paired: false, issue });
+  assert.equal(view.error.hidden, false);
 });
 
 test('sync checks both resume choices against the selected local cut', () => {
