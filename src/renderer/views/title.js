@@ -97,7 +97,8 @@ export class TitleView {
     this.visit += 1;
     const tvmazeId = entry.kind === 'tv' ? tvmazeIdOf(entry) ?? titleSeriesId(seed) : null;
     const previous = this.page?.req;
-    if (this.page?.entryKey === entry.key && previous && previous.resumeFile === entry.resumeFile &&
+    if (this.page?.entryKey === entry.key && previous && (!seed || this.page.seed === seed) &&
+        previous.resumeFile === entry.resumeFile &&
         previous.resumeEpisode?.season === entry.resumeEpisode?.season && previous.resumeEpisode?.episode === entry.resumeEpisode?.episode &&
         (!tvmazeId || tvmazeId === tvmazeIdOf(previous))) {
       this.page.visible = true;
@@ -288,7 +289,7 @@ export class TitleView {
     e.secondaryLabel = h('span.label');
     e.secondary = h('button.btn', { type: 'button', hidden: true, dataset: { key: 'title-play-2' }, onclick: () => this.#press('secondary') }, e.secondaryLabel);
     e.download = this.onDownload ? h('button.btn', { type: 'button', hidden: true, dataset: { key: 'title-download' }, onclick: () => this.#press('primary', true) }, 'Download for offline') : null;
-    e.search = h('button.btn.secondary', { type: 'button', dataset: { key: 'title-search' }, onclick: () => this.onSearch(searchQuery(p.req ?? entry), (p.req ?? entry).kind) }, 'Search the index');
+    e.search = h('button.btn.secondary', { type: 'button', dataset: { key: 'title-search' }, onclick: () => this.onSearch(searchQuery(p.req ?? entry)) }, 'Search the index');
     e.linkLabel = h('span.label');
     e.link = h('button.btn.secondary', { type: 'button', hidden: true, dataset: { key: 'title-link' }, onclick: () => p.info?.link && this.api.openLink(p.info.link).catch(this.onError) }, e.linkLabel, ' ', icon(ICONS.external, { size: 12 }));
     e.warm = h('p.warm.muted', { 'aria-live': 'polite' });
@@ -746,7 +747,7 @@ export class TitleView {
     }
     if (!this.#current(p, visit, intent)) return;
     if (!action?.play) {
-      toast('No copy of this title is on the swarm right now.', { action: 'Search the index', onAction: () => this.onSearch(searchQuery(p.req), p.req.kind) });
+      toast('No copy of this title is on the swarm right now.', { action: 'Search the index', onAction: () => this.onSearch(searchQuery(p.req)) });
       return;
     }
     return this.#play(action.play, download ? this.onDownload : this.onPlay, intent);
@@ -813,7 +814,7 @@ export class TitleView {
         return undefined;
       }
       if (!found) {
-        toast(`No copy of ${label} is on the swarm right now.`, { action: 'Search the index', onAction: () => this.onSearch(`${p.req.title} S${String(play.season).padStart(2, '0')}E${String(play.episode).padStart(2, '0')}`, 'tv') });
+        toast(`No copy of ${label} is on the swarm right now.`, { action: 'Search the index', onAction: () => this.onSearch(`${p.req.title} S${String(play.season).padStart(2, '0')}E${String(play.episode).padStart(2, '0')}`) });
         return undefined;
       }
       return playWith(found, { ...start, pick: found.pick ?? null, ...(found.offlineOnly && { offlineOnly: true }) });

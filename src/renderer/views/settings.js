@@ -308,21 +308,18 @@ export class SettingsView {
 
   applySearch({ navigate = false } = {}) {
     const query = this.searchText.trim().toLocaleLowerCase();
-    const sections = [...this.root.querySelectorAll('.settings-section')];
+    for (const name of ['settings-search-section', 'settings-search-match', 'settings-search-current']) {
+      for (const el of this.root.querySelectorAll('.' + name)) el.classList.remove(name);
+    }
+    const sections = query ? this.root.querySelectorAll('.settings-section') : [];
     const matches = [];
     for (const section of sections) {
-      section.classList.remove('settings-search-section', 'settings-search-current');
       // Pairing labels and section help can sit outside a standard field.
       const targets = [
         ...section.querySelectorAll('.field'),
         ...[...section.querySelectorAll('label'), ...section.querySelectorAll('summary')].filter((el) => !el.closest('.field')),
         ...[...section.querySelectorAll('.settings-help')].filter((el) => !el.closest('.field') && !el.closest('label')),
       ];
-      for (const target of targets) {
-        target.classList.remove('settings-search-match');
-        target.classList.remove('settings-search-current');
-      }
-      if (!query) continue;
       const heading = section.querySelector('h3');
       const headingMatches = heading?.textContent.toLocaleLowerCase().includes(query);
       const fields = targets.filter((field) => {

@@ -94,9 +94,9 @@ const rail = new Rail(document.getElementById('rail'), {
   offline: offlineEnabled,
 });
 
-const searchFor = (query, kind = 'all') => {
+const searchFor = (query) => {
   nav.go({ view: 'search', searchId: null });
-  searchView.search(query, { kind, replaceEntry: true });
+  searchView.search(query, { replaceEntry: true });
 };
 /** Plays a member's post, and tells the community it was played (once a day counts). */
 function playPost(post) {
@@ -188,19 +188,15 @@ const titleView = new TitleView(views.title, {
   },
 });
 
-/** What the page that opened a title knew of it (a Browse title, a search result), by key. */
-const titleSeeds = new Map();
-
 /**
  * Opens a title's page. `t` is a Browse title, a search result read as a title, or a related
  * film (`qid`); `from` is the page it was opened from, which the rail keeps lit.
  */
 function openTitle(t, from) {
-  titleSeeds.set(t.key, t);
   const origin = from === 'title' ? (nav.current.from ?? 'browse') : from;
   nav.go({ view: 'title', key: t.key, kind: t.kind === 'tv' ? 'tv' : 'movie', title: t.title,
     year: t.year ?? null, season: t.season ?? null, resumeFile: t.resumeFile ?? null, resumeEpisode: t.resumeEpisode ?? null,
-    tvmazeId: t.kind === 'tv' ? titleSeriesId(t) : null, qid: t.qid ?? null, from: origin });
+    tvmazeId: t.kind === 'tv' ? titleSeriesId(t) : null, qid: t.qid ?? null, from: origin }, t);
 }
 
 /** A search result read as a title, to open its page. */
@@ -324,7 +320,7 @@ function applySettings(view, message) {
   browseView.setEnabled(view.settings.browse.enabled);
   browseView.setCatalogueSettings(view.settings);
   if (indexesChanged) {
-    titleSeeds.clear();
+    nav.clearTitleSeeds();
     titleView.invalidate();
     if (nav.current.view === 'search') searchView.show(nav.current.searchId ?? null);
     if (nav.current.view === 'title') titleView.show(nav.current);
@@ -397,7 +393,7 @@ function showView(entry) {
   if (leaving === 'search' && entry.view !== 'search') searchView.hide();
   if (entry.view === 'browse') browseView.show();
   if (leaving === 'title') titleView.hide(entry.view);
-  if (entry.view === 'title') titleView.show(entry, titleSeeds.get(entry.key) ?? null);
+  if (entry.view === 'title') titleView.show(entry, nav.titleSeed(entry));
   if (entry.view === 'search') searchView.show(entry.searchId ?? null);
   if (entry.view === 'files') filesView.show(entry.torrentId ?? null, { chooseDownload: entry.chooseDownload, choosePlay: entry.choosePlay });
   if (leaving === 'library' && entry.view !== 'library') libraryView.focusFile = null;

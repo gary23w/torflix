@@ -93,11 +93,14 @@ export class Social {
   }
 
   async #begin(account) {
+    // Creating, importing and connecting all await work before reaching this point.
+    if (this.account) throw new SocialError('exists', 'This Torflix already has an account.');
     this.account = account;
     try {
       await this.#signIn();
     } catch (err) {
       // An account that could not sign in is kept only when its key was made or typed here.
+      if (this.account !== account) throw err;
       if (!account.secret) this.account = null;
       await this.#save();
       throw err;
@@ -114,9 +117,13 @@ export class Social {
 
   /** Ends the session; with `forget`, removes the account (and its key) from this device. */
   async signOut({ forget = false } = {}) {
-    if (this.account?.token) await this.#request('DELETE', '/session', null, { retry: false }).catch(() => {});
-    if (forget) this.account = null;
-    else if (this.account) delete this.account.token;
+    const account = this.account;
+    if (account?.token) await this.#request('DELETE', '/session', null, { retry: false }).catch(() => {});
+    if (this.account !== account) return this.status();
+    // A new object invalidates pending requests even when keeping the same key.
+    this.account = forget || !account ? null : { ...account };
+    if (this.account) delete this.account.token;
+    this.lists = new Map();
     await this.#save();
     return this.status();
   }
@@ -127,9 +134,15 @@ export class Social {
     return this.status();
   }
 
+  #checkAccount(account) {
+    if (account !== this.account) throw new SocialError('changed', 'The community account changed.');
+  }
+
   async #signIn() {
-    const { address, secret } = this.account;
+    const account = this.account;
+    const { address, secret } = account;
     const { message } = await this.#request('GET', `/challenge?address=${address}`, null, { auth: false });
+    this.#checkAccount(account);
     const bytes = new TextEncoder().encode(message);
     // The text must be the sign-in for this address and nothing else: a service cannot have
     // the key sign something of its own choosing.
@@ -142,18 +155,32 @@ export class Social {
       if (!this.wallet?.available()) throw new SocialError('noWallet', 'The wallet this account uses was not found in this browser.');
       signature = await this.wallet.sign(bytes);
     }
+    this.#checkAccount(account);
     const session = await this.#request('POST', '/session', { address, signature: encode58(signature) }, { auth: false });
+    this.#checkAccount(account);
     this.account.token = session.token;
     this.account.name = session.user.name;
     this.account.role = session.user.role ?? 'member';
     await this.#save();
   }
 
-  async #request(method, path, body = null, { auth = true, retry = true } = {}) {
+  #service() {
     const service = String(this.serviceOf() ?? '').replace(/\/+$/, '');
     if (!service) throw new SocialError('off', 'The community is turned off (Settings).');
+    return service;
+  }
+
+  async #request(method, path, body = null, { auth = true, retry = true } = {}) {
+    const account = this.account;
+    const service = this.#service();
     if (auth && !this.account) throw new SocialError('noAccount', 'Create an account to see the community.');
-    if (auth && !this.account.token) await this.#signIn();
+    if (auth && !account.token) {
+      await this.#signIn();
+      this.#checkAccount(account);
+      if (this.#service() !== service) {
+        throw new SocialError('changed', 'The community settings changed. Try again.');
+      }
+    }
     let res;
     try {
       res = await this.fetch(`${service}/v1/social${path}`, {
@@ -166,6 +193,7 @@ export class Social {
       throw new SocialError('unreachable', `The community service could not be reached (${err?.name === 'TimeoutError' ? 'it took too long' : err?.message ?? err}).`);
     }
     const answer = await res.json().catch(() => null);
+    if (auth) this.#checkAccount(account);
     if (res.status === 401 && auth && retry) {
       // The session ran out: sign in again, once.
       delete this.account.token;
@@ -184,15 +212,21 @@ export class Social {
     // minute; doing anything in the community asks afresh. The service's database counts
     // every question.
     if (LISTS.includes(action)) {
-      const key = `${this.account?.address}|${action}|${a.tab ?? ''}`;
-      const hit = this.lists.get(key);
+      const service = this.#service();
+      const key = `${service}|${this.account?.address}|${action}|${a.tab ?? ''}`;
+      const lists = this.lists;
+      const hit = lists.get(key);
       if (hit && Date.now() - hit.at < LIST_KEEP_MS) return hit.answer;
       const answer = await this.#do(action, a);
-      this.lists.set(key, { at: Date.now(), answer });
+      lists.set(key, { at: Date.now(), answer });
       return answer;
     }
-    if (!READS.includes(action)) this.lists.clear();
-    return this.#do(action, a);
+    if (READS.includes(action)) return this.#do(action, a);
+    // Discard reads launched both before and during a mutation, including late replies.
+    this.lists = new Map();
+    const result = await this.#do(action, a);
+    this.lists = new Map();
+    return result;
   }
 
   async #do(action, a = {}) {

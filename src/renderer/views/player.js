@@ -10,6 +10,7 @@ import { ChoiceField, choosingWithin, closeChoiceMenu } from '../lib/choice-menu
 import { formatRate, formatPercent, formatTime, formatEta, formatMillis, formatBytes } from '../../shared/format.js';
 import { Ewma, bufferHealth, bufferedSeconds, etaSeconds, loadingMessage, Countdown } from '../lib/stats.js';
 import { subtitleOptions, subtitleGroups, subtitleStyle, initialSubtitle, toggledSubtitle, rememberSubtitle, rememberedSubtitle, addCues, checkSubtitleFile, SUBTITLE_ACCEPT, SUBTITLE_STYLE_CHOICES } from '../lib/subtitles.js';
+import { drawPieceMap } from '../lib/player-display.js';
 import { AudioSync } from '../lib/audio-sync.js';
 import { rememberPlayback } from '../lib/recent-playback.js';
 import { sendsNothing } from '../../shared/copies.js';
@@ -25,6 +26,18 @@ const SKIP_SECS = 5;
 const BIG_SKIP_SECS = 10;
 
 const rateLabel = (r) => `${r}×`;
+
+export function savedAudioPreferences() {
+  try {
+    const volume = Number(localStorage.getItem('tp.volume') ?? 1);
+    return {
+      volume: Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 1,
+      muted: localStorage.getItem('tp.muted') === '1',
+    };
+  } catch {
+    return { volume: 1, muted: false };
+  }
+}
 
 export class Player {
   constructor(stage, { api, settings, onEnded, onNext, onPrev, onError, nextItem, onNoData = null, onTop = null, onSwitchCopy = null, onUndoCopy = null, onUnplayable = null }) {
@@ -79,12 +92,11 @@ export class Player {
     this.viewHidden = false;
     // Volume and mute are the player's own, applied to whichever element makes the sound: the
     // video, or the converted audio when the video's own track cannot be decoded.
-    this.volume = Math.min(1, Math.max(0, Number(localStorage.getItem('tp.volume') ?? 1)));
-    this.muted = localStorage.getItem('tp.muted') === '1';
+    Object.assign(this, savedAudioPreferences());
     this.audioSync = null;
     this.audioInfo = null;
     this.audioTrack = null;
-    this.silentTimer = null;
+    this.silentCheckPending = false;
     this.countdown = new Countdown(
       (left) => this.renderUpNext(left),
       () => {
@@ -303,11 +315,6 @@ export class Player {
     this.manualSubtitle = false;
     this.defaultSubtitleChoice = null;
     this.loadSubtitleList();
-    // The audio check reads the file too. Once the video has opened, the bytes it reads are on
-    // disk: it neither waits on the swarm nor competes with the start for the connection.
-    const audioWhenOpen = () => this.info === info && this.setupAudio(info);
-    if (this.video.readyState >= 1) audioWhenOpen();
-    else this.video.addEventListener('loadedmetadata', audioWhenOpen, { once: true });
     this.renderCenter();
     this.renderControls();
     this.showControls();
@@ -323,6 +330,7 @@ export class Player {
   async setupAudio(info, { retry = false } = {}) {
     if (this.info !== info || this.audioProbeInFlight === info) return;
     this.audioProbeInFlight = info;
+    this.silentCheckPending = false;
     if (retry) {
       this.audioInfo = null;
       this.renderControls();
@@ -351,9 +359,8 @@ export class Player {
     else if (fallback) {
       this.audioTrack = fallback.n;
       this.showNotice(`No sound: this video's audio is ${fallback.codecLabel}, which the built-in player cannot decode. Install FFmpeg (for example: winget install Gyan.FFmpeg), restart Torflix, and it converts the audio as it plays.`);
-    } else if (!a.probed && !a.ffmpeg) {
-      clearTimeout(this.silentTimer);
-      this.silentTimer = setTimeout(() => this.checkSilent(info), 1000);
+    } else if (!a.probed && !a.ffmpeg && info.kind === 'video') {
+      this.silentCheckPending = true;
     }
     this.renderControls();
   }
@@ -393,14 +400,11 @@ export class Player {
     this.renderControls();
   }
 
-  checkSilent(info) {
-    if (this.info !== info) return;
+  checkSilent() {
     const v = this.video;
-    if (v.currentTime < SILENT_CHECK_SECS || v.paused) {
-      this.silentTimer = setTimeout(() => this.checkSilent(info), 1000);
-      return;
-    }
-    if (info.kind === 'video' && v.webkitAudioDecodedByteCount === 0) {
+    if (v.paused || v.seeking || v.ended || v.error || v.currentTime < SILENT_CHECK_SECS) return;
+    this.silentCheckPending = false;
+    if (v.webkitAudioDecodedByteCount === 0) {
       this.showNotice('No sound could be decoded. If this video has Dolby or DTS audio (common in WEB-DL and BluRay releases), install FFmpeg (for example: winget install Gyan.FFmpeg) and restart Torflix: it converts that audio as the video plays.');
     }
   }
@@ -435,6 +439,9 @@ export class Player {
 
   /** Closes the player's view of the stream (the stream itself is the shell's to stop). */
   unload(clearInfo = true) {
+    this.closeMediaMenu?.();
+    clearTimeout(this.hideTimer);
+    this.audioProbeInFlight = null;
     clearInterval(this.statsTimer);
     clearInterval(this.reportTimer);
     this.statsTimer = null;
@@ -451,7 +458,7 @@ export class Player {
     this.audioSync = null;
     this.audioInfo = null;
     this.audioTrack = null;
-    clearTimeout(this.silentTimer);
+    this.silentCheckPending = false;
     this.notice.hidden = true;
     this.top.querySelector('.audio-note')?.remove();
     this.video.pause();
@@ -636,6 +643,9 @@ export class Player {
   // ----- events -----
 
   onMeta() {
+    if (!this.info) return;
+    // Probe after opening so the audio check can use bytes already on disk.
+    if (!this.audioInfo) this.setupAudio(this.info);
     this.duration = Number.isFinite(this.video.duration) ? this.video.duration : 0;
     this.seek.el.setAttribute('aria-valuemax', String(Math.floor(this.duration)));
     if (this.pendingStart !== null) this.resumeFrom(this.pendingStart);
@@ -654,6 +664,8 @@ export class Player {
   }
 
   onTime() {
+    // Use playback progress instead of polling while paused, stalled or waiting for resume.
+    if (this.silentCheckPending) this.checkSilent();
     if (!this.duration || this.seek.el.classList.contains('dragging')) return;
     const f = this.video.currentTime / this.duration;
     this.seek.played.style.width = `${f * 100}%`;
@@ -1030,42 +1042,7 @@ export class Player {
   }
 
   drawPieces() {
-    const { canvas } = this.seek;
-    const s = this.stats;
-    const w = canvas.clientWidth || 600;
-    const hgt = 8;
-    if (canvas.width !== w) canvas.width = w;
-    if (canvas.height !== hgt) canvas.height = hgt;
-    const ctx = canvas.getContext('2d');
-    ctx.clearRect(0, 0, w, hgt);
-    if (!s?.pieceMap?.length) return;
-    const cells = s.pieceMap.length;
-    const cw = w / cells;
-    for (let i = 0; i < cells; i++) {
-      const v = s.pieceMap[i];
-      if (v === 0) continue;
-      ctx.fillStyle = `rgba(255,255,255,${0.18 + 0.42 * (v / 255)})`;
-      ctx.fillRect(Math.floor(i * cw), 0, Math.ceil(cw), hgt);
-    }
-    if (this.debugCanvas && this.debugOn) {
-      const dc = this.debugCanvas;
-      dc.width = dc.clientWidth || 320;
-      dc.height = 14;
-      const dctx = dc.getContext('2d');
-      dctx.fillStyle = '#222';
-      dctx.fillRect(0, 0, dc.width, dc.height);
-      const dw = dc.width / cells;
-      for (let i = 0; i < cells; i++) {
-        const v = s.pieceMap[i];
-        if (v === 0) continue;
-        dctx.fillStyle = v === 255 ? '#57b26f' : `rgba(217,180,74,${0.3 + 0.7 * (v / 255)})`;
-        dctx.fillRect(Math.floor(i * dw), 0, Math.ceil(dw), dc.height);
-      }
-      if (s.fileLength > 0) {
-        dctx.fillStyle = '#f2b45a';
-        dctx.fillRect(Math.floor((s.positionBytes / s.fileLength) * dc.width) - 1, 0, 2, dc.height);
-      }
-    }
+    drawPieceMap(this.seek.canvas, this.stats);
   }
 
   renderDebug() {
@@ -1094,7 +1071,7 @@ export class Player {
       ),
       this.debugCanvas,
     );
-    this.drawPieces();
+    if (this.debugOn) drawPieceMap(this.debugCanvas, s, true);
   }
 
   audioDebug() {

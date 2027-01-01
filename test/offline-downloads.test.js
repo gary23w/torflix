@@ -11,7 +11,7 @@ import { createCommands } from '../src/main/commands.js';
 import { Downloads } from '../src/main/downloads.js';
 import { Engine } from '../src/main/engine.js';
 import { Library } from '../src/main/library.js';
-import { OfflineDownloads } from '../src/main/offline-downloads.js';
+import { OfflineDownloads, plannedCatalogue } from '../src/main/offline-downloads.js';
 import { isVerifiedFile } from '../src/main/pieces.js';
 import { Preloader } from '../src/main/preloader.js';
 import { Prefetch } from '../src/main/prefetch.js';
@@ -21,6 +21,60 @@ import { StreamServer } from '../src/main/stream-server.js';
 import { Streams } from '../src/main/streams.js';
 
 const RESERVE = 256 * 1024 * 1024;
+
+test('restarting the download scheduler leaves only one polling interval', (t) => {
+  let polls = 0;
+  const downloads = new Downloads({
+    library: { queue: { items: [] } }, settings: { settings: { bandwidth: {} } },
+    streams: { active: () => null },
+    engine: { entries: new Map(), totals() { polls++; return { downloadBps: 0, uploadBps: 0 }; } },
+  });
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  t.after(() => downloads.stop());
+  downloads.start();
+  downloads.start();
+  t.mock.timers.tick(1000);
+  assert.equal(polls, 1);
+  downloads.stop();
+  t.mock.timers.tick(1000);
+  assert.equal(polls, 1);
+  downloads.start();
+  t.mock.timers.tick(1000);
+  assert.equal(polls, 2);
+});
+
+test('a full catalogue can only reuse slots freed by the planned low-space cleanup', () => {
+  const rows = [{ id: 'watched' }, { id: 'new' }];
+  const candidates = [
+    { streamed: true, items: [], bytes: 100 },
+    { streamed: false, items: [rows[0]], bytes: 200 },
+  ];
+  assert.deepEqual(plannedCatalogue(rows, candidates, 100), rows);
+  assert.deepEqual(plannedCatalogue(rows, candidates, 101), [rows[1]]);
+  candidates[1].bytes = 0;
+  assert.deepEqual(plannedCatalogue(rows, candidates, 101), rows);
+});
+
+test('invalid download metadata is rejected before low-space cleanup starts', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'torflix-admission-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const infoHash = 'a'.repeat(40);
+  const source = 'magnet:?xt=urn:btih:' + infoHash;
+  let cleanupChecks = 0;
+  const offline = new OfflineDownloads({
+    dataDir: dir, downloadDir: dir, freeBytes: () => RESERVE,
+    settings: { settings: { storage: { cleanWatchedOnLowSpace: true } } },
+    library: { list() { cleanupChecks++; return []; } },
+    engine: {
+      add: async () => ({ infoHash, torrent: { name: 'x'.repeat(1025) } }),
+      files: () => [{ index: 0, kind: 'video', length: 500, path: 'Film.mkv' }],
+      magnetOf: () => source, byInfoHash: () => null,
+    },
+  });
+  await assert.rejects(offline.add({ source, fileIndex: 0 }), /Bad torrent name/);
+  assert.equal(cleanupChecks, 0);
+  assert.deepEqual(offline.items, []);
+});
 
 test('checking a season queue reads its file list and each file’s progress once per pass', () => {
   const entry = { ready: true };

@@ -112,6 +112,7 @@ export class WatchSync extends EventEmitter {
     this.server = null;
     this.listenPromise = null;
     this.challenge = null;
+    this.started = false;
     this.timer = null;
     this.inviteTimer = null;
     this.controller = null;
@@ -203,14 +204,26 @@ export class WatchSync extends EventEmitter {
   }
 
   start() {
-    if (this.timer || this.closing) return;
-    if (this.link?.role === 'host') {
+    if (this.started || this.closing) return;
+    this.started = true;
+    if (this.link?.role === 'host' && !this.server) {
       this.listenPromise = this.#listen(this.link.port).catch(() => {
         if (!this.link || this.closing) return;
         this.issue = 'Could not reopen the local connection. Disconnect and pair again.';
         this.#statusChanged();
       });
-    } else void this.#poll();
+    } else if (this.link?.role === 'client') void this.#poll();
+    this.#updateTimer();
+  }
+
+  #updateTimer() {
+    // Unpaired devices have nothing to poll. Invitations have their own expiry timer.
+    if (!this.started || !this.link || this.closing) {
+      clearInterval(this.timer);
+      this.timer = null;
+      return;
+    }
+    if (this.timer) return;
     this.timer = setInterval(() => {
       if (this.link?.role === 'client') void this.#poll();
       else if (this.lastSync && !this.status().online) {
@@ -313,7 +326,7 @@ export class WatchSync extends EventEmitter {
 
   async close() {
     this.closing = true;
-    clearInterval(this.timer);
+    this.#updateTimer();
     clearTimeout(this.inviteTimer);
     this.controller?.abort();
     await this.listenPromise;
@@ -324,6 +337,7 @@ export class WatchSync extends EventEmitter {
   #saveLink(link) {
     this.linkStore.saveSync({ link });
     this.link = link;
+    this.#updateTimer();
   }
 
   #receive(remote) {

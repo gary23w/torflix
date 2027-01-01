@@ -34,6 +34,30 @@ test('Settings search finds standalone help without duplicating labels inside fi
   assert.ok(!help.classList.contains('settings-search-match'));
 });
 
+test('clearing Settings search removes highlights without collecting field targets again', () => {
+  const { section, view } = fixture();
+  const field = new Element('div', 'Playback speed');
+  field.classList.add('field');
+  section.append(new Element('h3', 'Playback'));
+  section.append(field);
+  view.searchText = 'playback';
+  view.applySearch();
+  assert.ok(section.classList.contains('settings-search-section'));
+  assert.ok(field.classList.contains('settings-search-match'));
+  const query = section.querySelectorAll.bind(section);
+  section.querySelectorAll = (selector) => {
+    assert.notEqual(selector, '.field');
+    return query(selector);
+  };
+  view.searchText = '   ';
+  view.applySearch();
+  assert.ok(!section.classList.contains('settings-search-section'));
+  assert.ok(!section.classList.contains('settings-search-current'));
+  assert.ok(!field.classList.contains('settings-search-match'));
+  assert.equal(view.searchStatus.textContent, '');
+  assert.ok(view.searchPrevious.disabled && view.searchNext.disabled);
+});
+
 test('Settings search reveals pairing options on navigation and skips unavailable controls', () => {
   const { section, view } = fixture();
   const route = new Element('label', 'Pair across trusted subnets');

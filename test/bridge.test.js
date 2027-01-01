@@ -195,6 +195,25 @@ test('disk: what was fetched for others is kept up to the allowance, the one unu
   assert.ok(engine.byInfoHash(hash(2)));
 });
 
+test('disk cleanup spares a torrent opened by its owner during an earlier removal', async () => {
+  const { bridge, engine } = await rig({ limits: { diskGb: 1 } });
+  const entries = [];
+  for (const n of [1, 2]) {
+    const entry = await engine.add('', { origin: 'bridge', infoHash: hash(n) });
+    Object.assign(entry.torrent, { length: 2 * GB, progress: 1 });
+    entries.push(entry);
+  }
+  const remove = engine.remove;
+  engine.remove = async (entry, options) => {
+    await remove(entry, options);
+    entries[1].origin = 'user';
+  };
+  await bridge.tick();
+  assert.deepEqual(engine.removed, [[hash(1), { destroyStore: true }]]);
+  assert.equal(engine.byInfoHash(hash(2)), entries[1]);
+  await bridge.stop();
+});
+
 test('switched off: it leaves the swarm, stops fetching and refuses', async () => {
   const { bridge, engine, settings, member, connect, swarm, started } = await rig();
   assert.equal(started(), true);
@@ -204,9 +223,78 @@ test('switched off: it leaves the swarm, stops fetching and refuses', async () =
   settings.settings.bridge.enabled = false;
   settings.emit('change');
   assert.equal(swarm.left, true);
+  assert.equal(bridge.timer, null);
   assert.equal(engine.byInfoHash(hash(1)).bridging, false);
   assert.equal((await bridge.consider(await m.ask(hash(1)))).why, 'off');
   await bridge.stop();
+});
+
+test('re-enabling the bridge resumes an interrupted restore without duplicating entries', async (t) => {
+  const { bridge, settings, engine } = await rig({ limits: { enabled: false } });
+  t.after(() => bridge.stop());
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const toggle = (enabled) => {
+    settings.settings.bridge.enabled = enabled;
+    settings.emit('change');
+  };
+  bridge.state.torrents = { [hash(1)]: 1, [hash(2)]: 2 };
+  const pending = Promise.withResolvers();
+  const added = [];
+  const add = engine.add;
+  engine.add = (source, opts) => {
+    added.push(opts.infoHash);
+    const entry = add(source, opts);
+    return added.length === 1 ? pending.promise : entry;
+  };
+  toggle(true);
+  t.mock.timers.tick(20_000);
+  assert.deepEqual(added, [hash(1)]);
+  toggle(false);
+  assert.equal(bridge.restoreTimer, null);
+  toggle(true);
+  pending.resolve(engine.byInfoHash(hash(1)));
+  await Promise.resolve();
+  assert.deepEqual(added, [hash(1)]);
+  t.mock.timers.tick(20_000);
+  assert.deepEqual(added, [hash(1), hash(2)]);
+});
+
+test('a late swarm join cannot revive a stopped bridge', async () => {
+  const pending = Promise.withResolvers();
+  const { bridge, settings, swarm } = await rig({ extra: { join: () => pending.promise } });
+  bridge.start();
+  assert.equal(settings.listenerCount('change'), 1);
+  const joining = bridge.joining;
+  await bridge.stop();
+  assert.equal(settings.listenerCount('change'), 0);
+  assert.equal(bridge.restoreTimer, null);
+  settings.emit('change');
+  pending.resolve(swarm);
+  await joining;
+  assert.equal(swarm.left, true);
+  assert.equal(bridge.status().waiting, false);
+  assert.equal(bridge.timer, null);
+  assert.equal((await bridge.consider({})).why, 'off');
+});
+
+test('a failed add from before a restart leaves the new session alone', async () => {
+  const { bridge, engine, settings } = await rig();
+  const pending = Promise.withResolvers();
+  const add = engine.add;
+  engine.add = () => pending.promise;
+  const request = { address: 'a', infoHash: hash(1) };
+  const old = bridge.serve(request);
+  settings.settings.bridge.enabled = false;
+  settings.emit('change');
+  settings.settings.bridge.enabled = true;
+  settings.emit('change');
+  engine.add = add;
+  const entry = await bridge.serve(request);
+  pending.reject(new Error('old add failed'));
+  await assert.rejects(old, /old add failed/);
+  assert.equal(bridge.status().fetching, 1);
+  await bridge.stop();
+  assert.equal(entry.bridging, false);
 });
 
 test('where a connection can carry the torrent, the tab is offered it and takes it over', async () => {

@@ -48,13 +48,14 @@ const LISTED_MS = 5 * 60_000;
 
 /** The first piece a torrent wants and lacks, or null. */
 export function nextNeeded(torrent) {
-  // WebTorrent keeps them in a list of its own making: something to go through, not an array.
-  const wanted = [...(torrent._selections ?? [])];
-  const from = Math.min(...wanted.map((s) => s.from + (s.offset ?? 0)));
-  if (!Number.isFinite(from)) return null;
-  const to = Math.max(...wanted.map((s) => s.to));
-  for (let i = from; i <= to; i++) if (!torrent.bitfield?.get(i)) return i;
-  return null;
+  // Selections can be out of order, with unrequested files between them.
+  let first = Infinity;
+  for (const { from, to, offset = 0 } of torrent._selections ?? []) {
+    for (let i = from + offset; i <= to && i < first; i++) {
+      if (!torrent.bitfield?.get(i)) first = i;
+    }
+  }
+  return first === Infinity ? null : first;
 }
 
 /** Whether a connected peer (not a web seed) has a piece. */

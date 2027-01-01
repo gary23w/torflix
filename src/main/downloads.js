@@ -47,6 +47,7 @@ export class Downloads {
   }
 
   start() {
+    if (this.timer !== null) return;
     this.timer = setInterval(() => {
       try {
         this.#tick();

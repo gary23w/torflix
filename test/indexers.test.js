@@ -16,6 +16,12 @@ import { Titles } from '../src/main/titles.js';
 import { releaseAudioLanguages } from '../src/shared/languages.js';
 import { INDEX_PROVIDERS } from '../src/shared/index-providers.js';
 
+function withIndexes(...enabled) {
+  const settings = defaultSettings();
+  for (const { key } of INDEX_PROVIDERS) settings.search[key] = enabled.includes(key);
+  return { settings };
+}
+
 const HASH_A = 'C39FE3EEFBDB62DA9C27EB6398FF4A7D2E26E7AB';
 const HASH_B = '9EE38ECC0105ED61B0EF93A875325AFE784B6FB5';
 
@@ -52,12 +58,25 @@ test('a Knaben hit becomes a result with Torznab categories', () => {
   assert.equal(fromKnaben(knabenHit({ title: ' ' })), null);
 });
 
+test('internal searches only rank results for the final response', async (t) => {
+  let rank;
+  const service = new SearchService({ sources: [{
+    id: 'fixture', name: 'Fixture', host: 'fixture.invalid',
+    supportsSearch(search) {
+      rank = t.mock.method(search, 'response');
+      return true;
+    },
+    search: async () => [fromKnaben(knabenHit())],
+  }] });
+  const response = await service.quick('Big Buck Bunny');
+  assert.equal(response.results.length, 1);
+  assert.equal(rank.mock.callCount(), 1);
+});
+
 test('catalogue pages respect release language, enabled providers and provider-specific genre evidence', async () => {
   const calls = [];
-  const settings = { settings: defaultSettings() };
+  const settings = withIndexes('knaben', 'theRarBg');
   settings.settings.search.audioLanguage = 'en';
-  settings.settings.search.thePirateBay = false;
-  settings.settings.search.theRarBg = true;
   const search = new SearchService({ settings, fetchImpl: async (url, opts) => {
     const u = new URL(url);
     calls.push(u.host);
@@ -83,8 +102,7 @@ test('catalogue pages respect release language, enabled providers and provider-s
 });
 
 test('Browse reads native video categories and genres, caches the lists and honours provider preferences', async () => {
-  const urls = [], settings = { settings: defaultSettings() };
-  settings.settings.search.thePirateBay = false;
+  const urls = [], settings = withIndexes('knaben');
   const search = new SearchService({ settings, fetchImpl: async (url) => {
     urls.push(url);
     if (new URL(url).host === 'knaben.org') return new Response(
@@ -103,9 +121,7 @@ test('Browse reads native video categories and genres, caches the lists and hono
 });
 
 test('a native category searches that index category and unsupported genres and years cannot certify unrelated releases', async () => {
-  const settings = { settings: defaultSettings() }, urls = [];
-  settings.settings.search.thePirateBay = false;
-  settings.settings.search.theRarBg = true;
+  const settings = withIndexes('knaben', 'theRarBg'), urls = [];
   const search = new SearchService({ settings, fetchImpl: async (url) => {
     const u = new URL(url); urls.push(u);
     if (u.host === 'api.knaben.org') return Response.json({ hits: [knabenHit({ categoryId: [3000000, 3006000] }), knabenHit({ hash: HASH_A })] });
@@ -164,8 +180,7 @@ test('each selected provider serves its own filtered catalogue and only certifie
 });
 
 test('Pirate Bay category charts are ranked together, paged without repeat requests, and isolated by native category', async () => {
-  const settings = { settings: defaultSettings() }, calls = [];
-  settings.settings.search.knaben = false;
+  const settings = withIndexes('thePirateBay'), calls = [];
   const sources = SOURCES.map((s) => ({ ...s, gapMs: 0 }));
   const service = new SearchService({ settings, sources, fetchImpl: async (url) => {
     const cat = Number(new URL(url).pathname.match(/_(\d+)\.json$/)[1]); calls.push(cat);
@@ -184,8 +199,7 @@ test('Pirate Bay category charts are ranked together, paged without repeat reque
 });
 
 test('Pirate Bay pages surviving charts and includes the front of a recovered chart', async () => {
-  const settings = { settings: defaultSettings() };
-  settings.settings.search.knaben = false;
+  const settings = withIndexes('thePirateBay');
   let recovered = false;
   const sources = SOURCES.map((s) => ({ ...s, gapMs: 0 }));
   const search = new SearchService({ settings, sources, fetchImpl: async (url) => {
@@ -270,7 +284,7 @@ function fakeFetch(answers) {
   return { calls, impl };
 }
 
-const settings = { settings: { search: { hideAdult: true, resultsPerSearch: 100 } } };
+const settings = withIndexes('knaben', 'thePirateBay');
 
 test('both indexes are asked, with the categories in their own numbers, and one torrent from both is one result', async () => {
   const f = fakeFetch({
@@ -321,7 +335,7 @@ test('every index failing is one readable error, and nothing is cached', async (
 test('unsupported audiobook indexes cannot mask a failure of all applicable sources', async () => {
   const f = fakeFetch({ 'api.knaben.org': new TypeError('fetch failed'), 'apibay.org': new TypeError('fetch failed') });
   const settings = { settings: defaultSettings() };
-  Object.assign(settings.settings.search, { theRarBg: true, kickassTorrents: true });
+  settings.settings.search.knaben1337x = false;
   const svc = new SearchService({ settings, fetchImpl: f.impl });
   await assert.rejects(svc.quick('synthetic', { categories: [3030] }), /could not be reached/);
   assert.deepEqual(f.calls.map(({ host }) => host).sort(), ['api.knaben.org', 'apibay.org']);
@@ -443,7 +457,6 @@ test('optional sources use only their named origin and filter categories', async
 test('web search uses the indexes supported by the metadata proxy', async () => {
   const f = fakeFetch({ 'api.knaben.org': { hits: [] }, 'apibay.org': [] });
   const settings = { settings: defaultSettings() };
-  Object.assign(settings.settings.search, { theRarBg: true, kickassTorrents: true, knaben1337x: true });
   const search = new SearchService({ settings, platform: 'web', fetchImpl: f.impl });
   await search.quick('synthetic');
   assert.deepEqual(f.calls.map(({ host }) => host).sort(), ['api.knaben.org', 'apibay.org']);
@@ -457,14 +470,33 @@ test('web search ranks video using browser playback support', async () => {
   assert.equal(result.results[0].quality.playable, 'needsFullPlayer');
 });
 
-test('optional index settings default off and change which cached searches apply', async () => {
+test('fresh desktop and TV searches use all five indexes and respect saved opt-outs', async () => {
+  for (const platform of ['desktop', 'android-tv']) {
+    const settings = { settings: defaultSettings() };
+    const f = fakeFetch({
+      'api.knaben.org': { hits: [] }, 'apibay.org': [], 'therarbg.com': { results: [] },
+      'kickasstorrents.xyz': kickassPage(kickassRow(HASH_A, 'Movies')), 'rss.knaben.org': knabenFeed(),
+    });
+    const service = new SearchService({ settings, platform, fetchImpl: f.impl });
+    await service.quick('fixture');
+    assert.deepEqual(f.calls.map(({ host }) => host).sort(),
+      ['api.knaben.org', 'apibay.org', 'kickasstorrents.xyz', 'rss.knaben.org', 'therarbg.com']);
+    for (const { key } of INDEX_PROVIDERS) {
+      assert.equal(settings.settings.search[key], true);
+      settings.settings.search[key] = false;
+      assert.ok(!service.activeSources.some((s) => s.option === key));
+    }
+  }
+});
+
+test('changing index settings changes which cached searches apply', async () => {
   const f = fakeFetch({
     'api.knaben.org': { hits: [] },
     'apibay.org': [],
     'therarbg.com': { results: [rarbgRow()] },
     'kickasstorrents.xyz': kickassPage(kickassRow(HASH_A, 'Movies')),
   });
-  const ownSettings = { settings: defaultSettings() };
+  const ownSettings = withIndexes('knaben', 'thePirateBay');
   const search = new SearchService({ settings: ownSettings, fetchImpl: f.impl });
   const first = await search.quick('synthetic');
   assert.equal(first.results.length, 0);
@@ -514,14 +546,13 @@ test('1337x RSS accepts only source-attributed magnet entries and has no invente
   await assert.rejects(fromKnaben1337xFeed('<html><title>Unexpected</title></html>'), /unexpected 1337x feed/);
 });
 
-test('1337x opt-in asks the exact source-filtered RSS route without changing safety filters', async () => {
+test('enabling 1337x asks the exact source-filtered RSS route without changing safety filters', async () => {
   const f = fakeFetch({
     'api.knaben.org': { hits: [] },
     'apibay.org': [],
     'rss.knaben.org': knabenFeed(knabenFeedItem(), knabenFeedItem({ category: 'XXX / Video' })),
   });
-  const ownSettings = { settings: defaultSettings() };
-  assert.equal(ownSettings.settings.search.knaben1337x, false);
+  const ownSettings = withIndexes('knaben', 'thePirateBay');
   const search = new SearchService({ settings: ownSettings, fetchImpl: f.impl });
   await search.quick('synthetic & sample', { categories: [2000] });
   assert.equal(f.calls.some((request) => request.host === 'rss.knaben.org'), false);

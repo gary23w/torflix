@@ -90,6 +90,8 @@ export class Bridge extends EventEmitter {
     super();
     this.pipes = pipes;
     this.running = false;
+    this.generation = 0;
+    this.onChange = null;
     this.engine = engine;
     this.settings = settings;
     this.store = store;
@@ -123,48 +125,67 @@ export class Bridge extends EventEmitter {
 
   /** Follows the switch in Settings from here on. */
   start() {
-    this.settings.on('change', () => this.#apply());
+    if (this.onChange) return;
+    this.onChange = () => this.#apply();
+    this.settings.on('change', this.onChange);
     this.#apply();
-    // What was fetched before stays shared: added again (its saved details make that cheap).
-    setTimeout(() => this.#restore().catch(() => {}), 20_000).unref?.();
   }
 
   async stop() {
-    clearInterval(this.timer);
-    this.timer = null;
-    this.running = false;
-    this.swarm?.leave();
-    this.swarm = null;
-    for (const hash of [...this.sessions.keys()]) this.#end(hash);
+    if (this.onChange) this.settings.off('change', this.onChange);
+    this.onChange = null;
+    this.#deactivate();
     await this.store.save(this.state);
   }
 
+  #deactivate() {
+    this.running = false;
+    this.generation++;
+    // A cancelled blocklist read must be retried on the next activation.
+    this.blocklist.asked = this.blocklist.at;
+    clearTimeout(this.restoreTimer);
+    this.restoreTimer = null;
+    clearInterval(this.timer);
+    this.timer = null;
+    this.joining = null;
+    this.swarm?.leave();
+    this.swarm = null;
+    for (const hash of [...this.sessions.keys()]) this.#end(hash);
+  }
+
   #apply() {
-    if (this.on && !this.running) {
-      this.running = true;
-      this.timer ??= setInterval(() => this.tick().catch(() => {}), TICK_MS);
-      this.timer.unref?.();
-      this.refresh().catch(() => {});
-    } else if (!this.on && this.running) {
-      this.running = false;
-      for (const hash of [...this.sessions.keys()]) this.#end(hash);
+    if (!this.on) {
+      if (this.running) this.#deactivate();
+      return;
     }
-    if (this.on && !this.swarm && !this.joining) {
-      this.joining = this.join({ trackers: this.trackers, offers: 0, onPeer: (ch) => this.take(ch) })
+    if (!this.running) {
+      this.running = true;
+      this.timer = setInterval(() => this.tick().catch(() => {}), TICK_MS);
+      this.timer.unref?.();
+      // Resume saved torrents after startup or re-enabling, skipping entries already loaded.
+      this.restoreTimer = setTimeout(() => this.#restore().catch(() => {}), 20_000);
+      this.restoreTimer.unref?.();
+      this.refresh().catch(() => {});
+    }
+    if (!this.swarm && !this.joining) {
+      const generation = this.generation;
+      const onPeer = (ch) => generation === this.generation ? this.take(ch) : ch.close();
+      this.joining = this.join({ trackers: this.trackers, offers: 0, onPeer })
         .then((swarm) => {
-          if (this.on) this.swarm = swarm;
+          if (generation === this.generation && this.on) this.swarm = swarm;
           else swarm.leave();
         })
         .catch(() => {})
-        .finally(() => (this.joining = null));
-    } else if (!this.on && this.swarm) {
-      this.swarm.leave();
-      this.swarm = null;
+        .finally(() => {
+          if (generation === this.generation) this.joining = null;
+        });
     }
   }
 
   /** Reads the service's signer key and blocklist when they are due. */
   async refresh() {
+    if (!this.running) return;
+    const generation = this.generation;
     const service = this.serviceOf();
     if (!service) return;
     const get = async (path) => {
@@ -176,16 +197,18 @@ export class Bridge extends EventEmitter {
     if (at - this.signer.at > SIGNER_KEEP_MS) {
       try {
         const { key } = await get('/signer');
+        if (generation !== this.generation) return;
         if (typeof key === 'string') this.signer = { key, at };
       } catch {
         // asked again at the next tick that is due
       }
     }
+    if (generation !== this.generation) return;
     if (this.signer.key && at - this.blocklist.asked > BLOCKLIST_EVERY_MS) {
       this.blocklist.asked = at;
       try {
         const hashes = await readBlocklist(await get('/blocklist'), this.signer.key);
-        if (hashes) {
+        if (hashes && generation === this.generation) {
           this.blocklist = { hashes, at, asked: at };
           await this.#dropBlocked();
         }
@@ -202,12 +225,14 @@ export class Bridge extends EventEmitter {
   /** Whether to serve an ask: `{ ok: true, address, infoHash, piece }` or `{ ok: false, why }`. */
   async consider(ask) {
     const no = (why) => ({ ok: false, why });
-    if (!this.on) return no('off');
+    if (!this.running || !this.on) return no('off');
+    const generation = this.generation;
     const at = this.now();
     if (!this.signer.key || !this.blocklist.hashes || at - this.blocklist.at > BLOCKLIST_GOOD_MS) return no('notReady');
     const checked = await checkAsk(ask, { signer: this.signer.key, now: this.now });
     if (!checked.ok) return checked;
     if (await this.#blocked(checked.infoHash)) return no('blocked');
+    if (generation !== this.generation) return no('off');
     const asked = (this.asks.get(checked.address) ?? []).filter((t) => at - t < 3600_000);
     if (asked.length >= ASKS_AN_HOUR) return no('slowDown');
     this.asks.set(checked.address, [...asked, at]);
@@ -232,7 +257,7 @@ export class Bridge extends EventEmitter {
     try {
       entry = await this.engine.add(`magnet:?xt=urn:btih:${infoHash}`, { origin: 'bridge', infoHash, timeoutMs: DETAILS_TIMEOUT_MS });
     } catch (err) {
-      if (!session.entry) this.sessions.delete(infoHash);
+      if (!session.entry && this.sessions.get(infoHash) === session) this.sessions.delete(infoHash);
       throw err;
     }
     if (this.sessions.get(infoHash) !== session) return entry;
@@ -263,6 +288,7 @@ export class Bridge extends EventEmitter {
    * @param {{ becomes?: boolean }} [opts]
    */
   take(ch, { becomes = false } = {}) {
+    const generation = this.generation;
     let asked = false;
     let offered = false;
     let piped = false;
@@ -270,6 +296,7 @@ export class Bridge extends EventEmitter {
     const quiet = setTimeout(() => ch.close(), FIRST_MESSAGE_MS);
     quiet.unref?.();
     ch.onMessage(async (message) => {
+      if (generation !== this.generation || !this.running) return ch.close();
       if (offered && message.t === 'pipe' && !piped) {
         piped = true;
         return void this.pipes.open(ch.raw());
@@ -279,6 +306,7 @@ export class Bridge extends EventEmitter {
       asked = true;
       clearTimeout(quiet);
       const verdict = await this.consider(message.ask).catch(() => ({ ok: false, why: 'failed' }));
+      if (generation !== this.generation) return ch.close();
       if (!verdict.ok) {
         ch.send({ t: 'no', why: verdict.why });
         return later(1000);
@@ -286,6 +314,7 @@ export class Bridge extends EventEmitter {
       ch.send({ t: 'ok' });
       try {
         const entry = await this.serve(verdict);
+        if (generation !== this.generation) return ch.close();
         offered = Boolean(becomes && this.pipes && ch.raw);
         ch.send({ t: 'ready', name: entry.torrent?.name ?? null, ...(offered ? { pipe: true } : {}) });
       } catch {
@@ -313,9 +342,12 @@ export class Bridge extends EventEmitter {
 
   /** Counts what was fetched, ends what nobody is taking, and keeps to the disk allowance. */
   async tick() {
+    if (!this.running) return;
+    const generation = this.generation;
     const at = this.now();
     this.#newDay();
     await this.refresh();
+    if (generation !== this.generation) return;
     for (const [hash, session] of this.sessions) {
       const torrent = session.entry?.torrent;
       if (!session.entry) continue;
@@ -336,6 +368,7 @@ export class Bridge extends EventEmitter {
       else this.state.torrents[hash] = at;
     }
     await this.#keepToDisk();
+    if (generation !== this.generation) return;
     if (at - this.savedAt > SAVE_EVERY_MS) {
       this.savedAt = at;
       const kept = Object.entries(this.state.torrents).sort((a, b) => b[1] - a[1]).slice(0, KEPT_TORRENTS);
@@ -350,37 +383,45 @@ export class Bridge extends EventEmitter {
   }
 
   async #remove(entry) {
+    // The owner may have opened this torrent while another removal was pending.
+    if (entry.origin !== 'bridge') return;
     delete this.state.torrents[entry.infoHash];
     this.#end(entry.infoHash);
     await this.engine.remove(entry, { destroyStore: true }).catch(() => {});
   }
 
   async #keepToDisk() {
+    const generation = this.generation;
     const size = (e) => (e.torrent.length ? e.torrent.progress * e.torrent.length : 0);
     const fetched = this.#fetched();
     let total = fetched.reduce((sum, e) => sum + size(e), 0);
     const oldestFirst = fetched.filter((e) => !this.sessions.has(e.infoHash)).sort((a, b) => (this.state.torrents[a.infoHash] ?? 0) - (this.state.torrents[b.infoHash] ?? 0));
     for (const entry of oldestFirst) {
-      if (total <= this.limits.diskGb * GB) break;
+      if (generation !== this.generation || total <= this.limits.diskGb * GB) break;
+      if (this.sessions.has(entry.infoHash)) continue;
       total -= size(entry);
       await this.#remove(entry);
     }
   }
 
   async #dropBlocked() {
+    const generation = this.generation;
     for (const entry of this.#fetched()) {
-      if (entry.infoHash && (await this.#blocked(entry.infoHash))) await this.#remove(entry);
+      const blocked = entry.infoHash && await this.#blocked(entry.infoHash);
+      if (generation !== this.generation) return;
+      if (blocked) await this.#remove(entry);
     }
   }
 
   async #restore() {
-    if (!this.on) return;
+    const generation = this.generation;
     for (const hash of Object.keys(this.state.torrents)) {
+      if (!this.running || generation !== this.generation) return;
       if (this.engine.byInfoHash(hash)) continue;
       try {
         await this.engine.add(`magnet:?xt=urn:btih:${hash}`, { origin: 'bridge', infoHash: hash, timeoutMs: 15_000 });
       } catch {
-        delete this.state.torrents[hash];
+        if (generation === this.generation) delete this.state.torrents[hash];
       }
     }
   }

@@ -7,6 +7,7 @@ package io.torflix.app
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -163,6 +164,7 @@ class PlayerActivity : Activity() {
     private val hideNoticeLater = Runnable { hideNotice() }
     private var player: ExoPlayer? = null
     private var streamId = -1
+    private var streamGeneration = 0
     private var positionReady = false
     private var previousStreamId = -1
     private var previousPositionMs = 0L
@@ -209,30 +211,54 @@ class PlayerActivity : Activity() {
             report()
             emit(action)
         }
-        status = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 18f
-            gravity = Gravity.CENTER
-            setShadowLayer(6f, 0f, 0f, Color.BLACK)
-        }
-        notice = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 18f
-            gravity = Gravity.CENTER
-            setShadowLayer(6f, 0f, 0f, Color.BLACK)
-            visibility = View.GONE
-        }
-        val dp = resources.displayMetrics.density
+        status = messageView()
+        notice = messageView().apply { visibility = View.GONE }
         setContentView(FrameLayout(this).apply {
             addView(view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            addView(trackControls.buttons, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-                topMargin = (20 * dp).toInt()
-            })
-            // Under the buffering spinner, clear of the controls.
-            addView(status, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER).apply { topMargin = (110 * dp).toInt() })
-            addView(notice, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP).apply { topMargin = (84 * dp).toInt() })
+            addView(trackControls.buttons, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+            addView(status, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER))
+            addView(notice, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
         })
+        trackControls.buttons.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> positionNotice() }
+        applyDisplayMetrics()
         open(intent)
+    }
+
+    private fun messageView() = TextView(this).apply {
+        setTextColor(Color.WHITE)
+        gravity = Gravity.CENTER
+    }
+
+    // This activity handles display changes in place so playback and focus survive.
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyDisplayMetrics()
+    }
+
+    private fun View.setTopMargin(px: Int) {
+        val params = layoutParams as FrameLayout.LayoutParams
+        if (params.topMargin == px) return
+        params.topMargin = px
+        layoutParams = params
+    }
+
+    private fun positionNotice() {
+        val dp = resources.displayMetrics.density
+        val buttons = trackControls.buttons
+        val bottom = if (buttons.visibility == View.VISIBLE) buttons.bottom else 0
+        notice.setTopMargin(maxOf((84 * dp).toInt(), bottom + (16 * dp).toInt()))
+    }
+
+    private fun applyDisplayMetrics() {
+        val dp = resources.displayMetrics.density
+        for (message in listOf(status, notice)) {
+            message.textSize = 18f
+            message.setShadowLayer(6f * dp, 0f, 0f, Color.BLACK)
+        }
+        trackControls.applyDisplayMetrics()
+        trackControls.buttons.setTopMargin((20 * dp).toInt())
+        status.setTopMargin((110 * dp).toInt())
+        positionNotice()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -262,6 +288,7 @@ class PlayerActivity : Activity() {
             report()
             sendClosed()
         }
+        streamGeneration++
         positionReady = false
         trackControls.clearControls()
         if (pending) {
@@ -435,7 +462,7 @@ class PlayerActivity : Activity() {
             Log.i(TAG, "stream $streamId: ${stateName(state)} at ${p.currentPosition / 1000} s, buffered to ${p.bufferedPosition / 1000} s")
             if (state == Player.STATE_READY) {
                 if (video && p.currentTracks.groups.none { it.type == C.TRACK_TYPE_AUDIO }) {
-                    showNotice("No audio track. Use Switch copy to try another version.")
+                    showNotice(if (offline) "No audio track." else "No audio track. Press Up then OK to change copy.")
                 }
                 // Audio alone has no frame to render: ready to play is its first frame.
                 if (!p.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) firstFrame()
@@ -486,8 +513,8 @@ class PlayerActivity : Activity() {
                 return
             }
             if (video) {
-                showStatus(if (offline) "Cannot read this download. Check the storage device or stream another copy."
-                    else "Playback failed. Choose Switch copy to try another version.")
+                showStatus(if (offline) "Cannot read this download. Check the storage device."
+                    else "Playback failed. Press Up then OK to change copy.")
                 view.showController()
                 return
             }
@@ -507,7 +534,7 @@ class PlayerActivity : Activity() {
             (p.duration == C.TIME_UNSET || p.duration - p.currentPosition > 2_000)
         val frames = p.videoDecoderCounters?.run { ensureUpdated(); renderedOutputBufferCount }
         when (health.sample(SystemClock.elapsedRealtime(), active, starting, p.currentPosition, p.totalBufferedDuration, frames)) {
-            PlaybackHealth.Action.WARN -> showNotice("Playback is stuck. You can choose Switch copy.")
+            PlaybackHealth.Action.WARN -> showNotice("Playback is stuck. Press Up then OK to change copy.")
             PlaybackHealth.Action.RETRY -> {
                 showNotice("Restarting playback here…")
                 val position = p.currentPosition
@@ -522,10 +549,12 @@ class PlayerActivity : Activity() {
             null -> Unit
         }
         if (!starting && p.playbackState != Player.STATE_BUFFERING) return hideStatus()
-        val id = streamId
-        Rpc.call("streamStats", JSONArray().put(id)) { value ->
+        val generation = streamGeneration
+        Rpc.call("streamStats", JSONArray().put(streamId)) { value ->
             val s = value as? JSONObject ?: return@call
-            if (id != streamId || isFinishing) return@call
+            // A late reply must not replace an error or bring buffering back after playback starts.
+            if (generation != streamGeneration || isFinishing || player !== p || p.playerError != null) return@call
+            if (firstFrameMs != null && p.playbackState != Player.STATE_BUFFERING) return@call
             val peers = s.optInt("peersLive")
             val rate = rateText(s.optDouble("downloadBps"))
             val peersText = "$peers peer${if (peers == 1) "" else "s"}"
@@ -653,6 +682,9 @@ class PlayerActivity : Activity() {
                 return true
             }
         }
+        // Up only moves focus. Changing streams always requires a separate OK.
+        if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP && event.action == KeyEvent.ACTION_DOWN &&
+            event.repeatCount == 0 && player != null && trackControls.focusChangeCopy()) return true
         // With the controls hidden, left and right skip back and ahead, as on most TV players.
         val p = player
         if (p != null && !view.isControllerFullyVisible && event.action == KeyEvent.ACTION_DOWN) {

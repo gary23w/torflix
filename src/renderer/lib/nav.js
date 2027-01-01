@@ -15,6 +15,18 @@ export class Nav extends Emitter {
     this.at = 0;
   }
 
+  // Two visits to the same title can start from different copies. Keep each
+  // seed only for the lifetime of its history entry, or until indexes change.
+  #seeds = new WeakMap();
+
+  titleSeed(entry) {
+    return this.#seeds.get(entry) ?? null;
+  }
+
+  clearTitleSeeds() {
+    this.#seeds = new WeakMap();
+  }
+
   get current() {
     return this.entries[this.at];
   }
@@ -28,10 +40,11 @@ export class Nav extends Emitter {
   }
 
   /** Goes to a view; an entry equal to the current one is not duplicated. */
-  go(entry) {
+  go(entry, titleSeed = null) {
     const cur = this.current;
     if (same(cur, entry)) return;
     this.entries = this.entries.slice(0, this.at + 1);
+    if (titleSeed) this.#seeds.set(entry, titleSeed);
     this.entries.push(entry);
     if (this.entries.length > MAX_ENTRIES) this.entries.shift();
     this.at = this.entries.length - 1;

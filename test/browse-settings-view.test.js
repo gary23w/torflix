@@ -72,9 +72,7 @@ test('Browse combines filters across rows, batches metadata by frame and restore
   const change = (field, value) => page.fields[field].choose(value);
   const keys = () => page.matches.children.map((el) => el.dataset.key);
   change('genre', 'drama');
-  assert.equal(page.fields.kind.value, 'movie', 'a genre starts with films');
-  assert.deepEqual(keys(), ['film']);
-  change('kind', '');
+  assert.equal(page.fields.kind.value, '', 'a genre keeps all titles');
   assert.deepEqual(keys(), ['film', 'series']);
   change('sort', 'rating');
   assert.deepEqual(keys(), ['series', 'film']);
@@ -93,6 +91,89 @@ test('Browse combines filters across rows, batches metadata by frame and restore
   assert.equal(page.rowsEl.hidden, false);
   assert.equal(page.filtered.hidden, true);
   assert.equal(document.activeElement, page.fields.kind.button);
+});
+
+test('Browse restores the Join row after Social is disabled and enabled again', async () => {
+  let available = true;
+  const page = new BrowseView(new Element('main'), { api: { social: async () => ({ available }) } });
+  await page.loadWatching();
+  assert.equal(page.watchingEl.children.length, 1);
+  available = false;
+  await page.loadWatching();
+  assert.equal(page.watchingEl.children.length, 0);
+  available = true;
+  await page.loadWatching();
+  assert.equal(page.watchingEl.children.length, 1);
+});
+
+test('Browse refreshes Social labels even when the play count is unchanged', async () => {
+  const post = { id: 'p', title: 'Fixture 2024', plays: 1, watched: false, authorName: 'A' };
+  const page = new BrowseView(new Element('main'), { api: {
+    social: async (action) => action === 'status' ? { available: true, account: true } : { posts: [{ ...post }] },
+    lookupRelease: async () => null,
+  } });
+  const label = () => page.watchingEl.querySelector('.card-sub').textContent;
+  await page.loadWatching();
+  assert.equal(label(), 'new · A');
+  post.watched = true;
+  await page.loadWatching();
+  assert.equal(label(), '1 play · A');
+  post.authorName = 'B';
+  await page.loadWatching();
+  assert.equal(label(), '1 play · B');
+});
+
+test('Continue watching ignores late artwork for removed cards', async () => {
+  const pending = Promise.withResolvers();
+  const items = [{ watchRelease: { kind: 'movie', title: 'Fixture' }, positionSecs: 120, durationSecs: 900 }];
+  const page = new BrowseView(new Element('main'), { api: {
+    continueHistory: async () => items,
+    lookupRelease: () => pending.promise,
+  } });
+  await page.loadContinue();
+  const card = page.continueEl.querySelector('.poster-card');
+  assert.ok(card);
+  items.length = 0;
+  await page.loadContinue();
+  assert.equal(page.continueEl.children.length, 0);
+  pending.resolve({ poster: 'fixture.jpg' });
+  await settle();
+  assert.equal(card.querySelectorAll('img').length, 0);
+});
+
+test('a late account status cannot start a feed request after leaving Browse', async () => {
+  const pending = Promise.withResolvers();
+  const calls = [];
+  const page = new BrowseView(new Element('main'), { api: {
+    social: async (action) => { calls.push(action); return pending.promise; },
+    browseVisible: async () => {},
+  } });
+  const loading = page.loadWatching();
+  page.hide();
+  pending.resolve({ available: true, account: true });
+  await loading;
+  assert.deepEqual(calls, ['status']);
+});
+
+test('Browse ignores a late watching feed after disabling Social or leaving Browse', async () => {
+  for (const leave of [false, true]) {
+    const pending = Promise.withResolvers();
+    let available = true;
+    const page = new BrowseView(new Element('main'), { api: {
+      social: async (action) => action === 'status' ? { available, account: true } : pending.promise,
+      browseVisible: async () => {},
+    } });
+    const first = page.loadWatching();
+    await settle();
+    if (leave) page.hide();
+    else {
+      available = false;
+      await page.loadWatching();
+    }
+    pending.resolve({ posts: [] });
+    await first;
+    assert.equal(page.watchingEl.children.length, 0);
+  }
 });
 
 test('series hero opens episodes and films still play their best copy', () => {
@@ -225,12 +306,11 @@ test('returning to Browse home clears every filter and cancels the pending catal
   view.fields.sort.value = 'rating';
   view.fields.kind.choose('movie');
   assert.equal(view.filtered.hidden, false);
-  assert.equal(view.explicitCategory, true);
+  assert.equal(view.fields.kind.value, 'movie');
   const { id, page } = requests[0];
 
   view.resetFilters();
   assert.deepEqual(Object.values(view.fields).map((field) => field.value), ['', '', '', '']);
-  assert.equal(view.explicitCategory, false);
   assert.equal(view.hero.hidden, false);
   assert.equal(view.rowsEl.hidden, false);
   assert.equal(view.continueEl.hidden, false);
@@ -358,11 +438,11 @@ test('changing provider keeps the release year and common category, drops retire
   await settle();
   pending.resolve({ items: [{ key: 'old', title: 'Old' }], hasMore: false }); await settle();
   assert.equal(view.fields.year.value, '1995');
-  assert.equal(view.fields.kind.value, 'movie');
+  assert.equal(view.fields.kind.value, '');
   assert.ok(view.fields.kind.options.some(([key]) => key === '3001000'));
   assert.ok(!view.fields.kind.options.some(([key]) => key === '3006000'));
   assert.deepEqual(view.matches.children.map((el) => el.dataset.key), ['new']);
-  assert.deepEqual([calls.at(-1).kind, calls.at(-1).year], ['movie', '1995']);
+  assert.deepEqual([calls.at(-1).kind, calls.at(-1).year], ['', '1995']);
 });
 
 test('changing Browse availability invalidates old responses and reopens a fresh page', async () => {

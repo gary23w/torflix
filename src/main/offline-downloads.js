@@ -17,6 +17,7 @@ import { emptyQueue, validateQueue } from './library.js';
 import { downloadedOf } from './pieces.js';
 import { JsonStore } from './store.js';
 
+const MAX_CATALOGUE_ITEMS = 50_000;
 const STORAGE_RESERVE = 256 * 1024 * 1024;
 const TEMPORARY_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 const DISK_CHECK_INTERVAL = 30_000;
@@ -71,7 +72,7 @@ function episodeCopyFile(files, index, { season, episode }) {
 
 function catalogue(value) {
   // The per-device catalogue spans many seasons and storage locations.
-  const checked = validateQueue(value, 50_000);
+  const checked = validateQueue(value, MAX_CATALOGUE_ITEMS);
   return {
     ...checked,
     items: checked.items.map((item, i) => {
@@ -88,6 +89,19 @@ function catalogue(value) {
       };
     }),
   };
+}
+
+// Only count rows that would be removed to meet the byte shortage. A watched
+// stream can free space without freeing any slots in the download catalogue.
+export function plannedCatalogue(items, candidates, needed) {
+  const removed = new Set();
+  for (const candidate of candidates) {
+    if (needed <= 0) break;
+    if (!candidate.bytes) continue;
+    needed -= candidate.bytes;
+    if (!candidate.streamed) for (const item of candidate.items) removed.add(item.id);
+  }
+  return items.filter((item) => !removed.has(item.id));
 }
 
 export class OfflineDownloads {
@@ -251,7 +265,7 @@ export class OfflineDownloads {
 
   // Called with the catalogue mutation lock already held, including during admission.
   // Each deletion also takes the engine's hash lock to exclude concurrent opens.
-  async #reclaimWatched(requiredBytes, requestedHashes = null) {
+  async #reclaimWatched(requiredBytes, requestedHashes = null, overCapacity = null) {
     const removed = new Set();
     let removedBytes = 0;
     let removedStreams = 0;
@@ -272,6 +286,7 @@ export class OfflineDownloads {
         candidate.bytes = await watchedCacheBytes(this.engine, candidate.hash, candidate.items, candidate.streamed);
         reclaimable += candidate.bytes;
       }
+      if (overCapacity) this.#catalogue(plannedCatalogue(overCapacity, candidates, bytesNeeded()));
     }
     for (const { hash, items, streamed, bytes } of candidates) {
       const needed = bytesNeeded();
@@ -516,8 +531,11 @@ export class OfflineDownloads {
       if (free === null) throw new EngineError('storage', 'Could not check available storage.');
       let removed;
       if (free < required()) {
+        // Reject invalid metadata before reclaiming anyone's watched files.
+        const full = next.length + this.otherRoots.length > MAX_CATALOGUE_ITEMS;
+        if (!full) this.#catalogue(next);
         const requested = new Set([...candidates, ...items].map((item) => item.infoHash));
-        removed = await this.#reclaimWatched(required, requested);
+        removed = await this.#reclaimWatched(required, requested, full ? next : null);
         free = this.#availableBytes();
         if (free === null) throw new EngineError('storage', 'Could not check available storage.');
         if (free < required()) throw new EngineError('storage', 'There is not enough free space for this download and the downloads already queued.');
@@ -714,12 +732,15 @@ export class OfflineDownloads {
     return change;
   }
 
+  #catalogue(items) {
+    return catalogue({ ...emptyQueue(), items: [...items, ...this.otherRoots] });
+  }
+
   async #save(items) {
-    const clean = catalogue({ ...emptyQueue(), items });
-    const all = catalogue({ ...clean, items: [...clean.items, ...this.otherRoots] });
+    const all = this.#catalogue(items);
     await this.store.save(all, { strict: true });
-    this.items = clean.items;
-    const ids = new Set(clean.items.map((item) => item.id));
+    this.items = all.items.slice(0, items.length);
+    const ids = new Set(this.items.map((item) => item.id));
     for (const key of this.savedFiles.keys()) if (!ids.has(key)) this.savedFiles.delete(key);
   }
 }

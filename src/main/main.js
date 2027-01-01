@@ -6,7 +6,8 @@
 // through the IPC commands in ipc.js.
 
 import './threadpool.js';
-import { app, BrowserWindow, dialog, Menu, session, shell, nativeImage, protocol } from 'electron';
+import { app, BrowserWindow, dialog, Menu, session, shell, nativeImage, protocol, screen } from 'electron';
+import { watchWindowDisplay, windowSize } from './window-bounds.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -234,10 +235,7 @@ async function recoverDownloadFolder(folder, reason) {
 function createWindow() {
   const icon = nativeImage.createFromPath(path.join(ROOT, 'assets', 'icon.png'));
   const win = new BrowserWindow({
-    width: 1280,
-    height: 800,
-    minWidth: 960,
-    minHeight: 600,
+    ...windowSize(screen.getPrimaryDisplay().workArea),
     center: true,
     show: false,
     title: 'Torflix',
@@ -255,6 +253,7 @@ function createWindow() {
       navigateOnDragDrop: false,
     },
   });
+  watchWindowDisplay(win, screen);
   win.once('ready-to-show', () => win.show());
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());

@@ -87,8 +87,6 @@ internal class PlaybackTrackControls(
         setText(title)
         setTextColor(Color.WHITE)
         setBackgroundResource(R.drawable.player_track_button)
-        val padding = (16 * resources.displayMetrics.density).toInt()
-        setPadding(padding, 0, padding, 0)
         isFocusable = true
         setAllCaps(false)
         setOnClickListener { action() }
@@ -103,17 +101,31 @@ internal class PlaybackTrackControls(
 
     fun copyControls(video: Boolean, offline: Boolean, undo: Boolean) {
         triedAudio = false
-        switchButton.visibility = if (video) View.VISIBLE else View.GONE
-        switchButton.setText(if (offline) R.string.player_stream_copy else R.string.player_switch_copy)
+        switchButton.visibility = if (video && !offline) View.VISIBLE else View.GONE
         undoButton.visibility = if (undo) View.VISIBLE else View.GONE
     }
 
     private val row = LinearLayout(activity).apply {
         gravity = Gravity.CENTER
-        val gap = (8 * resources.displayMetrics.density).toInt()
-        addView(audioButton)
-        for (button in listOf(switchButton, undoButton, subtitleButton, pictureButton)) {
-            addView(button, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = gap })
+        for (button in listOf(switchButton, undoButton, audioButton, subtitleButton, pictureButton)) {
+            addView(button, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        }
+    }
+
+    fun applyDisplayMetrics() {
+        val dp = activity.resources.displayMetrics.density
+        val padding = (16 * dp).toInt()
+        // Resolve the theme's button dimensions at the new density without replacing focused views.
+        val themed = Button(activity)
+        for (index in 0 until row.childCount) {
+            val button = row.getChildAt(index) as Button
+            button.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, themed.textSize)
+            button.minHeight = themed.minHeight
+            button.minWidth = themed.minWidth
+            button.setPadding(padding, 0, padding, 0)
+            val params = button.layoutParams as LinearLayout.LayoutParams
+            params.marginStart = if (index == 0) 0 else (8 * dp).toInt()
+            button.layoutParams = params
         }
     }
 
@@ -129,6 +141,14 @@ internal class PlaybackTrackControls(
             buttons.visibility = if (baseItem == null) View.GONE else visibility
         })
         applyAppearance()
+    }
+
+    fun focusChangeCopy(): Boolean {
+        if (baseItem == null || switchButton.visibility != View.VISIBLE ||
+            switchButton.hasFocus() || dialog?.isShowing == true) return false
+        view.showController()
+        buttons.visibility = View.VISIBLE
+        return switchButton.requestFocus()
     }
 
     fun prepareItem(

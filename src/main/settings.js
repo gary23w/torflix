@@ -108,7 +108,7 @@ export function defaultSettings() {
 }
 
 /** Settings whose change applies only after a restart. */
-const RESTART_REQUIRED = new Set(['storage.downloadDir', 'network.incomingPeers.enabled', 'network.incomingPeers.port', 'network.incomingPeers.upnp']);
+const RESTART_REQUIRED = ['storage.downloadDir', 'network.incomingPeers.enabled', 'network.incomingPeers.port', 'network.incomingPeers.upnp'];
 
 const isBool = (v) => typeof v === 'boolean';
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -307,10 +307,16 @@ export class SettingsStore extends EventEmitter {
         this.loadProblems.push('Torflix could not save the updated settings.');
       }
     }
+    this.startupValues = new Map(RESTART_REQUIRED.map((field) => [field, this.#restartValue(this.settings, field)]));
     this.restartRequired = new Set();
     this.revision = 0;
     // The folder used this run; a change applies after a restart.
     this.activeDownloadDir = managedVolume ? defaultDownloadDir : this.settings.storage.downloadDir ?? defaultDownloadDir;
+  }
+
+  #restartValue(settings, field) {
+    if (field === 'storage.downloadDir') return settings.storage.downloadDir ?? this.defaultDownloadDir;
+    return getField(settings, field);
   }
 
   /** The settings and what the Settings page needs to explain them. */
@@ -356,7 +362,13 @@ export class SettingsStore extends EventEmitter {
     this.store.saveSync(next);
     this.settings = next;
     this.revision++;
-    for (const field of changed) if (RESTART_REQUIRED.has(field)) this.restartRequired.add(field);
+    for (const field of changed) {
+      if (!this.startupValues.has(field)) continue;
+      // Startup recovery can replace an unavailable folder after loading settings.
+      const active = field === 'storage.downloadDir' ? this.activeDownloadDir : this.startupValues.get(field);
+      if (this.#restartValue(next, field) === active) this.restartRequired.delete(field);
+      else this.restartRequired.add(field);
+    }
     this.loadProblems = [];
     if (changed.length > 0) this.emit('change', this.settings, previous, changed);
     return this.view();
