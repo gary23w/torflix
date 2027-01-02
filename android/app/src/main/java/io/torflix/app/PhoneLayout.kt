@@ -3,11 +3,14 @@ package io.torflix.app
 
 /** Geometry in the same logical pixels used for drawing and hit testing. */
 internal class PhoneLayout(private val width: Float, private val margin: Float) {
-    private val start = if (width < 900f) margin else margin + 190
-    val navTop = if (width < 900f) 76f else 12f
+    private val narrow = width < 900f
+    val continueLeft = width - margin - 186f
+    private val navEnd = if (narrow) width - margin else continueLeft - 8f
+    private val start = if (narrow) margin else margin + 170
+    val navTop = if (narrow) 76f else 12f
     val submitLeft = width - margin - 116
 
-    fun navWidth(count: Int) = (width - margin - start - 8 * (count - 1)) / count
+    fun navWidth(count: Int) = (navEnd - start - 8 * (count - 1)) / count
 
     fun navLeft(index: Int, count: Int) = start + index * (navWidth(count) + 8)
 

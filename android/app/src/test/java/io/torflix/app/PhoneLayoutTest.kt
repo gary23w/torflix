@@ -21,7 +21,9 @@ class PhoneLayoutTest {
                 val previousEnd = layout.navLeft(i - 1, 4) + button
                 assertTrue(layout.navLeft(i, 4) > previousEnd)
             }
-            assertEquals(width - margin, layout.navLeft(3, 4) + button, 0.01f)
+            assertTrue(layout.continueLeft >= margin + 170)
+            val end = if (width < 900) width - margin else layout.continueLeft - 8
+            assertEquals(end, layout.navLeft(3, 4) + button, 0.01f)
             assertTrue(layout.submitLeft - 12 - margin >= 280)
             assertTrue(width - margin - layout.submitLeft >= 110)
         }

@@ -241,7 +241,10 @@ class TvShell(private val host: MainActivity) : View(host) {
 
     /** Browse asks the swarm again after an error only while it is on screen: not with the app in the background. */
     fun visible(shown: Boolean) {
-        if (!shown) trackingTouch = false
+        if (!shown) {
+            trackingTouch = false
+            (stack.lastOrNull() as? UpNextScreen)?.cancelCountdown()
+        }
         val top = stack.lastOrNull() as? BrowseScreen ?: return
         if (shown) top.resume() else top.cover()
     }

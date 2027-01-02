@@ -32,6 +32,7 @@ import { storageCache, volumeResumeDir } from './volume-cache.js';
 import { AUDIO_LANGUAGE_CHOICES } from '../shared/languages.js';
 import { INDEX_PROVIDERS } from '../shared/index-providers.js';
 import { BROWSE_GENRES, FIRST_RELEASE_YEAR } from '../shared/browse-filters.js';
+import { tvNextEpisode } from './tv-next.js';
 import { tvCopies } from './tv-copies.js';
 import { createImages } from './images.js';
 
@@ -130,6 +131,7 @@ async function main() {
     const { categories, genres } = await commands.browseFilters();
     return { categories, genres: [...new Set([...BROWSE_GENRES, ...genres])].sort(), firstYear: FIRST_RELEASE_YEAR };
   };
+  commands.tvNextEpisode = (info) => tvNextEpisode(info, commands);
   commands.tvCopies = (request) => tvCopies(ctx, request);
   const cacheContext = { cache: ctx.cache, dataDir, downloadDir: ctx.downloadDir };
   let storageWork = Promise.resolve();
