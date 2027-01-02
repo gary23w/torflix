@@ -4,11 +4,13 @@
     <string name="app_name">Torflix</string>
     <string name="starting">Starting Torflix…</string>
     <string name="start_timeout">Torflix\'s engine did not start.</string>
-    <string name="no_engine">This build of Torflix has no engine for this TV\'s processor (%1$s). Install the APK for its processor.</string>
+    <string name="no_engine">This version of Torflix cannot run on this device (%1$s). Check for a compatible version.</string>
     <string name="engine_failed">Torflix\'s engine keeps stopping.</string>
     <string name="engine_stop_timeout">Torflix\'s engine did not stop. Force stop Torflix from Android\'s app settings, then reopen it.</string>
+    <string name="lan_denied">For pairing, allow Nearby devices in Torflix permissions.</string>
     <string name="retry_action">Retry</string>
 
+    <string name="player_close">Close player</string>
     <string name="player_picture_size">Picture size</string>
     <string name="player_picture_fit">Fit entire picture</string>
     <string name="player_picture_fill">Fill screen (crop edges)</string>
@@ -22,7 +24,7 @@
     <string name="player_choose_subtitle_file">Choose subtitle file…</string>
     <string name="player_local_subtitle_file">Subtitle file</string>
     <string name="player_subtitle_import_error">Could not import this subtitle. Choose a non-empty SRT, VTT, ASS, SSA or TTML file up to 5 MiB.</string>
-    <string name="player_subtitle_picker_unavailable">This TV has no document picker for choosing a subtitle file.</string>
+    <string name="player_subtitle_picker_unavailable">This device has no document picker for choosing a subtitle file.</string>
     <string name="player_numbered_track">%1$s · track %2$d</string>
     <string name="player_caption_appearance">Subtitle appearance</string>
     <string name="player_caption_font">Font</string>
@@ -52,6 +54,7 @@
     <string name="update_title">Updating Torflix</string>
     <string name="update_versions">%1$s  →  %2$s</string>
     <string name="update_downloading">Downloading version %1$s.\nTorflix then closes to install it. Open it again from the home screen.</string>
+    <string name="update_percent">%1$d%%</string>
     <string name="update_amount">%1$s of %2$s</string>
     <string name="update_installing">Installing version %1$s</string>
     <string name="update_confirm">Confirm on the system\'s screen to finish updating to version %1$s.</string>
@@ -64,9 +67,9 @@
     <string name="update_failed_hint">Press OK to go on.</string>
     <string name="update_download_failed">The new version could not be downloaded. Torflix will try again the next time it starts.</string>
     <string name="update_cancelled">The update was cancelled. Torflix will offer it again the next time it starts.</string>
-    <string name="update_conflict">The new version is signed with a different key than the Torflix on this TV, so it cannot replace it.</string>
-    <string name="update_incompatible">The new version does not run on this TV.</string>
-    <string name="update_storage">This TV does not have enough free space for the new version.</string>
+    <string name="update_conflict">The new version is signed with a different key than the Torflix on this device, so it cannot replace it.</string>
+    <string name="update_incompatible">The new version does not run on this device.</string>
+    <string name="update_storage">This device does not have enough free space for the new version.</string>
     <string name="storage_internal">Device storage</string>
     <string name="storage_app">Private app storage</string>
     <string name="storage_recovery">Previous recovery downloads</string>
@@ -76,6 +79,7 @@
     <string name="update_notes_body">Installed %1$s · Official GitHub release\n\n%2$s\n\n%3$s</string>
     <string name="update_official_build">Updating to the official build can replace local customisations.</string>
     <string name="update_no_package">This release has no verified installer for this device.</string>
+    <string name="update_install_action">Install update</string>
     <string name="update_close_action">Close</string>
     <string name="update_no_notes">The maintainer has not supplied release notes for this version.</string>
     <string name="update_download_action">Download update</string>

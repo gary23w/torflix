@@ -12,6 +12,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.os.Build
 import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
@@ -23,6 +24,7 @@ import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowInsets
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -33,6 +35,18 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+/** Keep the whole phone UI, including startup and update panels, clear of system controls.
+ * The software keyboard overlays the search screen by design and is excluded here. */
+internal fun fitPhoneInsets(root: View) {
+    if (Build.VERSION.SDK_INT >= 35) {
+        root.setOnApplyWindowInsetsListener { view, insets ->
+            val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            insets
+        }
+    }
+}
 
 /**
  * Torflix's screens, drawn by the app itself: the Raspberry Pi shell (pi/torflix-tv.py) on
@@ -63,22 +77,20 @@ class TvShell(private val host: MainActivity) : View(host) {
     var touch = !isTv
         private set
     /** The frame's width and height, in logical pixels. */
-    var w = 1280f
-        private set
-    var h = 720f
-        private set
+    private var frame = ShellFrame(1280, 720, resources.displayMetrics.density, tv = true)
+    val w get() = frame.width
+    val h get() = frame.height
     /** Too narrow for the TV's side-by-side layout: a phone held upright. */
     val narrow: Boolean get() = w < 900f
     /** What the screens call this device. */
     val device: String = if (isTv) "TV" else "device"
 
     /** Screen pixels per logical pixel. */
-    private var scale = 1f
+    private val scale get() = frame.scale
     /** What a tap on each part of the last frame does, newest (top-most) last. */
     private val targets = ArrayList<Pair<RectF, () -> Unit>>()
     /** How soon the frame drawn last wants the next one; none while nothing on it moves. */
     private var nextFrameMs = Long.MAX_VALUE
-    private var backDown = false
     private val fill = Paint()
     private val stroke = Paint().apply { style = Paint.Style.STROKE }
     private val picturePaint = Paint(Paint.FILTER_BITMAP_FLAG)
@@ -91,6 +103,13 @@ class TvShell(private val host: MainActivity) : View(host) {
     /** A drag's axis (0 until it has one) and how far it has gone past its last step, in logical pixels. */
     private var dragAxis = 0
     private var dragLeft = 0f
+    private var trackingTouch = false
+
+    /** A finger lifted after navigation or rotation must never activate a replacement control. */
+    private fun resetTargets() {
+        trackingTouch = false
+        targets.clear()
+    }
 
     private val gestures = GestureDetector(host, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent): Boolean {
@@ -102,7 +121,18 @@ class TvShell(private val host: MainActivity) : View(host) {
         override fun onSingleTapUp(e: MotionEvent): Boolean {
             val x = e.x / scale
             val y = e.y / scale
-            targets.lastOrNull { it.first.contains(x, y) }?.second?.invoke()
+            var best = Float.POSITIVE_INFINITY
+            var tap: (() -> Unit)? = null
+            for (i in targets.indices.reversed()) {
+                val (rect, action) = targets[i]
+                val distance = frame.tapDistance(x, y, rect.left, rect.top, rect.right, rect.bottom)
+                if (distance < best) {
+                    tap = action
+                    best = distance
+                    if (best == 0f) break
+                }
+            }
+            tap?.invoke()
             redraw()
             return true
         }
@@ -157,8 +187,19 @@ class TvShell(private val host: MainActivity) : View(host) {
     /** This window is going but the app is not: the engine (and a playing video) carry on. */
     fun detach() = drop()
 
+    fun trimPictures() { pictures?.trim() }
+
+    fun hasLanAccess() = host.hasLanAccess()
+
+    fun withLanAccess(screen: TvScreen, action: () -> Unit) {
+        host.withLanAccess {
+            if (stack.lastOrNull() === screen && !screen.closed) action()
+        }
+    }
+
     /** The screens and the bridge of an engine that is gone, left without asking it anything. */
     private fun drop() {
+        resetTargets()
         for (screen in stack) screen.closed = true
         stack.clear()
         engine?.close()
@@ -169,6 +210,7 @@ class TvShell(private val host: MainActivity) : View(host) {
 
     /** The app is closing: each screen is left as Back would (a warm-up cools down, a stream stops). */
     fun close() {
+        resetTargets()
         for (screen in stack.asReversed()) {
             screen.closed = true
             screen.leave()
@@ -180,6 +222,7 @@ class TvShell(private val host: MainActivity) : View(host) {
     }
 
     fun push(screen: TvScreen) {
+        resetTargets()
         stack.lastOrNull()?.cover()
         stack.add(screen)
         screen.enter()
@@ -187,6 +230,7 @@ class TvShell(private val host: MainActivity) : View(host) {
     }
 
     fun pop() {
+        resetTargets()
         val screen = stack.removeLastOrNull() ?: return
         screen.closed = true
         screen.leave()
@@ -197,6 +241,10 @@ class TvShell(private val host: MainActivity) : View(host) {
 
     /** Browse asks the swarm again after an error only while it is on screen: not with the app in the background. */
     fun visible(shown: Boolean) {
+        if (!shown) {
+            trackingTouch = false
+            (stack.lastOrNull() as? UpNextScreen)?.cancelCountdown()
+        }
         val top = stack.lastOrNull() as? BrowseScreen ?: return
         if (shown) top.resume() else top.cover()
     }
@@ -315,17 +363,9 @@ class TvShell(private val host: MainActivity) : View(host) {
     }
 
     private fun updateFrame(width: Int, height: Int) {
-        scale = if (isTv) {
-            min(width, height) / 720f
-        } else {
-            // From the display, not this view, so the text keeps its size when the window changes shape.
-            val metrics = resources.displayMetrics
-            val shortSide = min(metrics.widthPixels, metrics.heightPixels).toFloat()
-            shortSide / (shortSide / (0.75f * metrics.density)).coerceIn(480f, 720f)
-        }
-        if (scale <= 0f) scale = 1f
-        w = width / scale
-        h = height / scale
+        resetTargets()
+        if (width <= 0 || height <= 0) return
+        frame = ShellFrame(width, height, resources.displayMetrics.density, isTv)
         redraw()
     }
 
@@ -440,7 +480,7 @@ class TvShell(private val host: MainActivity) : View(host) {
         val step = top.dragStep(across)
         if (step <= 0f) return
         var moved = 0
-        while (abs(dragLeft) >= step && moved < maxSteps) {
+        while (trackingTouch && abs(dragLeft) >= step && moved < maxSteps) {
             val forward = dragLeft > 0
             top.onDrag(across, forward)
             dragLeft -= if (forward) step else -step
@@ -454,19 +494,10 @@ class TvShell(private val host: MainActivity) : View(host) {
     /** A key from the remote, a game pad or a keyboard, as MainActivity hands it on. */
     fun handleKey(event: KeyEvent): Boolean {
         val code = event.keyCode
-        if (code == KeyEvent.KEYCODE_BACK) {
-            // On release, as Android does, and only for a press that began here (not one that
-            // closed the player in front).
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) backDown = true
-            else if (event.action == KeyEvent.ACTION_UP && backDown) {
-                backDown = false
-                action("b")
-            }
-            return true
-        }
         val top = stack.lastOrNull()
         // A remote or game pad in hand (not the phone's keyboard, whose keys come from no device).
         if (touch && event.action == KeyEvent.ACTION_DOWN && code in REMOTE_KEYS && event.deviceId != KeyCharacterMap.VIRTUAL_KEYBOARD) {
+            resetTargets()
             touch = false
             if (top?.textInput == true) hideKeyboard()
             redraw()
@@ -498,6 +529,7 @@ class TvShell(private val host: MainActivity) : View(host) {
     fun phoneCommand(request: JSONObject) {
         val id = request.str("id") ?: return
         val command = request.str("command")
+        resetTargets()
         touch = false
         val handled = when (command) {
             "select" -> action("a")
@@ -519,6 +551,8 @@ class TvShell(private val host: MainActivity) : View(host) {
         Rpc.post("phoneRemoteAck", org.json.JSONArray().put(id).put(handled))
     }
 
+    fun handleBack() = action("b")
+
     private fun action(name: String?): Boolean {
         val top = stack.lastOrNull() ?: return false
         name ?: return false
@@ -529,11 +563,23 @@ class TvShell(private val host: MainActivity) : View(host) {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN && !touch) {
-            touch = true
-            redraw()
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                // A remote can expose a different keyboard and move controls. Switch modes
+                // first, without sending the old control a tap in the redrawn layout.
+                trackingTouch = touch
+                if (!touch) {
+                    touch = true
+                    resetTargets()
+                    redraw()
+                }
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> trackingTouch = false
         }
-        return gestures.onTouchEvent(event) || super.onTouchEvent(event)
+        if (trackingTouch) gestures.onTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_CANCEL || event.actionMasked == MotionEvent.ACTION_UP)
+            trackingTouch = false
+        return true
     }
 
     companion object {

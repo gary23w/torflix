@@ -17,6 +17,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
 import android.view.accessibility.CaptioningManager
 import android.widget.Button
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.annotation.StringRes
@@ -41,6 +42,7 @@ import java.io.File
 internal class PlaybackTrackControls(
     private val activity: Activity,
     private val view: PlayerView,
+    private val isTv: Boolean,
     private val chooseFile: () -> Unit,
     private val copyAction: (String) -> Unit,
 ) {
@@ -101,6 +103,7 @@ internal class PlaybackTrackControls(
 
     fun copyControls(video: Boolean, offline: Boolean, undo: Boolean) {
         triedAudio = false
+        if (!isTv) actions.scrollTo(0, 0)
         switchButton.visibility = if (video && !offline) View.VISIBLE else View.GONE
         undoButton.visibility = if (undo) View.VISIBLE else View.GONE
     }
@@ -112,33 +115,59 @@ internal class PlaybackTrackControls(
         }
     }
 
-    fun applyDisplayMetrics() {
+    fun applyDisplayMetrics(layout: PlayerLayout) {
         val dp = activity.resources.displayMetrics.density
-        val padding = (16 * dp).toInt()
+        val touchTarget = layout.touchTarget
+        closeButton?.apply {
+            layoutParams = LinearLayout.LayoutParams(touchTarget, touchTarget).apply {
+                marginEnd = (6 * dp).toInt()
+            }
+        }
         // Resolve the theme's button dimensions at the new density without replacing focused views.
         val themed = Button(activity)
         for (index in 0 until row.childCount) {
             val button = row.getChildAt(index) as Button
             button.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, themed.textSize)
-            button.minHeight = themed.minHeight
-            button.minWidth = themed.minWidth
-            button.setPadding(padding, 0, padding, 0)
+            button.minHeight = maxOf(themed.minHeight, touchTarget)
+            button.minWidth = maxOf(themed.minWidth, touchTarget)
+            button.setPadding(layout.buttonPadding, 0, layout.buttonPadding, 0)
             val params = button.layoutParams as LinearLayout.LayoutParams
             params.marginStart = if (index == 0) 0 else (8 * dp).toInt()
             button.layoutParams = params
         }
     }
 
-    val buttons = android.widget.HorizontalScrollView(activity).apply {
+    private val actions = android.widget.HorizontalScrollView(activity).apply {
         visibility = View.GONE
         isFocusable = false
         addView(row)
     }
 
+    // Keep Close reachable while scrolling to tracks and while opening a slow stream.
+    private val closeButton = if (isTv) null else ImageButton(activity).apply {
+        setImageResource(android.R.drawable.ic_menu_close_clear_cancel)
+        setColorFilter(Color.WHITE)
+        setBackgroundResource(R.drawable.player_track_button)
+        setPadding(0, 0, 0, 0)
+        contentDescription = label(R.string.player_close)
+        setOnClickListener { activity.finish() }
+    }
+
+    val buttons: View = if (closeButton == null) actions else LinearLayout(activity).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        addView(closeButton)
+        addView(actions)
+    }
+
+    private fun showControls(visibility: Int) {
+        actions.visibility = if (baseItem == null) View.GONE else visibility
+        if (!isTv) buttons.visibility = if (baseItem == null) View.VISIBLE else visibility
+    }
+
     init {
         // Follow the playback controls without putting track selection in Media3's overflow.
         view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
-            buttons.visibility = if (baseItem == null) View.GONE else visibility
+            showControls(visibility)
         })
         applyAppearance()
     }
@@ -147,7 +176,7 @@ internal class PlaybackTrackControls(
         if (baseItem == null || switchButton.visibility != View.VISIBLE ||
             switchButton.hasFocus() || dialog?.isShowing == true) return false
         view.showController()
-        buttons.visibility = View.VISIBLE
+        showControls(View.VISIBLE)
         return switchButton.requestFocus()
     }
 
@@ -165,7 +194,7 @@ internal class PlaybackTrackControls(
         localSubtitle = null
         baseItem = item
         view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-        if (view.isControllerFullyVisible) buttons.visibility = View.VISIBLE
+        showControls(if (view.isControllerFullyVisible) View.VISIBLE else View.GONE)
         torrentSources = sources
         defaultSource = sources.firstOrNull { it.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0 }
             ?: subtitleLanguages.firstNotNullOfOrNull { language ->
@@ -353,7 +382,7 @@ internal class PlaybackTrackControls(
 
     fun clearControls() {
         baseItem = null
-        buttons.visibility = View.GONE
+        showControls(View.GONE)
         pictureButton.visibility = View.GONE
         importGeneration++
         dismissDialog()

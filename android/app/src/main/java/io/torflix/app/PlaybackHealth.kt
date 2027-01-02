@@ -6,6 +6,7 @@ internal class PlaybackHealth {
     enum class Action { WARN, RETRY, SWITCH }
 
     private var since: Long? = null
+    private var advancingSince: Long? = null
     private var position = -1L
     private var frames: Int? = null
     private var warned = false
@@ -14,6 +15,7 @@ internal class PlaybackHealth {
 
     fun clearWait() {
         since = null
+        advancingSince = null
         warned = false
     }
 
@@ -27,18 +29,36 @@ internal class PlaybackHealth {
 
     fun sample(now: Long, active: Boolean, starting: Boolean, positionMs: Long, bufferMs: Long, rendered: Int?): Action? {
         val moved = positionMs != position
+        val advancing = positionMs > position
         val newFrame = rendered != null && rendered != frames
         position = positionMs
-        frames = rendered
-        if (!active || (!starting && (newFrame || (moved && rendered == null)))) {
+        // A temporarily missing decoder counter must not invent a frame when it returns.
+        if (rendered != null) frames = rendered
+        if (!active) {
             clearWait()
+            return null
+        }
+        if (starting || !advancing) advancingSince = null
+        if (!starting && (newFrame || moved)) {
+            // A static picture with advancing audio is still playback. Never charge
+            // its elapsed time to a subsequent brief network hiccup.
+            since = null
+            warned = false
+            // Re-arm for a later outage only after sustained progress. A seek or
+            // a single decoded frame should not cause a retry loop.
+            if (advancing && (retried || reported)) {
+                val resumed = advancingSince ?: now.also { advancingSince = it }
+                if (now - resumed >= 8_000L) {
+                    retried = false
+                    reported = false
+                    advancingSince = null
+                }
+            }
             return null
         }
         if (reported) return null
         val elapsed = now - (since ?: now.also { since = it })
         if (elapsed >= (if (starting) 20_000L else 15_000L)) {
-            // A static image while audio advances is not proof of a failed decoder.
-            if (moved && !starting) return null
             if (bufferMs >= 5_000 && !retried) {
                 retried = true
                 clearWait()

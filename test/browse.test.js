@@ -9,6 +9,22 @@ import { Browse, groupResults } from '../src/main/browse.js';
 import { normalizeWikipedia, wikipediaMatches, normalizeTvmaze } from '../src/main/metadata.js';
 import { parseQuality } from '../src/shared/quality.js';
 
+test('Browse distinguishes a disabled page from having no enabled indexes', async (t) => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'torflix-browse-test-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const settings = { settings: {
+    browse: { enabled: false, fetchInfo: false },
+    search: { knaben: false, thePirateBay: false, theRarBg: false, kickassTorrents: false, knaben1337x: false },
+  } };
+  const browse = new Browse({ dataDir, settings, search: {}, metadata: {} });
+  assert.equal((await browse.rows()).disabled, true);
+  settings.settings.browse.enabled = true;
+  const empty = await browse.rows({ refresh: true });
+  assert.equal(empty.disabled, false);
+  assert.equal(empty.noIndexes, true);
+  assert.deepEqual(empty.rows, []);
+});
+
 const result = (title, seeders, over = {}) => ({
   title,
   key: title,
