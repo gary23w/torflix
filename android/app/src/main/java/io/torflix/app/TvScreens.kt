@@ -126,6 +126,11 @@ private fun TvShell.hints(c: Canvas, hints: List<Pair<String, String>>, top: Flo
 
 private fun TvShell.buttonWidth(label: String) = fonts.width(label, 22, true) + 48
 
+private fun TvShell.progressLine(c: Canvas, x: Float, y: Float, width: Float, fraction: Float, focused: Boolean = false) {
+    rect(c, RectF(x, y, x + width, y + 3), if (focused) Color.LTGRAY else SURFACE_3)
+    rect(c, RectF(x, y, x + width * fraction.coerceIn(0f, 1f), y + 3), ACCENT)
+}
+
 /** A button; returns where it is. */
 private fun TvShell.button(c: Canvas, x: Float, y: Float, label: String, focused: Boolean, primary: Boolean = false): RectF {
     val r = RectF(x, y, x + buttonWidth(label), y + 52)
@@ -1427,7 +1432,7 @@ private val settingsDrawables = mapOf(
 
 open class ListScreen(app: TvShell, private val settingsList: Boolean = false) : TvScreen(app) {
     class Entry(val title: String, val detail: String, val tone: String?, val value: String? = null,
-                val submenu: Boolean = false, val cycle: String? = null, val onPick: () -> Unit)
+                val submenu: Boolean = false, val cycle: String? = null, val progress: Float? = null, val onPick: () -> Unit)
 
     open val crumb = ""
     open val empty = "Nothing here yet."
@@ -1610,6 +1615,9 @@ open class ListScreen(app: TvShell, private val settingsList: Boolean = false) :
                     else -> MUTED
                 }
                 app.text(c, app.fonts.fit(e.detail, 16, width - 40), x + 20, y + 32, 16, color)
+            }
+            e.progress?.let { fraction ->
+                app.progressLine(c, x, rect.bottom - 3, width, fraction, on)
             }
             app.target(rect) {
                 if (viewport.tap(entries, i, e)) onAction("a")
@@ -1817,7 +1825,12 @@ class LibraryScreen(app: TvShell, private val continuing: Boolean = false) : Lis
                 else -> "${fmtTime(item.num("positionSecs"))} of ${fmtTime(duration)}"
             }
             val title = pick(item.str("title"), item.str("torrentName")) ?: ""
-            entries.add(Entry(title, detail, if (done) "ok" else null) {
+            val episode = item.obj("episode") ?: item.obj("watchRelease")
+            val series = pick(episode.str("series"), episode.str("title"))
+            val label = episodeLabel(episode)
+            val display = if (continuing && series != null && label.isNotEmpty()) "$series · $label" else title
+            val progress = if (continuing && position != null && duration != null) (position / duration).toFloat() else null
+            entries.add(Entry(display, detail, if (done) "ok" else null, progress = progress) {
                 val r = JSONObject().put("source", item.opt("source")).put("infoHash", item.opt("infoHash")).put("fileIndex", item.opt("fileIndex"))
                 val release = item.obj("watchRelease")
                 val seconds = if (item.yes("completed") && !item.yes("replaying")) 0.0 else item.num("positionSecs")
@@ -2270,9 +2283,10 @@ class QuitScreen(app: TvShell) : TvScreen(app) {
 }
 
 internal class UpNextScreen(app: TvShell, private val current: JSONObject, private val queue: List<JSONObject>?) : ListScreen(app) {
-    private var remaining = 8
+    private val countdownSeconds = 8
+    private var remaining = countdownSeconds
     private var auto = app.settings.obj("playback")?.opt("autoplayNext") != false
-    override val crumb get() = if (auto && entries.size == 2) "Up next in ${remaining}s" else "Up next"
+    override val crumb = "Up next"
     private val tick = object : Runnable {
         override fun run() {
             if (closed || app.stack.lastOrNull() !== this@UpNextScreen || !app.hasWindowFocus() || focus != 0) return cancelCountdown()
@@ -2323,9 +2337,34 @@ internal class UpNextScreen(app: TvShell, private val current: JSONObject, priva
         app.redraw()
     }
 
+    override fun draw(c: Canvas) {
+        if (entries.size != 2) return super.draw(c)
+        app.header(c, crumb)
+        val x = app.margin
+        val width = app.w - 2 * x
+        val labels = entries.map { it.title }
+        val rows = app.buttonRows(labels, x, app.w - x)
+        val y = max(90f, (app.h - 120f - 64f * rows) / 2)
+        val size = if (app.narrow) 32 else 42
+        app.text(c, app.fonts.fit(entries.first().detail, size, width, true), x, y, size, TEXT, bold = true)
+        if (auto) {
+            app.text(c, "Playing in ${remaining}s", x, y + 60, 20, MUTED)
+            app.progressLine(c, x, y + 96, width, remaining.toFloat() / countdownSeconds)
+        }
+        app.buttons(c, x, y + 120, app.w - x, labels, focus) { i ->
+            focus = i
+            onAction("a")
+        }
+        app.hints(c, listOf(OK to "Choose", BACK to "Stop"))
+    }
+
     override fun onAction(action: String) {
         cancelCountdown()
-        super.onAction(action)
+        super.onAction(when (action) {
+            "left" -> "up"
+            "right" -> "down"
+            else -> action
+        })
     }
 
     override fun cover() = cancelCountdown()
